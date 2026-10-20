@@ -8,6 +8,9 @@ from contextlib import asynccontextmanager
 
 from agent_core.guardrails.app_factory import build_api_app
 from agent_core.logging import configure_logging, get_logger
+from agent_core.tracing import init_tracing, shutdown_tracing
+from agent_runtime.identity import require_identity_startup_guard
+from agent_runtime.identity_middleware import IdentityMiddleware
 
 # 统一日志配置入口：必须在其它包 import 之前调用，使下列 format 优先生效
 # （agent_runtime 等模块在 import 时即触发 get_logger → 惰性 configure_logging，
@@ -20,8 +23,6 @@ from agent_runtime.admission_gateway import PgAdmissionController
 from agent_runtime.coordinator import SessionCoordinator
 from agent_runtime.db import close_pool, get_pool, init_pool
 from agent_runtime.mcp_client import MCPClientManager
-from agent_runtime.otel import force_flush as otel_force_flush
-from agent_runtime.otel import get_otel_tracer, init_otel
 from agent_runtime.planner.durability_pg import (
     PgCheckpointStore,
     PgExecutionOwnershipStore,
@@ -29,7 +30,6 @@ from agent_runtime.planner.durability_pg import (
 )
 from agent_runtime.revert import RevertHandler
 from agent_runtime.skills.workflow import discover_workflows
-from agent_runtime.tracing import get_langfuse_callbacks
 from agent_runtime.trajectory import PgTrajectoryStore
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -62,18 +62,104 @@ async def _build_checkpointer():
     return saver
 
 
-def _build_pg_stores(pool):
+def _build_payload_externalizer():
+    """V3-6 Layer B：大 payload 外部化（缺口 7，opt-in）。关闭时返回 None ⇒ checkpoint 路径逐字不变。
+
+    开了但没给目录 ⇒ **fail-fast**：静默退回"没开"会让运维以为大 payload 已经外置，
+    而 JSONB 仍在膨胀。与 ``_build_checkpointer`` 里「db_enabled 但 pool 未初始化即抛」
+    同一处置口径。
+    """
+    settings = get_settings()
+    if not settings.payload_externalization_enabled:
+        return None
+    if not settings.payload_externalization_dir:
+        raise RuntimeError(
+            "PAYLOAD_EXTERNALIZATION_ENABLED=true 但未配 PAYLOAD_EXTERNALIZATION_DIR"
+        )
+    from agent_runtime.payload_externalization import (
+        ExternalizationConfig,
+        FileSystemPayloadStore,
+        PayloadExternalizer,
+    )
+
+    return PayloadExternalizer(
+        FileSystemPayloadStore(settings.payload_externalization_dir),
+        config=ExternalizationConfig(
+            threshold_bytes=settings.payload_externalization_threshold_bytes,
+            gc_min_age_hours=settings.payload_externalization_gc_min_age_hours,
+        ),
+    )
+
+
+def _make_gc_sweep(externalizer, checkpoint_store):
+    """payload blob GC 回调（缺口 7 + #121 引用检查）：两段式删除。
+
+    第一段问"有没有该删的"（``list_gc_candidates``，纯 blob 存储遍历）；**有候选
+    才**第二段查 PG 引用（``collect_externalized_keys``，全表 jsonb_each 有成本，
+    稳态不该每 30s 扫一次）；最后按"够老 **且** 不被引用"删。
+
+    引用检查防的损坏场景：awaitable resume 挂起超过 age 下限后，其 checkpoint
+    里的 reference 被 sweep 单靠年龄删掉 ⇒ resume 成功但 internalize 静默返回
+    reference（数据没了且无告警）。
+
+    无删除候选时返回 None（本轮什么都没发生，不伪造扫描计数）。
+    """
+
+    async def _gc_sweep() -> dict[str, int] | None:
+        if not await externalizer.list_gc_candidates():
+            return None
+        referenced = await checkpoint_store.collect_externalized_keys()
+        return await externalizer.sweep(referenced_keys=referenced)
+
+    return _gc_sweep
+
+
+def _build_pg_stores(pool, externalizer=None):
     """构建 PG 持久化后端（§20.1/20.2 + P3-1）。
 
+    ``externalizer`` 可注入（缺口 7：reaper 的 GC sweep 与 checkpoint 外部化
+    共用同一实例/同一 blob 目录）；缺省 None 时自建（禁用态返回 None）。
     仅在 pool 非 None 时创建；返回 (checkpoint_store, idempotency_store, ownership_store, trajectory_store)。
     """
     if pool is None:
         return None, None, None, None
-    checkpoint_store = PgCheckpointStore(pool)
+    # V3-6 Layer B：不传 migrator 则 load() 的 schema 迁移分支恒不执行（默认 None）
+    from agent_runtime.state_migration import get_default_migrator
+
+    if externalizer is None:
+        externalizer = _build_payload_externalizer()
+
+    checkpoint_store = PgCheckpointStore(
+        pool,
+        migrator=get_default_migrator(),
+        externalizer=externalizer,
+    )
     idempotency_store = PgIdempotencyStore(pool)
     ownership_store = PgExecutionOwnershipStore(pool)
     trajectory_store = PgTrajectoryStore(pool)
     return checkpoint_store, idempotency_store, ownership_store, trajectory_store
+
+
+def _warm_embedding_backend() -> tuple[str, bool]:
+    """启动期解析一次实际 embedder，返回 (类型名, 是否真实语义后端)。
+
+    刻意不因失败而中断启动：EMBEDDING_REQUIRE_REAL=true 且后端退化为 Mock 时，
+    resolve_provider() 会抛错——那是**调用期**既有的硬失败护栏（检索真的算不出来就该失败，
+    而不是静默按字面比对）。若把它升级成启动期 crash-loop，反而会让"配了开关但镜像缺依赖"
+    这种现场直接起不来。折中形态：进程照常起来，红灯如实亮 unknown/false，任何真实检索仍硬失败。
+
+    失败必须留日志——静默降级正是「关了和坏了分不清」的来源。
+    """
+    try:
+        from agent_core.memory.embedder import MockEmbedder
+
+        from agent_server.rag.embed import resolve_provider
+
+        provider = resolve_provider()
+        return type(provider).__name__, not isinstance(provider, MockEmbedder)
+    except Exception:  # noqa: BLE001 —— 后端预热失败不阻断启动：红灯如实亮 unknown/false，且必留日志
+        logger.exception("embedding 后端预热失败：/health 报 embedding_backend=unknown / embedding_real=false")
+        return "unknown", False
 
 
 def _build_memory_hooks(pool):
@@ -187,6 +273,10 @@ async def lifespan(app: FastAPI):
             "请设置 DATABASE_URL 或改用 runtime_mode=single_node/local。"
         )
 
+    # ADR-0007 A3: 身份启动守卫——既无 RS256 验签公钥又未声明 SINGLE_TENANT 且
+    # DEPLOY_ENFORCE_IDENTITY=true → 拒绝启动（封死 auth.py 未配 key 即不校验旁路）。
+    require_identity_startup_guard("agent_server")
+
     await init_pool(
         database_url=settings.database_url,
         db_pool_max_size=settings.db_pool_max_size,
@@ -195,9 +285,67 @@ async def lifespan(app: FastAPI):
     checkpointer = await _build_checkpointer()
 
     # §20.1/20.2 + P3-1: 构建 PG 持久化后端
-    checkpoint_store, idempotency_store, ownership_store, trajectory_store = _build_pg_stores(pool)
+    # 缺口 7（2026-10-19）：externalizer 提前构建——checkpoint 外部化与 reaper 的
+    # blob GC sweep 共用同一实例（同一 FileSystemPayloadStore 目录）。仅 pool 在场
+    # 时构建：保持「开了没配目录即 fail-fast」的原触发时序（pool 缺席不提前炸）。
+    payload_externalizer = _build_payload_externalizer() if pool is not None else None
+    checkpoint_store, idempotency_store, ownership_store, trajectory_store = _build_pg_stores(
+        pool, externalizer=payload_externalizer
+    )
+
+    # Phase 2: OTel 接线（opt-in）；观测单状态机在 kernel（S1），请求级 span 由
+    # build_api_app(enable_tracing=True) 装配的 TracingMiddleware 创建（S2），
+    # 不再往 app.state 挂 tracer 散点取用（lint L-2 拦截）。
+    # 门面退役（2026-09-30）：原 agent_runtime.otel.init_otel 参数映射内联至装配点，
+    # 直调 kernel init_tracing（jaeger thrift exporter 已归档 → 映射 OTLP 接收端）。
+    #
+    # 【顺序是硬约束，别挪到下面去】必须在 build_chat_model() **之前**：
+    # Langfuse 客户端的构造会把全局 TracerProvider 换成它自己那份（processors 只有
+    # LangfuseSpanProcessor），kernel 的 init_tracing 遇到"已存在非 Proxy provider"会复用而不覆盖
+    # ⇒ 本平台的 OTLP 导出器永远挂不上，Jaeger 面整体静默而 /health 仍报 ACTIVE
+    # （2026-10-13 现网实测，缺陷 D-LF-1，方案 §7）。反序则 Langfuse 复用我们的 provider
+    # 并把它的 processor 追加进去 = 一棵 span 树、两个后端。
+    if settings.otel_effective_enabled:
+        if settings.otel_exporter == "console":
+            try:
+                from opentelemetry.sdk.trace.export import ConsoleSpanExporter
+
+                _otel_exporter = ConsoleSpanExporter()
+            except ImportError:
+                _otel_exporter = None  # kernel 记 DEGRADED（R5：可区分显式关与坏了）
+            init_tracing(
+                service_name=settings.otel_service_name,
+                enabled=True,
+                exporter=_otel_exporter,
+                sampling_rate=settings.otel_sampling_rate,
+            )
+        else:
+            # otlp / jaeger→otlp：endpoint 为空传 None 让 kernel 回退标准 env
+            # （OTEL_EXPORTER_OTLP_ENDPOINT）；仍为空则记 DEGRADED=no_export_endpoint。
+            init_tracing(
+                service_name=settings.otel_service_name,
+                otel_endpoint=settings.otel_endpoint or None,
+                enabled=True,
+                sampling_rate=settings.otel_sampling_rate,
+            )
 
     llm = build_chat_model()
+
+    # Langfuse 观测面两盏灯（方案 docs/plans/plan-langfuse-wiring-2026-10-13.md §2.2）。
+    # langfuse_enabled 只是"三个配置项非空"= 意愿；langfuse_ready 读**已装配的运行态**——
+    # callbacks 是否在 ChatOpenAI 构造期真挂上（装配点唯一：agent/llm.py:build_chat_model）。
+    # enabled=true 而 ready=false 就是"配了但没接上"，这是镜像没装客户端包时唯一的可见信号
+    #（此前它只记一行 warning 就静默不报，"关了"与"坏了"分不清）。
+    # 判据必须在启动期算：绝不在 /health 探针路径上调 get_langfuse_callbacks()——
+    # 那会让每次探测构造一个 Langfuse 客户端，与"不在探针里加载 embedder"是同一条红线。
+    app.state.langfuse_enabled = settings.langfuse_enabled
+    app.state.langfuse_ready = bool(llm is not None and getattr(llm.primary, "callbacks", None))
+
+    # 语义检索后端：启动期解析一次并把实际类型名存进 app.state，/health 只读该已存值。
+    # 放在 lifespan 而不是 /health 里现算，是因为集群存活/就绪探针的 timeoutSeconds 为 1、
+    # liveness 连错 3 次即杀容器，而本地 embedder 的构造是同步加载模型——在探针路径里
+    # 装模型等于自己造一次「探针连错三次 → 被 SIGKILL」。
+    app.state.embedding_backend, app.state.embedding_real = _warm_embedding_backend()
 
     # Phase 2: 会话并发协调
     if settings.coordination_enabled:
@@ -224,17 +372,8 @@ async def lifespan(app: FastAPI):
     else:
         app.state.revert_handler = None
 
-    # Phase 2: OTel 接线（opt-in）
-    if settings.otel_effective_enabled:
-        init_otel(
-            exporter=settings.otel_exporter,
-            endpoint=settings.otel_endpoint,
-            sampling_rate=settings.otel_sampling_rate,
-            service_name=settings.otel_service_name,
-        )
-        app.state.otel_tracer = get_otel_tracer()
-    else:
-        app.state.otel_tracer = None
+    # Phase 2: OTel 接线已上移到 build_chat_model() 之前（缺陷 D-LF-1，方案 §7）——
+    # 那里写着顺序为什么是硬约束。
 
     # Phase 2: MCP client（opt-in）
     mcp_manager = None
@@ -336,6 +475,12 @@ async def lifespan(app: FastAPI):
 
         awaitable_task_store = InMemoryAwaitableTaskStore()
     app.state.awaitable_task_store = awaitable_task_store
+    # V3 补-1: 人工审批（HumanTaskStore 复用同一个 awaitable store）。resolver 要等
+    # status_store 建好后再装（见下方 scheduler 块之后），此处先占位避免属性缺失。
+    from agent_runtime.human_task import HumanTaskStore
+
+    app.state.human_task_store = HumanTaskStore(awaitable_task_store)
+    app.state.human_task_resolver = None
     app.state.planner_runtime = PlannerRuntime(
         registry=registry,
         llm=llm,
@@ -352,14 +497,13 @@ async def lifespan(app: FastAPI):
         user_id="default",
         post_execution_hooks=post_execution_hooks,
         awaitable_task_store=awaitable_task_store,
+        human_task_store=app.state.human_task_store,
     )
     # 绑定 delegate：graph 节点的 _invoke 此后经 runtime.delegate 调用
     delegate_ref.delegate = app.state.planner_runtime.delegate
-    app.state.callbacks = get_langfuse_callbacks(
-        public_key=settings.langfuse_public_key,
-        secret_key=settings.langfuse_secret_key,
-        host=settings.langfuse_host,
-    )
+    # Langfuse LLM 观测不在 lifespan 装配 callbacks：原 app.state.callbacks 装配后
+    # 无消费方（断线），已收敛到 build_chat_model() 构造期单点注入（覆盖 planner /
+    # graph / bind_tools 全部 LLM 调用路径），见 agent_server/agent/llm.py。
     # V3 Phase 2: ExecutionScheduler + ExecutionStatusStore（opt-in）
     if settings.scheduler_enabled:
         from agent_runtime.execution_scheduler import (
@@ -388,23 +532,73 @@ async def lifespan(app: FastAPI):
         )
         app.state.scheduler = scheduler
         app.state.status_store = status_store
+        # V3-4B: 恢复编排器（缺口 4 的 reschedule）。默认关：开启后 retry 分支会向队列
+        # 新入一条 `:retry:N`，重试消耗队列容量（QueueFull 时静默失败）；
+        # 关闭时 Reaper 逐字保持旧行为（只标 FAILED + 释放 slot）。
+        recovery = None
+        if settings.scheduler_recovery_enabled:
+            from agent_runtime.execution_recovery import (
+                ReaperConfig,
+                RecoveryOrchestrator,
+                make_trajectory_contract_resolver,
+            )
+
+            # 缺口 4 残差（2026-10-19，#99）：接生产 contract_resolver——读轨迹取
+            # plan.route 经 registry 查 Effect Contract，让四类 FailureRecovery
+            # 恢复语义真正生效（此前契约恒 None，决策恒退化为默认可重试）。
+            # trajectory_store 缺席（无 PG）时不接：保持现状语义，不造内存替身。
+            contract_resolver = None
+            if trajectory_store is not None:
+                contract_resolver = make_trajectory_contract_resolver(
+                    trajectory_store, registry
+                )
+
+            recovery = RecoveryOrchestrator(
+                scheduler,
+                config=ReaperConfig(max_retries=settings.scheduler_recovery_max_retries),
+                contract_resolver=contract_resolver,
+                # 缺口 3（2026-10-19）：QUERY_STATUS 执行体——查外部任务真实状态
+                # 并按态动作（completed→resume 续跑 / failed→FAILED / 在途→不动防
+                # 重复副作用）。store 已在同一 lifespan 装配（PG 或内存）。
+                awaitable_store=awaitable_task_store,
+            )
         # V3 Phase 3: Scheduler Reaper（lease-based 回收）
         if ownership_store is not None:
             from agent_runtime.execution_scheduler import SchedulerReaper
 
-            reaper = SchedulerReaper(scheduler, ownership_store)
+            # 缺口 7（2026-10-19）：externalization 启用时才挂 GC sweep 回调
+            # （特性默认关 ⇒ 无回调，reaper 行为逐字不变）。#121：回调改两段式
+            # （先候选后引用扫描），仍在途的引用不被误删。
+            sweep_callbacks = (
+                [_make_gc_sweep(payload_externalizer, checkpoint_store)]
+                if payload_externalizer is not None
+                else None
+            )
+            reaper = SchedulerReaper(
+                scheduler,
+                ownership_store,
+                recovery=recovery,
+                sweep_callbacks=sweep_callbacks,
+            )
             reaper.start()
             app.state.scheduler_reaper = reaper
-            logger.info("V3 scheduler reaper started (lease-based)")
+            logger.info(
+                "V3 scheduler reaper started (lease-based, recovery=%s)",
+                "on" if recovery is not None else "off",
+            )
         else:
             app.state.scheduler_reaper = None
-        # V3 Phase 4: Control Plane（组合 scheduler + status_store + checkpoint_store）
+        # V3 Phase 4: Control Plane（组合 scheduler + status_store + checkpoint_store
+        # + awaitable_store + recovery）。awaitable_store 此前未传 ⇒ inspect 的
+        # external_tasks 段恒为空（能力在而装配漏接），本批补齐。
         from agent_runtime.control_plane import ControlPlane
 
         app.state.control_plane = ControlPlane(
             scheduler=scheduler,
             status_store=status_store,
             checkpoint_store=checkpoint_store,
+            awaitable_store=awaitable_task_store,
+            recovery=recovery,
         )
         logger.info(
             "V3 scheduler enabled: max_concurrent=%d per_tenant=%d queue=%d backend=%s",
@@ -416,6 +610,15 @@ async def lifespan(app: FastAPI):
     else:
         app.state.scheduler = None
         app.state.status_store = None
+    # V3 补-1: 人工审批 resolver。status_store 仅在 scheduler 开启时存在，而 resolver 容忍
+    # None ⇒ 未开 scheduler 时审批仍能收敛任务状态，只是不做 WAITING_HUMAN → RUNNING 的
+    # 状态机推进（那条推进本来就依赖 ExecutionStatus 面）。
+    from agent_runtime.human_task import HumanTaskResolver
+
+    app.state.human_task_resolver = HumanTaskResolver(
+        app.state.human_task_store,
+        status_store=getattr(app.state, "status_store", None),
+    )
     # V3 Phase 4: Cost Governance（opt-in）
     if settings.cost_governance_enabled:
         from agent_runtime.cost_governance import (
@@ -473,8 +676,8 @@ async def lifespan(app: FastAPI):
     reaper = getattr(app.state, "scheduler_reaper", None)
     if reaper is not None:
         await reaper.stop()
-    # Phase 2: OTel flush
-    otel_force_flush()
+    # Phase 2: OTel 统一退出（kernel flush+shutdown provider，尾批 span 不丢）
+    shutdown_tracing()
     # Phase 2: MCP close
     mcp_mgr = getattr(app.state, "mcp_manager", None)
     if mcp_mgr is not None:
@@ -485,7 +688,7 @@ async def lifespan(app: FastAPI):
 
 
 def create_app() -> FastAPI:
-    app = build_api_app(title="agent-platform", version="0.1.0", lifespan=lifespan)
+    app = build_api_app(title="agent-platform", version="0.1.0", lifespan=lifespan, enable_tracing=True)
     # CORS：允许前端跨域调用 /query 等接口；allow_origins 应从环境变量注入，
     # 默认为回环，避免开发期浏览器被阻断的同时不暴露给任意来源。
     app.add_middleware(
@@ -499,6 +702,9 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    # ADR-0007 A3: 入站租户身份断言中间件（observe 默认：有 Bearer 则验签绑定 tenant，
+    # 无凭据交下游既有 provided>default 语义 → 零行为变更；配 TENANT_JWT_PUBLIC_KEYS_FILE/SINGLE_TENANT 后激活）。
+    app.add_middleware(IdentityMiddleware)
     app.include_router(router)
     return app
 

@@ -20,6 +20,8 @@ from __future__ import annotations
 
 from typing import Iterable
 
+from agent_core.memory._tenant_gate import _TENANT_UNSET, resolve_tenant
+
 # 内核类型化记忆（单一真相源）
 from agent_core.memory.store import CapabilityReport, MemoryStore, PgMemoryStore
 from agent_core.memory.typed import (
@@ -34,16 +36,21 @@ from agent_core.memory.typed import (
     forget as _core_forget,
 )
 from agent_core.memory.typed import (
+    memory_dual_scope_enabled as _dual_scope_enabled,
+)
+from agent_core.memory.typed import (
     recall_typed as _core_recall_typed,
 )
 from agent_core.memory.typed import (
-    remember_typed as _core_remember_typed,
+    recall_user_profile as _core_recall_user_profile,
+)
+from agent_core.memory.typed import (
+    remember_typed_scoped as _core_remember_typed_scoped,
 )
 
 # 降级路径（无 DB/内核后端）的门面：app 仍用自己的 _resolve_default_backend
 # （基于 database_url 解析，与内核 get_default_backend 的 SEMANTIC_MEMORY_ENABLED
 # 开关解耦），保持既有 app 测试契约不变。类型化读写已下沉内核 typed 模块。
-from agent_server.config import get_settings
 
 default_backend = None
 
@@ -60,26 +67,21 @@ def _resolve_default_backend():
     if not url:
         default_backend = None
         return None
+    from agent_core.memory.embedder import LocalFnEmbedder
     from agent_core.memory.vector_backend import PgVectorMemoryBackend
 
+    import agent_server.config as _cfg
+    from agent_server.rag.embed import embed_texts
+
+    # 内核 LocalFnEmbedder 就是「宿主自带 async embedding 函数」这一形态的单一实现
+    # （声明 dim + 附带 L2 归一化）；此前 app 手写的 _AppEmbedder 是它的重复实现，
+    # 且既没 await、又给 embed_texts 传了它不接受的 dim= —— 类型化记忆因此恒空。
     default_backend = PgVectorMemoryBackend(
-        database_url=url, tenant_id=None, embedder=_AppEmbedder()
+        database_url=url,
+        tenant_id=None,
+        embedder=LocalFnEmbedder(embed_texts, dim=_cfg.get_settings().vector_dim),
     )
     return default_backend
-
-
-class _AppEmbedder:
-    """把 app 的 embed_texts(module 函数) 适配为内核 Embedder 协议（dim + embed）。"""
-
-    def __init__(self) -> None:
-        import agent_server.config as _cfg
-
-        self.dim = _cfg.get_settings().vector_dim
-
-    async def embed(self, texts):
-        from agent_server.rag.embed import embed_texts
-
-        return embed_texts(texts, dim=self.dim)
 
 
 def get_default_backend():
@@ -90,15 +92,16 @@ _MEMORY_TYPES = {"episodic", "semantic", "procedural"}
 
 
 def embed_memory(text: str) -> list[float]:
-    """用 app 自有 embedder 计算记忆向量（512 维，与 memories 表一致）。
+    """用 app 自有 embedder 计算记忆向量（维度与 memories 表一致）。
 
-    直接复用 ``app.rag.embed.embed_texts``，避免依赖内核默认 embedder 选型，
-    保持与 RAG/缓存维度统一（CI 零密钥）。内核 typed 模块不内嵌 embedder，
-    embedding 必须由宿主层在此处提供。
+    保持**同步契约**：``PgMemoryStore(pool, embed_memory)`` 把它当同步回调注入。
+    走 ``rag.embed.embed_texts_sync`` 而非直接叫内核 ``get_embedder()``，是为了继续经过
+    ``_sync_env()`` —— app 的 ``embedding_*`` 配置正是在那里映射给内核的，跳过它
+    向量维度会与 memories 表错位。护栏（EMBEDDING_REQUIRE_REAL）同在一条路径上。
     """
-    from agent_server.rag.embed import embed_texts
+    from agent_server.rag.embed import embed_texts_sync
 
-    return embed_texts([text], dim=get_settings().vector_dim)[0]
+    return list(embed_texts_sync([text])[0])
 
 
 async def remember_fact(
@@ -107,25 +110,37 @@ async def remember_fact(
     fact: str,
     memory_type: str = "semantic",
     importance: float = 0.5,
+    tenant_id: str= _TENANT_UNSET,
+    *,
+    scope: str = "workspace",
+    user_id: str | None = None,
 ) -> None:
-    """沉淀一条带类型/重要性的结构化记忆（ADO-0004 re-export）。
+    """沉淀一条带类型/重要性的结构化记忆（ADR-0004 re-export + v8 双 scope）。
 
-    ``workspace_id`` 复用内核 ``remember_typed(pool, user_id, ...)`` 的 user_id 形参位，
-    与优化 G 的隔离维度一致；``memory_type`` 取 episodic/semantic/procedural。
-    实现委托内核 ``typed.remember_typed``（列顺序与旧实现完全一致，
-    以便既有测试 ``test_remember_fact_writes_typed`` 不变）。
+    归属路由（ADR-0006 T13）：
+    - ``scope='workspace'``（缺省）：``workspace_id`` 落在内核 ``user_id`` 形参位
+      （归属键），与优化 G 隔离一致；
+    - ``scope='user'``：需同时传真实 ``user_id``（跨 workspace 画像），此时归属键
+      为真实用户；未传 user_id 时降级 workspace 行（不写错位）。
+    ``user_id`` 为 None 时行为与旧版一致（零变更）。内核仅在 ``MEMORY_DUAL_SCOPE``
+    开启时按新布局落行。
     """
+    tenant_id = resolve_tenant(tenant_id)
     if memory_type not in _MEMORY_TYPES:
         memory_type = "semantic"
     importance = max(0.0, min(1.0, float(importance)))
     emb = embed_memory(fact)
-    await _core_remember_typed(
-        pool,
-        user_id=workspace_id,
-        fact=fact,
-        memory_type=memory_type,
-        importance=importance,
-        embedding=emb,
+    # 统一走内核 remember_typed_scoped（内部按 MEMORY_DUAL_SCOPE 降级/新布局）：
+    # scope='user' 需真实 user_id；否则按 workspace 行（归属键=workspace_id）。
+    if scope == "user" and user_id:
+        await _core_remember_typed_scoped(
+            pool, tenant_id, user_id, workspace_id, "user",
+            fact, memory_type, importance, embedding=emb,
+        )
+        return
+    await _core_remember_typed_scoped(
+        pool, tenant_id, workspace_id, workspace_id, "workspace",
+        fact, memory_type, importance, embedding=emb,
     )
 
 
@@ -135,23 +150,38 @@ async def recall_typed(
     question: str,
     k: int = 3,
     weights: Iterable[tuple[str, float]] | None = None,
+    *,
+    tenant_id: str= _TENANT_UNSET,
+    profile_user_id: str | None = None,
 ) -> list[str]:
-    """分层加权召回（ADR-0004 re-export，向下投影为 list[str]）。
+    """两路分层加权召回（ADR-0004 re-export，投影回 list[str]）。
 
-    委托内核 ``typed.recall_typed``（按 type_weight × importance × time_decay 融合），
-    再投影 ``TypedMemory.content`` 回 app 既有 ``list[str]`` 契约，保持
-    ``longterm.recall`` 与既有测试不变。``SEMANTIC_MEMORY_TYPED`` 关闭时内核降级平权召回。
+    ADR-0006 T13 门面编排（不改评分公式）：
+    - workspace 路：``_core_recall_typed(pool, user_id=workspace_id, ...)``（scope='workspace'）；
+    - user 画像路：当 ``profile_user_id`` 传入且 ``MEMORY_DUAL_SCOPE`` 开启，额外调
+      ``_core_recall_user_profile``（跨该用户所有 workspace 的 scope='user'）；
+    - 两路各取 top-k 后按 ``TypedMemory.score`` 融合降序取 k（两路同一评分公式→得分可比）。
+    未传 profile / 开关关时仅 workspace 路（行为与旧版一致）。
     """
+    tenant_id = resolve_tenant(tenant_id)
     emb = embed_memory(question)
-    typed: list[TypedMemory] = await _core_recall_typed(
-        pool,
-        user_id=workspace_id,
-        question=question,
-        k=k,
-        weights=weights,
-        embedding=emb,
+    ws_memories = await _core_recall_typed(
+        pool, user_id=workspace_id, tenant_id=tenant_id, question=question,
+        k=k, weights=weights, embedding=emb,
     )
-    return [m.content for m in typed]
+    merged = list(ws_memories)
+    if (
+        profile_user_id is not None
+        and profile_user_id != workspace_id
+        and _dual_scope_enabled()
+    ):
+        profile_memories = await _core_recall_user_profile(
+            pool, tenant_id=tenant_id, user_id=profile_user_id, question=question,
+            k=k, embedding=emb, weights=weights,
+        )
+        merged = merged + list(profile_memories)
+    merged.sort(key=lambda m: m.score, reverse=True)
+    return [m.content for m in merged[:k]]
 
 
 async def consolidate_memories(
@@ -159,6 +189,8 @@ async def consolidate_memories(
     workspace_id: str,
     forget_threshold: float | None = None,
     age_days: int | None = None,
+    *,
+    tenant_id: str= _TENANT_UNSET,
 ) -> int:
     """巩固 + 遗忘（ADR-0004 re-export，委托内核 typed.consolidate，TD-6 参数化）。
 
@@ -167,18 +199,22 @@ async def consolidate_memories(
       （``MEMORY_FORGET_THRESHOLD`` / ``MEMORY_FORGET_AGE_DAYS``，默认 0.1 / 30）；
     - 返回被淘汰的记忆条数。
     """
+    tenant_id = resolve_tenant(tenant_id)
     return await _core_consolidate(
         user_id=workspace_id,
+        tenant_id=tenant_id,
         pool=pool,
         forget_threshold=forget_threshold,
         age_days=age_days,
     )
 
 
-async def forget_memory(pool, workspace_id: str, memory_id: int) -> bool:
+async def forget_memory(pool, workspace_id: str, memory_id: int, tenant_id: str= _TENANT_UNSET) -> bool:
     """按 id 显式遗忘一条记忆（ADR-0004 re-export，委托内核 typed.forget）。"""
+    tenant_id = resolve_tenant(tenant_id)
     return await _core_forget(
         user_id=workspace_id,
+        tenant_id=tenant_id,
         pool=pool,
         memory_id=memory_id,
     )

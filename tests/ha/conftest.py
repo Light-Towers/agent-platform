@@ -20,6 +20,14 @@ PG_URL = os.environ.get(
     "postgresql://agent:agent_platform_dev@localhost:5433/agent_platform",
 )
 
+# 门禁语义（P0 审计修复，2026-09-25）：CI 环境下 PG 不可用 = FAIL 而非 SKIP。
+# 本 workflow 名为 agent-platform-ha——"HA 测试 skipped 但 green" 会让人误以为 HA 已验证。
+# GitHub Actions / 任何设置了 CI=true 的环境必须提供真实 PG；本地开发保留 skip。
+_IN_CI = any(
+    os.environ.get(k, "").strip().lower() in {"true", "1"}
+    for k in ("CI", "GITHUB_ACTIONS")
+)
+
 from agent_runtime import db as _db
 from agent_runtime.planner.durability_pg import (
     PgCheckpointStore,
@@ -32,11 +40,13 @@ from agent_runtime.planner.durability_pg import (
 def pytest_collection_modifyitems(config, items):
     """自动给 tests/ha 下所有测试打 requires_pg marker（无需逐个文件标注）。
 
-    配合 pg_pool fixture 的「无 PG 即 skip」逻辑，使 Windows CI / 无本地 PG 的开发机
-    干净跳过 HA 测试，避免 psycopg ProactorEventLoop 不可用 + 无 PG 导致的 setup 误报。
+    配合 pg_pool fixture 的「本地无 PG 即 skip / CI 无 PG 即 fail」语义。
+    路径判断必须平台无关：Windows fspath 是反斜杠，硬编码 "tests/ha" 会导致
+    本机 marker 永远打不上（-m requires_pg 全部 deselect、-m "not requires_pg"
+    全部混入普通套件）——Linux CI 不受影响所以此前未暴露。
     """
     for item in items:
-        if "tests/ha" in str(item.fspath):
+        if "tests/ha" in str(item.fspath).replace("\\", "/"):
             item.add_marker(pytest.mark.requires_pg)
 
 
@@ -50,22 +60,48 @@ async def pg_pool():
     """真实 PG 连接池（session 级，共享；自动建表含 side_effects / execution_events）。
 
     §HA：必须用真实 PostgreSQL（SQLite 会给出"测试通过但生产失败"的假象）。
-    无本地 PG（Windows CI / 无 PG 开发机）或平台不可用时**自动 skip**（而非 fail），
-    避免 setup 阶段连接失败被误报为测试错误。
+    本地无 PG（Windows 开发机）或平台不可用时自动 skip；
+    **CI 环境（CI=true）一律 FAIL**——PG service 已由 workflow 显式提供，
+    init 失败属于真实故障，不得以 skip 掩盖（P0 审计修复）。
     """
     if sys.platform == "win32":
+        if _IN_CI:
+            pytest.fail("Windows CI 不支持 HA 测试（psycopg ProactorEventLoop），应使用 Linux runner；与 PG 可达性无关")
         pytest.skip("Windows 下 psycopg ProactorEventLoop 不可用，HA 测试需真实 PG（Linux CI 覆盖）")
     try:
         pool = await _db.init_pool(PG_URL)
     except Exception as exc:
-        pytest.skip(f"未检测到可用 PostgreSQL（{PG_URL}）：{exc!r} —— HA 测试需真实 PG，Linux CI 自动覆盖")
+        # 归因信息显式带异常类型（W-3）：区分 PG 不可达 / 事件循环 / 权限等根因
+        kind = type(exc).__name__
+        if _IN_CI:
+            pytest.fail(f"CI 环境必须提供可用 PostgreSQL（{PG_URL}），init_pool 失败 [{kind}]：{exc}")
+        pytest.skip(f"未检测到可用 PostgreSQL（{PG_URL}）[{kind}]：{exc} —— HA 测试需真实 PG，Linux CI 自动覆盖")
     if pool is None:
+        if _IN_CI:
+            pytest.fail(f"CI 环境 init_pool 返回 None（PG 未配置），禁止以 skip 掩盖：{PG_URL}")
         pytest.skip("init_pool 返回 None（无可用 PG），HA 测试需真实 PostgreSQL")
     # 清理历史 HA 审计数据，保证断言基线干净
     async with pool.connection() as conn:
         await conn.execute("TRUNCATE side_effects, execution_events, execution_checkpoints, execution_leases, idempotency_keys")
     yield pool
     await _db.close_pool()
+
+
+@pytest.fixture(scope="session")
+def pg_gate():
+    """PG 可用性门禁策略的**单一来源**（W-3，2026-09-25）。
+
+    HA 相关测试文件判定 PG 环境一律经本 fixture，禁止各自复制 _IN_CI /
+    skip/fail 逻辑（此前 conftest 与 test_migrations_real_pg.py 两份复制已漂移，
+    且宽 except 把 Windows 事件循环问题误诊为「缺 PG」）。归因信息由调用方
+    拼入 fail/skip 文案（须带异常类型名）。
+    """
+    def _gate(*, fail_reason: str, skip_reason: str) -> None:
+        if _IN_CI:
+            pytest.fail(fail_reason)
+        pytest.skip(skip_reason)
+
+    return _gate
 
 
 @pytest_asyncio.fixture

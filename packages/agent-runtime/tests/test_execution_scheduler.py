@@ -22,6 +22,7 @@ from agent_runtime.execution_scheduler import (
     QueueFull,
     QueueStatus,
     SchedulerConfig,
+    SchedulerReaper,
 )
 
 
@@ -373,3 +374,137 @@ async def test_scheduler_facade_try_start():
     assert await scheduler.running_count() == 0
     # 释放后可认领 e2
     assert await scheduler.try_start("e2") is not None
+
+
+# ===== SchedulerReaper 生命周期边界 =====
+
+async def test_reaper_reclaims_running_after_lease_expiry(monkeypatch):
+    """try_start 成功但 worker 未继续执行时，lease 失效后 Reaper 必须释放槽位。"""
+    store = InMemorySchedulerStore()
+    scheduler = ExecutionScheduler(store, SchedulerConfig(max_concurrent=1))
+    await scheduler.submit(_req("e1"))
+    claimed = await scheduler.try_start("e1")
+    assert claimed is not None
+
+    current = await store.get("e1")
+    assert current is not None
+    current.dispatched_at = 0.0
+    store._store["e1"] = current
+
+    class _ExpiredOwnership:
+        def __init__(self):
+            self.reaper = None
+
+        async def get_owner(self, execution_id):
+            assert execution_id == "e1"
+            self.reaper._stopped = True
+            return None
+
+    ownership = _ExpiredOwnership()
+    reaper = SchedulerReaper(
+        scheduler,
+        ownership,
+        interval_s=0,
+        dispatch_timeout=1,
+        running_timeout=1,
+    )
+    ownership.reaper = reaper
+    monkeypatch.setattr("agent_runtime.execution_scheduler.asyncio.sleep", lambda _: _done())
+    await reaper.run()
+
+    final = await store.get("e1")
+    assert final is not None
+    assert final.status is QueueStatus.FAILED
+    assert await scheduler.running_count() == 0
+
+
+async def test_reaper_does_not_reclaim_live_lease(monkeypatch):
+    """lease 仍有效时，Reaper 不得把 RUNNING 误判为 FAILED。"""
+    store = InMemorySchedulerStore()
+    scheduler = ExecutionScheduler(store, SchedulerConfig(max_concurrent=1))
+    await scheduler.submit(_req("e1"))
+    assert await scheduler.try_start("e1") is not None
+
+    current = await store.get("e1")
+    assert current is not None
+    current.dispatched_at = 0.0
+    store._store["e1"] = current
+
+    class _LiveOwnership:
+        def __init__(self):
+            self.reaper = None
+            self.calls = 0
+
+        async def get_owner(self, execution_id):
+            self.calls += 1
+            self.reaper._stopped = True
+            return "worker-1"
+
+    ownership = _LiveOwnership()
+    reaper = SchedulerReaper(
+        scheduler,
+        ownership,
+        interval_s=0,
+        dispatch_timeout=1,
+        running_timeout=1,
+    )
+    ownership.reaper = reaper
+    monkeypatch.setattr("agent_runtime.execution_scheduler.asyncio.sleep", lambda _: _done())
+    await reaper.run()
+
+    final = await store.get("e1")
+    assert final is not None
+    assert final.status is QueueStatus.RUNNING
+    assert await scheduler.running_count() == 1
+
+
+async def _done():
+    return None
+
+
+class _FakeOwnershipEmpty:
+    """无 owner 记录的空 ownership（list_overdue 也空 ⇒ 主循环空转）。"""
+
+    async def get_owner(self, execution_id):
+        return None
+
+
+async def test_reaper_runs_sweep_callbacks_and_tolerates_failure():
+    """周期钩子：顺序执行；一个抛错不得杀死 reaper（与主循环同款容错）。"""
+    import asyncio
+
+    from agent_runtime.execution_scheduler import SchedulerReaper
+
+    store = InMemorySchedulerStore()
+    scheduler = ExecutionScheduler(store)
+    calls: list[str] = []
+
+    async def _ok():
+        calls.append("ok")
+
+    async def _boom():
+        calls.append("boom")
+        raise RuntimeError("sweep failed")
+
+    reaper = SchedulerReaper(
+        scheduler, _FakeOwnershipEmpty(), interval_s=0.01, sweep_callbacks=[_ok, _boom]
+    )
+    reaper.start()
+    await asyncio.sleep(0.05)
+    await reaper.stop()
+    assert "ok" in calls and "boom" in calls, "两个回调都应被执行（容错不阻断后续）"
+
+
+async def test_reaper_without_callbacks_unchanged():
+    """不传 sweep_callbacks ⇒ 行为逐字不变（无钩子可跑）。"""
+    import asyncio
+
+    from agent_runtime.execution_scheduler import SchedulerReaper
+
+    store = InMemorySchedulerStore()
+    scheduler = ExecutionScheduler(store)
+    reaper = SchedulerReaper(scheduler, _FakeOwnershipEmpty(), interval_s=0.01)
+    assert reaper._sweep_callbacks == []
+    reaper.start()
+    await asyncio.sleep(0.03)
+    await reaper.stop()  # 不得抛

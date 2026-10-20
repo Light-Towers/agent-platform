@@ -11,12 +11,24 @@ license = { text = "Apache-2.0" }
 dependencies = [
     "agent-core",
     "shared-schemas",
-    "pydantic>=2.13",
+    "pydantic>=2.13.5",
     "pydantic-settings>=2.0",
 ]
 
 [project.optional-dependencies]
-mcp = ["mcp>=0.9"]
+mcp = ["mcp>=2.0.0"]  # Dependabot: MCP SDK 多 high 告警（first_patched 1.28.1）
+identity = ["PyJWT[crypto]>=2.9"]  # ADR-0007 A3：RS256 令牌签/验（不进 agent-core，红线 1）
+# OTel 观测软依赖声明位已摘（2026-09-30 门面退役）：otel.py 删除后本包无 opentelemetry
+# 直接导入，观测统一软导入面在 agent-core [tracing]（lint L-4 监控声明位与下界）。
+# Langfuse 回调软依赖（tracing.py get_langfuse_callbacks 懒导入）；下界与 federation
+# [observability] 一致。S4 已落地：import 路径迁 v3+/v4 代际契约 langfuse.langchain
+#（方案 §3.4 选项 a），v2 写法在真装 v3+ 时必 TypeError 恒降级，已终结。
+# langchain 顶层包是 langfuse.langchain 的**导入前置**：它只 `import langchain`
+# 读 __version__ 来选 v1/v0 分支（符号全来自 langchain_core），缺它即
+# ModuleNotFoundError ⇒ tracing.py 捕获后返回 []，配了凭据也静默不报
+#（2026-10-13 在镜像内实测到；镜像装 langfuse 但不装 langchain 时就是这个状态）。
+# 三处声明位（agent-runtime/federation/exhibition）必须一起带，见 lint L-4。
+langfuse = ["langfuse>=4.0.0", "langchain>=1.4.6,<2"]  # 2026-10-19：#98 处置——L-4 三处同下界归一至当前解析版本 1.4.6
 
 [tool.hatch.build.targets.wheel]
 packages = ["agent_runtime"]
@@ -48,7 +60,6 @@ ignore = ["E402", "E731"]
 "agent_runtime/context/compact.py" = ["BLE001"]
 "agent_runtime/control_plane.py" = ["BLE001", "S110"]
 "agent_runtime/db.py" = ["BLE001", "S110"]
-"agent_runtime/otel.py" = ["BLE001"]
 "agent_runtime/planner/agentic.py" = ["BLE001"]
 "agent_runtime/planner/execution_graph.py" = ["BLE001"]
 "agent_runtime/planner/graph_compose.py" = ["BLE001"]

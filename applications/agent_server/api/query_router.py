@@ -3,12 +3,14 @@
 import logging
 import uuid
 
+from agent_core.guardrails.errors import mask_exception_for_client
 from agent_core.runtime.lease import AsyncLease
+from agent_core.tracing import record_request_attributes, user_query_hash
 from agent_runtime import cache as semantic_cache
 from agent_runtime.db import get_pool
-from agent_runtime.otel import redact_question
 from agent_runtime.planner.protocol import PlannerContext
 from agent_runtime.schemas import ADMISSION_ADMITTED, ADMISSION_QUEUED, ADMISSION_REJECTED
+from agent_runtime.workspace_registry import resolve_workspace
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from shared_schemas import sse_pack
@@ -27,12 +29,12 @@ router = APIRouter()
 async def query(
     req: QueryRequest,
     request: Request,
-    api_key=Depends(verify_api_key),
+    _auth=Depends(verify_api_key),  # 仅作鉴权闸门：B7b-4 后会话身份不再从凭据派生，故本函数不使用其返回值
     x_priority: str | None = Header(default=None, alias="X-Priority"),
     traceparent: str | None = Header(default=None),
 ):
     settings = get_settings()
-    thread_id = resolve_thread_id(req.session_id, api_key)
+    thread_id = resolve_thread_id(req.session_id)
     graph = request.app.state.graph
     planner = getattr(request.app.state, "planner", None)
     planner_runtime = getattr(request.app.state, "planner_runtime", None)
@@ -42,6 +44,16 @@ async def query(
     status_store = getattr(request.app.state, "status_store", None)
     cost_governance = getattr(request.app.state, "cost_governance", None)
 
+    # ADR-0006 T10/D4：使用 workspace_id 前解析其租户归属（首次引用自动注册，幂等）。
+    # 读路径 best-effort：注册失败不阻断对话（数据召回仍由 (tenant_id, workspace_id)
+    # 谓词兜底隔离，见 rag/store.py；sql 训练三件套的同类隔离已随 agent_server/sql
+    # 退役移交 nl2sql-service，见 ADR-0011 §7）；租户取 req.tenant_id 沿用现状。
+    if pool is not None:
+        try:
+            await resolve_workspace(pool, req.tenant_id or "default", req.workspace_id)
+        except Exception:
+            logger.warning("workspace 归属解析失败（降级继续，读侧仍按租户谓词）", exc_info=True)
+
     # priority 来源优先级：X-Priority header > req.priority body > 默认 normal
     priority: Priority = "normal"
     if x_priority in ("high", "normal", "low"):
@@ -50,6 +62,19 @@ async def query(
         priority = req.priority
 
     request_id = str(uuid.uuid4())
+
+    # 观测（S2）：请求级 server span 由 TracingMiddleware 创建（含入站 traceparent 父链），
+    # 这里尽早补业务属性，使 429/409/cache_hit/断连等旁路路径同样落属性（R10）；
+    # 未启用 tracing 时静默 no-op（opt-in 铁律零开销）。
+    record_request_attributes(
+        {
+            "request_id": request_id,
+            "thread_id": thread_id,
+            "priority": priority,
+            "question_hash": user_query_hash(req.query),  # 脱敏：仅长度+哈希，不含全文
+            "question_length": len(req.query),
+        }
+    )
 
     # V3 Phase 2: ExecutionScheduler 入队（opt-in，未启用时跳过）
     # Admission 回答"允不允许"，Scheduler 叠加回答"什么时候执行"——两者不互斥
@@ -129,9 +154,6 @@ async def query(
             await lease.release()
             raise HTTPException(status_code=409, detail="CONCURRENCY_REJECTED")
 
-    # Phase 2: OTel tracer
-    otel_tracer = getattr(request.app.state, "otel_tracer", None)
-
     # 语义缓存：命中直接返回。命中是正常路径，但 coordinator.acquire 已占用槽位、
     # admission 已可能 admitted —— 必须在返回前统一清理，否则同 session 后续请求
     # 会永久排队（P0: cache-hit leak）。
@@ -153,6 +175,8 @@ async def query(
                 yield _sse({"type": "cache_hit", "text": cached})
                 yield _sse({"type": "done", "thread_id": thread_id})
 
+            # R10：cache_hit 旁路同样落 span 属性（请求级 span 由中间件创建，此处补业务语义）
+            record_request_attributes({"cache_hit": True})
             return StreamingResponse(_cached_stream(), media_type="text/event-stream")
 
     config = {"configurable": {"thread_id": thread_id}}
@@ -198,21 +222,9 @@ async def query(
             yield _sse({"type": "coordination", "decision": "queue"})
             await coordinator.wait_for_turn(thread_id, request_id)
 
-        # Phase 2: OTel request span
-        span = None
-        _span_cm = None
-        _parent_ctx_cm = None
-        if otel_tracer is not None:
-            from agent_core.tracing_propagation import extract_traceparent, use_context
-
-            _parent_ctx_cm = use_context(extract_traceparent(request.headers))
-            _parent_ctx_cm.__enter__()
-            _span_cm = otel_tracer.start_as_current_span("query")
-            span = _span_cm.__enter__()
-            span.set_attribute("thread_id", thread_id)
-            span.set_attribute("priority", priority)
-            for k, v in redact_question(req.query).items():
-                span.set_attribute(k, v)
+        # 观测（S2）：手写 request span 已退役——请求级 span 由 TracingMiddleware
+        # 创建/结束（含入站 traceparent 父链 R6），业务属性已在 handler 早段
+        # 经 record_request_attributes 写入，覆盖全部旁路路径。
 
         try:
             final_answer = ""
@@ -223,6 +235,7 @@ async def query(
                 async for update in graph.astream(
                     {"messages": [("user", req.query)], "question": req.query,
                      "user_id": req.user_id, "workspace_id": req.workspace_id,
+                     "tenant_id": req.tenant_id or "default",
                      "iterations": 0},
                     config=config,
                     stream_mode="updates",
@@ -249,7 +262,7 @@ async def query(
                         governed_memories, _gov_report = await governor.govern_memories(
                             query=req.query,
                             state=last_snapshot,
-                            tenant_id=req.workspace_id,
+                            tenant_id=req.tenant_id or "default",
                             user_id=req.user_id,
                         )
                     except Exception:
@@ -258,6 +271,7 @@ async def query(
                     question=req.query,
                     workspace_id=req.workspace_id,
                     user_id=req.user_id,
+                    tenant_id=req.tenant_id or "default",
                     messages=await _thread_persist.read_thread_messages(checkpointer, thread_id),
                     llm=planner_runtime.llm,
                     last_snapshot=last_snapshot,
@@ -286,16 +300,20 @@ async def query(
                     elif event.type == "status" and event.payload.get("snapshot"):
                         round_snapshot = event.payload["snapshot"]
                     elif event.type == "suspended" and status_store is not None:
-                        # V3-3: 执行挂起 → ExecutionStatus → WAITING_EXTERNAL
-                        from agent_runtime.execution_status import ExecutionStatus, ExecutionStatusRecord
+                        # V3-3: 执行挂起 → ExecutionStatus。等人工审批必须写 WAITING_HUMAN：
+                        # HumanTaskResolver.resolve_and_resume 的条件是
+                        # `current.status is WAITING_HUMAN`，写成 WAITING_EXTERNAL 会让
+                        # 审批通过后的 resume 永不命中（该分支此前正是因此而是死代码）。
+                        from agent_runtime.execution_status import ExecutionStatusRecord
 
+                        suspend_status = _suspend_status(event.payload.get("kind"))
                         try:
                             await status_store.save(ExecutionStatusRecord(
                                 execution_id=request_id,
-                                status=ExecutionStatus.WAITING_EXTERNAL,
+                                status=suspend_status,
                             ))
                         except Exception:
-                            logger.warning("status save WAITING_EXTERNAL failed", exc_info=True)
+                            logger.warning("status save %s failed", suspend_status.value, exc_info=True)
             if final_answer and q_embedding is not None:
                 semantic_cache.cache_store(pool, req.query, final_answer, q_embedding, tenant_id=req.tenant_id or "")
             # Phase 3: 对话历史写回——Planner 协议中立（不持线程语义），由 app 层承担。
@@ -312,13 +330,11 @@ async def query(
         except Exception as exc:
             logger.exception("query stream failed: thread_id=%s", thread_id)
             _stream_failed = True
-            yield _sse({"type": "error", "error": str(exc)})
+            # 流已开、状态码已发，无法交由 install_error_handlers 兜底，
+            # 故在帧层面脱敏：异常全貌已在上一行落服务端日志。
+            yield _sse({"type": "error", "error": mask_exception_for_client(exc)})
             yield _sse({"type": "done", "thread_id": thread_id, "answer": ""})
         finally:
-            if _span_cm is not None:
-                _span_cm.__exit__(None, None, None)
-            if _parent_ctx_cm is not None:
-                _parent_ctx_cm.__exit__(None, None, None)
             # V3 Phase 2: Scheduler complete + ExecutionStatus → SUCCEEDED/FAILED
             # P0-1（方案 B）：complete 现带终态 status（COMPLETED/FAILED），槽位真实释放。
             if scheduler is not None and scheduler_enqueued:
@@ -384,6 +400,23 @@ def _sse(payload: dict) -> str:
     """打包 SSE 帧：将 payload.type 提升为 event name，与 knowledge-service 对齐。"""
     event_name = payload.get("type", "")
     return sse_pack(event_name, payload)
+
+
+def _suspend_status(kind):
+    """挂起事件 → ExecutionStatus：HUMAN 类走 WAITING_HUMAN，其余走 WAITING_EXTERNAL。
+
+    判据是 execution_graph 从 ExecutionSuspended 带出的 awaitable kind（str）。
+    HumanTaskResolver.resolve_and_resume 仅在 status is WAITING_HUMAN 时恢复执行，
+    故人工审批挂起必须写 WAITING_HUMAN，否则审批通过后的 resume 分支永不命中。
+    """
+    from agent_runtime.awaitable_task import AwaitableKind
+    from agent_runtime.execution_status import ExecutionStatus
+
+    return (
+        ExecutionStatus.WAITING_HUMAN
+        if str(kind).lower() == AwaitableKind.HUMAN.value
+        else ExecutionStatus.WAITING_EXTERNAL
+    )
 
 
 def _node_event(node: str, payload: dict) -> dict | None:

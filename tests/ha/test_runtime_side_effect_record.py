@@ -15,7 +15,6 @@ P0 阶段 side_effects 表的唯一约束只在测试桩（HAProbeRegistry.execu
 运行时落库的 skill:* 类型记录，与桩记录互不冲突、各计各的。
 """
 
-
 from agent_runtime.planner.durability_pg import PgSideEffectStore
 from agent_runtime.planner.execution_graph import execute_graph
 from agent_runtime.planner.protocol import PlannerRuntime

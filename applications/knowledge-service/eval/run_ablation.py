@@ -63,7 +63,7 @@ ABLATION_FILE = "ablation.md"
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="掌柜智库 Dynamic TopK 消融运行器（M3.5）：fixed_k=3/5/10 vs dynamic 对比。",
+        description="知识库 Dynamic TopK 消融运行器（M3.5）：fixed_k=3/5/10 vs dynamic 对比。",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("--out", default="eval/runs", help="评测输出根目录")
@@ -88,11 +88,11 @@ def _load_retrieval_deps():
     from eval.metrics import compute_retrieval_metrics
     from eval.run_eval import (
         _extract_ids,
-        compute_config_hash,
         load_golden_queries,
         retrieve_one,
     )
     from knowledge_service.clients.milvus_utils import get_milvus_client
+    from knowledge_service.conf.config_hash import compute_config_hash  # 单一实现已上收至 conf 包
 
     return {
         "get_milvus_client": get_milvus_client,

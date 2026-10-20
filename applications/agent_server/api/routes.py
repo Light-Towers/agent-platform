@@ -6,8 +6,10 @@ D6: 按业务域拆分为子模块，本文件为聚合入口（main.py 仍 `fro
 from fastapi import APIRouter
 
 from agent_server.api.callback import router as callback_router
+from agent_server.api.console_router import router as console_router
 from agent_server.api.control import router as control_router
 from agent_server.api.health_router import router as health_router
+from agent_server.api.human_task import router as human_task_router
 from agent_server.api.import_router import router as import_router
 from agent_server.api.query_router import router as query_router
 from agent_server.api.session_router import router as session_router
@@ -21,3 +23,5 @@ router.include_router(sql_router)
 router.include_router(session_router)
 router.include_router(control_router)
 router.include_router(callback_router)
+router.include_router(human_task_router)
+router.include_router(console_router)

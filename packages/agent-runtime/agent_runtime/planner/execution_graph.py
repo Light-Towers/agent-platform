@@ -66,6 +66,9 @@ async def _persist_trajectory(
     record = TrajectoryRecord(
         execution_id=exec_ctx.execution_id,
         session_id=plan.session_id or None,
+        # 租户身份从 plan（PlannerContext → Plan.tenant_id，per-request）落到轨迹，
+        # 供 post-execution 记忆 sink（Episodic/Procedural/Decay）按租户隔离落库。
+        tenant_id=plan.tenant_id or "",
         planner=plan.planner_name or None,
         plan=plan_dict,
         steps=list(exec_ctx.steps),
@@ -359,6 +362,9 @@ async def _run_graph_in_place(
                             step_id=node_id,
                             effect_type=effect_type,
                             owner=exec_ctx.lease_owner or "",
+                            # V3 缺口 1：盖上本次 lease generation，takeover 后的 zombie
+                            # writer 写不进回执（PG 后端据此做跨表原子 fence）。
+                            generation=exec_ctx.lease_generation,
                         )
                     return node_id, result, None, False
                 except ExecutionSuspended:
@@ -416,6 +422,8 @@ async def _run_graph_in_place(
                         "task_id": exc.task_id,
                         "node_id": exc.node_id,
                         "execution_id": execution_id,
+                        # 上层据此选 WAITING_HUMAN / WAITING_EXTERNAL；缺省按 external
+                        "kind": getattr(exc.kind, "value", None) or "external",
                     },
                 )
                 return

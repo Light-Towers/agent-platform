@@ -100,12 +100,19 @@ class SqlTrainRequest(BaseModel):
     documentation: str | None = None
     question: str | None = None
     sql: str | None = None
+    # 归属维（ADR-0006）：训练语料落到哪个 workspace；租户边界由服务端上下文
+    # 解析，不在请求体开放（旧实现缺省落 '' 空串桶，已收敛到 default）。
+    workspace_id: str = Field(default="default", max_length=128)
 
 
 class SqlTrainResponse(BaseModel):
     ddl_stored: bool = False
     doc_stored: bool = False
     example_stored: bool = False
+    # A 方案 Stage ③：摄入改走 nl2sql /api/meta/ingest，明细（计数 + 三类
+    # 记账：坏 DDL/未命中文档/空 question）随响应回传——flag 只答"喂了没"，
+    # "喂进去多少、跳过了什么"看 report。历史调用方只读 flag，行为不变。
+    report: dict | None = None
 
 
 class HealthResponse(BaseHealthResponse):
@@ -114,7 +121,46 @@ class HealthResponse(BaseHealthResponse):
     复用 shared_schemas.HealthResponse（status: HealthStatus enum / version /
     dependencies），app 独有能力标志（coordination/admission/revert/...）已在
     共享契约中以可选字段提供，此处仅做显式再导出以保持对外形态一致。
+
+    新增字段一律**带默认值的可选项、只加不改形状**，且只加在本 app 的子类上：
+    共享基类被另外三个服务直接返回，把 agent_server 独有的部件加到基类上，等于让
+    它们报出一堆默认 false 的误导性字段（它们根本没有这些部件）。
+
+    两个字段刻意只报布尔/模式名而不回显任何值——/health 是免鉴权的探针路径
+    （见 agent_core.guardrails.auth.DEFAULT_EXEMPT_PATHS）：
+    - auth_enabled：仅 bool(settings.api_key)，不含密钥；
+    - identity_mode：仅 jwt/single/insecure 三态名。
     """
+
+    # V3 执行平台装配态：由 main.py lifespan 按开关条件写入，None 即"未装配"。
+    scheduler: bool = Field(False, description="ExecutionScheduler 是否已装配（SCHEDULER_ENABLED）")
+    control_plane: bool = Field(False, description="ControlPlane 是否已装配（随 scheduler 一同）")
+    cost_governance: bool = Field(False, description="CostGovernance 是否已装配")
+    forensic: bool = Field(False, description="轨迹/取证存储（trajectory_store）是否已装配")
+    # 语义检索真值灯：backend 为实际类型名，real=False 即"退化成按字面比对"（MockEmbedder）。
+    # 覆盖面必须写清：本灯描述的是 RAG/记忆检索这条 resolve_provider() 路径；
+    # 意图路由（agent_core.intent.classifier）自己 `LocalEmbedder()` 直连，既不看
+    # EMBEDDING_MODE 也不受 EMBEDDING_REQUIRE_REAL 约束，失败静默降级关键词规则 ⇒ 不在本灯覆盖内。
+    embedding_backend: str | None = Field(
+        None,
+        description="启动期预热得到的 embedder 实际类型名（LocalEmbedder/RemoteEmbedder/MockEmbedder/unknown）；"
+                    "仅描述 RAG/记忆检索路径，不含意图路由的本地模型路径",
+    )
+    embedding_real: bool = Field(False, description="RAG/记忆检索是否真在算语义（False=MockEmbedder 字面比对）")
+    planner: str | None = Field(None, description="当前执行路径（默认 deterministic）")
+    guard_enabled: bool = Field(False, description="输入护栏（PII/injection）是否打开")
+    # Langfuse 观测面（方案 plan-langfuse-wiring §2.2）：两盏灯必须分开报，合成一盏就退回
+    # "配置项非空 = 可用"那个已被证伪的读法（llm 位在账号 403 时照样 true）。
+    langfuse_enabled: bool = Field(
+        False, description="LANGFUSE_PUBLIC_KEY/SECRET_KEY/HOST 三者是否都非空（配置意愿，**不是能力位**）"
+    )
+    langfuse_ready: bool = Field(
+        False, description="启动期 LLM 回调是否真装配成功（false 且 enabled=true ⇒ 配了但没接上，多为镜像未装客户端包）"
+    )
+    auth_enabled: bool = Field(False, description="接口是否要求 X-API-Key（不回显密钥）")
+    identity_mode: str | None = Field(
+        None, description="租户身份模式：jwt / single / insecure（与启动守卫同一判定）"
+    )
 
 
 class RevertRequest(BaseModel):

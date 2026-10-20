@@ -2,12 +2,16 @@
 
 from datetime import UTC
 
+from agent_core.logging import get_logger
+from agent_runtime.workspace_registry import server_tenant_id
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from agent_server.api.auth import resolve_thread_id, verify_api_key
 from agent_server.config import get_settings
 from agent_server.memory import recall_exact as _recall_exact
 from agent_server.schemas import HistoryItem, HistoryResponse, RevertRequest, RevertResponse
+
+logger = get_logger(__name__)
 
 router = APIRouter()
 
@@ -18,20 +22,25 @@ async def history(
     keyword: str | None = None,
     limit: int | None = None,
     request: Request = None,
-    api_key=Depends(verify_api_key),
+    _auth=Depends(verify_api_key),  # 仅作鉴权闸门（B7b-4：会话身份不再从凭据派生）
 ):
     """精确回忆：按会话 thread_id 取回历史对话原文（优化 I）。
 
     与 /query 的语义召回（优化 H）正交：此处返回字面原文，支持关键词过滤，
-    用于「找到我之前某次聊天里具体说了什么」。需 api_key 鉴权。
+    用于「找到我之前某次聊天里具体说了什么」。需 api_key 鉴权（但鉴权值不参与
+    thread_id 派生，归属取服务端断言主体）。
     """
-    thread_id = resolve_thread_id(session_id, api_key)
+    thread_id = resolve_thread_id(session_id)
     checkpointer = getattr(request.app.state, "checkpointer", None)
     if checkpointer is None:
         raise HTTPException(status_code=503, detail="CHECKPOINTER_UNAVAILABLE")
-    items = await _recall_exact.get_thread_history(
-        checkpointer, thread_id, keyword=keyword, limit=limit
-    )
+    try:
+        items = await _recall_exact.get_thread_history(
+            checkpointer, thread_id, keyword=keyword, limit=limit
+        )
+    except Exception as exc:  # 读失败 ≠ 没有历史：必须给两种读数（底线 7）
+        logger.warning("/history 读取失败 thread=%s: %s", thread_id, exc)
+        raise HTTPException(status_code=503, detail="HISTORY_READ_FAILED") from exc
     return HistoryResponse(
         thread_id=thread_id,
         count=len(items),
@@ -43,8 +52,14 @@ async def history(
 async def session_revert(
     req: RevertRequest,
     request: Request,
-    api_key=Depends(verify_api_key),
+    _auth=Depends(verify_api_key),  # 仅作鉴权闸门（审计主体不得取凭据值，lint P12）
 ):
+    """会话回退：审计主体取服务端断言租户，**不是**入站 API Key。
+
+    `verify_api_key` 返回入站头原文（不是摘要），若把它当 `operator` 写进
+    `revert_audit` 与日志，等于把部署密钥持久化进审计痕迹。基数不变：同一
+    部署只有一把 `API_KEY`，按密钥区分操作人本就区分不出两个调用方。
+    """
     settings = get_settings()
     if not settings.revert_enabled:
         raise HTTPException(status_code=404, detail="REVERT_NOT_ENABLED")
@@ -53,7 +68,7 @@ async def session_revert(
     if revert_handler is None:
         raise HTTPException(status_code=404, detail="REVERT_NOT_INITIALIZED")
 
-    operator = api_key or "default"
+    operator = server_tenant_id(settings.default_tenant_id)
     result = await revert_handler.revert(operator, req.session_id, req.checkpoint_id)
 
     if not result.success:

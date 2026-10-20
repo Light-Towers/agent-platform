@@ -2,7 +2,7 @@
 
 > 统一生产级 Agent 平台，本仓库为 **monorepo**（根 + `packages/` 3 个共享包 + `applications/` 6 个应用工程）。**分层契约、依赖图、各包子模块完整清单见 `ARCHITECTURE.md`（按需读取）**；人类阅读指南见 `README.md`。本文件面向 AI agent，仅列每轮必守的行为约束 + 定向信息。
 > **演进方向（Plan-F）**：双轨收敛为「单 Runtime + 多 Planner」（`agent-runtime/` 承载运行时中间件，Planner 策略可插拔，不统一 Agent 只统一 Runtime）。详见 `docs/plans/plan-f-single-runtime-multi-planner.md`。
-> **V3 企业执行平台**：Phase 2-4 + 3.4 代码已接线（主链路 `Admission → Scheduler submit → Planner → Execute → Forensic/CostGov`，`scheduler_enabled` 默认 False 渐进开启）；**端到端双实例物理故障转移验收未达，不得当作已上线能力声明**。未接线半成品（P1-7 标注）：human_task / execution_recovery / state_migration / payload_externalization / skill_router(exhibition)。架构真相源：`plan-enterprise-platform-skeleton-2026-09-23.md` + `plan-v3-execution-platform-final-architecture-2026-09-22.md` + `arch-audit-2026-09-24.md`（均在 `docs/plans/`）。
+> **V3 企业执行平台**：Phase 2-4 + 3.4 代码已接线（主链路 `Admission → Scheduler submit → Planner → Execute → Forensic/CostGov`，`scheduler_enabled` 默认 False 渐进开启）；**端到端双实例物理故障转移验收未达，不得当作已上线能力声明**。**原「未接线半成品（P1-7 标注）」五项已全部接线（human_task / execution_recovery / state_migration / payload_externalization 见 `agent_server/main.py` 装配点，`skill_router`(exhibition) 见 `graph/nodes.py:run_skill` 执行前门禁）⇒ 该标注已于 2026-10-16 按 roadmap #5 判据「全仓未接线标注归零」撤除；接线 ≠ 默认启用，逐项依据见 `docs/plans/plan-unfinished-completion-schedule-2026-10-16.md` §10**。架构真相源：`plan-enterprise-platform-skeleton-2026-09-23.md` + `plan-v3-execution-platform-final-architecture-2026-09-22.md` + `arch-audit-2026-09-24.md`（均在 `docs/plans/`）。
 
 ## 目录结构
 
@@ -11,7 +11,7 @@
 | `applications/agent_server/` | 单进程 Supervisor 平台（统一 Agent 平台；V3 Phase 2-4 已接入 Scheduler/ControlPlane/CostGov/Forensic，`api/` 含 `callback.py` + `control.py`；2026-08-19 由根 `app/` 改名迁入） | `agent_server.main:app`（uvicorn） |
 | `applications/agent_federation/` | 联邦网关 + 3 子服务编排中枢（与 agent_server 并行，详见其 README；原名 `deepagents/`，为消除与 PyPI 依赖包 `deepagents` 同名冲突而改名） | `python -m api.server` |
 | `packages/agent-core/` | 零依赖运行时内核：tracing / guardrails / sql 守卫 / llm / memory / events / config / intent / resilience（子模块职责清单见 `ARCHITECTURE.md` §2.1） | — |
-| `packages/agent-runtime/` | Plan-F 运行时中间件 + V3 执行平台：admission / scheduler / coordinator / checkpoint / cache / tracing / planner/ / skills/ / memory 体系 / sandbox / forensic / cost_governance 等（各包职责与分层定位见 `ARCHITECTURE.md` §2.1） | — |
+| `packages/agent-runtime/` | Plan-F 运行时中间件 + V3 执行平台：admission / scheduler / coordinator / checkpoint / cache / tracing / planner/ / skills/ / memory 体系 / sandbox / forensic / cost_governance / identity（服务端断言租户，ADR-0007；`DEPLOY_ENFORCE_IDENTITY` 默认关）等（各包职责与分层定位见 `ARCHITECTURE.md` §2.1，身份层见 §2.3） | — |
 | `packages/shared-schemas/` | 联邦 4 服务共享 Pydantic 契约（QueryRequest/Response · ErrorResponse · KNOWLEDGE_STATUS · ThreadState 等） | — |
 | `applications/kefu-service/` | kefu 迁移版（deepagents + LangGraph），已接入联邦网关（Agent Protocol 兼容 `/invoke`，返回 `QueryResponse`；`KEFU_USE_ADAPTER=false` 默认直连） | — |
 | `applications/nl2sql-service/` | Text-to-SQL 数据分析通用服务（元知识参数化，已直连联邦契约） | — |
@@ -27,14 +27,14 @@
 ```bash
 uv sync --all-packages --extra dev   # 安装（workspace 全量包 + dev 工具）
 make ci                              # CI 唯一门禁：lint + 10 个 pytest session（见 Makefile test 目标）+ 启发式 eval
-make test                            # 9 session pytest（根 / shared-schemas / agent-runtime / agent-server / 联邦 / kefu / exhibition / knowledge-service / nl2sql-service）
+make test                            # 9 session pytest（根 / shared-schemas / agent-runtime / agent-server / 联邦 / kefu / exhibition / knowledge-service / nl2sql-service）+ 1 个 --extra otel 真 SDK session（tests/observability，观测钉用例）
 make eval                            # 评测门禁（启发式，CI 可达）
 DATABASE_URL= uvicorn agent_server.main:app --port 8000  # 零依赖冒烟
 ```
 
 ## 验证策略（分层，避免每次跑全量 10 session）
 
-> `make test`（10 个 pytest session）是 **CI 门禁**，不是每次小改动的必跑项。按改动范围分层收敛，先 lint 快速拦截再决定是否跑测试。
+> `make test`（10 个 pytest session）是 **CI 门禁**，不是每次小改动的必跑项。按改动范围分层收敛，先 lint 快速拦截再决定是否跑测试。**完整实跑最佳操作（缺口盘点→最小依赖配方→环境盲区容器补跑→失败复跑定性）见 `docs/operations/testing-playbook.md`。一条完成陈述要怎么写才可核对（五个必填字段 + 三条禁令 + 完成强度分档 + 新门禁的非空转反证表）见 `docs/operations/evidence-format.md`（roadmap 阶段0 #2 的落地件）——本手册管"怎么跑"，那份管"怎么记"。**
 
 | 改动范围 | 验证步骤 |
 |---------|---------|
@@ -51,7 +51,27 @@ DATABASE_URL= uvicorn agent_server.main:app --port 8000  # 零依赖冒烟
 
 **Windows 注意**：本机无 `make`，直接用 `uv run pytest ...` / `uv run --with ruff ruff check .` 等价命令。
 
-**文档防漂移**：`scripts/check_doc_sync.py` 在 CI 单独跑（非 `make lint`），校验 AGENTS.md/ARCHITECTURE.md 路径存在 + Makefile session 数一致。改目录结构后须保证其通过。
+**文档防漂移**：`scripts/check_doc_sync.py` 在 CI 单独跑（非 `make lint`），校验 AGENTS.md/ARCHITECTURE.md/README.md 的目录与文件引用路径存在 + Makefile session 数一致（CHANGELOG 是历史快照，故意不校）。改目录结构后须保证其通过。**存在性判定基准 = 版本控制清单（`git ls-files`），不是本机文件系统**：本机工作区有整片 gitignored 目录，以 FS 为基准会把「文档引用只在本机存在的路径」喂成绿（2026-10-04 实踩，由 CI 而非本机发现）；取不到清单则 fail-closed 报红，不退回 `Path.exists()`、无旁路开关、无白名单。⇒ 要写「本机才有、不入库」的目录，用**不带反引号的普通文本**。方案：`docs/plans/plan-doc-sync-tracked-scope-2026-10-04.md`。
+
+## 内网测试环境 126（ambari03）
+
+> 环境事实基线 + 可复核取证命令见 `docs/operations/env-126-inventory.md`。上 126 前先记住六条容易踩死的差异：
+> 1. **代码进来的通道是 `git bundle` + `scp`，不是 git push**（126 从未被推送过、无 hook、恒为 detached HEAD）。改完代码若未走 `deploy/k8s/scripts/build.sh`（rev 门禁）+ `distribute.sh`，**跑着的仍是旧 rev**——宿主 checkout 的 rev ≠ 镜像内 `/srv/agent-platform/GIT_REV`。
+> 2. **宿主 Python 3.10 + 无 uv** ⇒ 126 上 `uv run ...` 与项目测试**在宿主均不可执行**；宿主只能用 /usr/bin/python3 -B 跑单文件/只读脚本。两份项目 .venv（6.4G）的 bin/python 是指向 /usr/local/bin/python3 的断链——**因为 venv 建在容器内**：依赖树 454 包完整在位，用 ap-test-base / python:3.11-slim 容器 bind 该目录即可直接跑，**不要重装依赖**（补跑路径见 `docs/operations/testing-playbook.md` 第 4 层）。
+> 3. **双运行时两套镜像库**（docker moby 与 k8s 专用 containerd-k8s）互不可见、节点间不共享，导入须显式 `--address`。
+> 4. **存在第二条代码通道**：knowledge-service 侧有 /root/redeploy.sh 一类 `docker cp` + `sed -i` 直接覆盖容器内文件、不经 git ⇒ 线上代码会与仓库漂移。但**“漂移多少项”不是债**：md5 比对只给差异数（KS 侧 236 个 .py 中 74 个与仓库不同），mtime 只能分离“镜像自带 vs 事后热改”（8 个），**两者都答不了“线上这份内容丢了吗”**。答得了的是三步：`docker diff` 取权威热改清单（可写层 vs 镜像层，不靠推断、不漏非 .py 与删除项）→ `git hash-object`（**不带 `-w`**）得容器版 blob OID → `git cat-file -t` 判是否曾入库（命中 = 只是镜像旧，`git log --find-object` 直接告诉你哪个 commit）。2026-10-10 实测结论：8 个热改文件 = 5 个已入库 + 3 个被 HEAD 取代的 eval 草稿，**无一需救回**；真正的债是**线上 `import_router.py` 缺 3 项已入库修复**（`resolve_server_tenant` 租户注入 / `asyncio.to_thread` / MinIO fail-fast）⇒ **KS 镜像重建+分发是当前首要待执行项**，而非逐文件回写。
+> 5. **`LLM_*` 现在走 ConfigMap，别再按"死键"处理**：2026-10-12 用整 Pod 模板原子替换把 `LLM_BASE_URL/LLM_MODEL/LLM_FALLBACK_MODEL` 恢复成清单里的 `configMapKeyRef`（2026-10-13 实测：CM 值 == Pod 内生效值）。历史背景仍要记住——之前它们是 `kubectl set env` 留下的字面值（改写者就是本项目自己，`deploy/k8s/VERIFICATION.md` §C），所以**遇到"线上与 manifest 不一致"先查仓库自己的部署记录，再怀疑外部改动**；判据是 `deployment last-applied-configuration` 注解 vs LIVE，以及 `kubectl create --dry-run=client -o json`（**不要用 `apply --dry-run`** 取期望态，它会与线上合并）。embedding 口径已变：**deployment 显式注入 `EMBEDDING_MODE=local`**，`/health` 报 `embedding_backend=LocalEmbedder` + `embedding_real=true`（镜像已含 CPU torch）；`local` 曾不可用只是旧镜像裁剪，不是平台缺陷。KS 侧模型走 `{MODELS_DIR}` 的 bind mount，与平台侧不同一条链。
+> 6. **milvus 会随宿主磁盘 IO 抖动自行退出**：etcd `slow fdatasync` → lease 保活失败 → milvus 主动 exit（共 15 次）。看到 `ExitCode=0` + `OOMKilled=false` **不要当成人为 `docker stop`**，先取停机前 60s 的 `docker logs --since/--until` 窗口并全栈比 `RestartCount`（只有单容器有 rc ⇒ 非栈级操作）。pod 那次 137 同理：是外部依赖断连（postgres DNS + OTLP no route）导致优雅关闭超时被 SIGKILL，非应用崩溃。根因已查到顶：单盘 `vda` **ROTA=1** + 常态化 IO stall（`slow fdatasync` 自 09-20 起 953 条且**每天都有**）+ Ubuntu 默认 `apt-daily*`/`e2scrub_all` 定时器放大，而 etcd **无任何 blkio 隔离**。判“介质慢 vs 一次性事件”用 `cat /proc/pressure/io`（avg10 即“此刻” stall%）+ 按天计数，比事后日志强。
+> 7. **三台都可用，别把"构建在 126"当约束**（2026-10-13 实测纠正）：`ambari01=241 / ambari02=125 / ambari03=126`。**agent-platform 的 Pod 实际落在 ambari01(241)**，126 只是被 `nodeSelector` 钉住了 postgres（它还带 control-plane `toleration`，所以能在 master 上落——10-14 实测两字段）。`docker build` 的 pip 层在同一块 `ROTA=1` 盘上铺上万个文件时，实测 `/proc/pressure/io avg10=67%`，连带把同机 KS 的 etcd 打进 `slow fdatasync`（5 分钟 41 条）、milvus 重启 30→31 ⇒ **构建放 241**（docker+git 齐、空闲 39G/13G，同机只有我们自己的东西；125 满载别人的 maxkb/dataease/apisix，不要去那儿加 IO）。**但"三台都可用"≠"三台都能构建"（10-14 复测）**：`/opt/agent-platform` **只有 126 与 241 有**，125 是 `NO_CHECKOUT`；且只有 241 那份 HEAD == 线上 rev。另外 `psi avg10` 是 10 秒级瞬时量，三读两分钟内 125 从 2.06%→0.00%、241 从 0.33%→1.27%→0.88% 就换序，**不能拿它当"谁最闲"的排期依据**（依据是上面那轮实测 + 构建入口在哪台）。换构建机后两条硬规则：`build.sh` 只认 `SRC_DIR` 那份 checkout 的 rev，与机器无关；**`distribute.sh` 的默认 `WORKERS=125 241` 是从 126 构建的历史形态，从 241 跑必须显式列 `125 126`**——部署无 nodeSelector，漏一台则 Pod 调度过去即 `ErrImagePull`（可变 tag + `IfNotPresent` 无本地层可退）。三机当前部署态全貌见 `docs/operations/env-126-inventory.md` §9。
+
+## 观测面与现网取证的硬规矩（2026-10-13 起；全部坑档见 `docs/operations/observability-pitfalls.md`）
+
+> 本轮接 Langfuse 时踩出来的五条，最常重复犯：
+> 1. **状态灯亮 ≠ 数据到**：`/health` 报 `otel_status=ACTIVE` 的同时 Jaeger 面可以整体静默瞎掉。观测类验收判据必须是"**后端里查得到本次原文**"，不是状态字段。
+> 2. **共用进程级全局单例时，装配顺序就是正确性**：Langfuse 客户端构造会抢全局 TracerProvider ⇒ `init_tracing` 必须**早于**模型构造（`applications/agent_server/main.py` 里有"别挪回去"的顺序注释）。OTel provider / 事件循环 / 连接池 同族。
+> 3. **现网读数必须绑定当时的 Pod `GIT_REV`**：换 rev 滚动后要复跑。"Jaeger ✅"写在手册里而现网为假，就是漏了这条（部署快照见 `docs/operations/env-126-inventory.md` §4.11）。
+> 4. **读镜像内容要从跑着的 Pod 读**（`kubectl exec`），不要 `docker run`——moby 与 containerd-k8s 两套库互不可见，`docker run` 可能读到中止构建的残留；且**构建机自身的 containerd-k8s 要补一次本地导入**，否则可变 tag + `IfNotPresent` 下是"静默跑旧代码"而不是报错。
+> 5. **读"另一个系统"的数据前，先读它的形状**，别照文档猜：SSE 事件帧是**平铺**的（`d["payload"]` 恒空）；Langfuse v4 `events_only` 撤了 `/api/public/traces`，读径是 `v2/observations?fields=io,usage`（猜错的 fields 名**静默返回不含该键的行**）；载荷是**多层 JSON 编码**的 `\uXXXX`（中文 needle 恒 miss 而 ASCII 命中）；异步后端**先命中≠全到**；命中语义缓存时模型根本没调用（取证问题要**语义新颖**）。
 
 ## 技术栈
 
@@ -66,6 +86,16 @@ DATABASE_URL= uvicorn agent_server.main:app --port 8000  # 零依赖冒烟
 - **勿提交大二进制资产**：模型权重、数据集均未入库，需本地自备
 - **根测试/共享代码统一用 `agent_server.*`**：各应用子包已有独立 Python 包名（`knowledge_service` / `nl2sql_service` / `agent_server` 等），无遮蔽风险
 - **所有代码优化/重构必须先制定方案**：除非方案已敲定（有文档/issue 记录并经确认），**禁止直接动手改代码**；方案需包含目标、影响面、迁移策略、验收标准，并在文档/issue 中记录
+
+## 分支卫生（2026-10-20 立；实例：`docs/adr/0012-nl2sql-branch-consolidation.md` §42）
+
+> **分支数量不是健康指标，语义与生命周期才是。** 终态形态：远端恒 2 分支（`main` + 唯一集成分支）；工作分支短命（从集成分支切出 → PR 合回 → 本地/远端都删）；**合入 main 须用户显式批示**（用户规则）。三条纪律：
+
+1. **随清**：每个 PR 合入、每次分支比对结束后，当场删该死枝。死枝判据（任一条即中）：① 独有 commit = 0（内容全在集成分支）；② 内容经比对证实被全覆盖且无独有信息。删除用 `git branch -d`（自带"已合入"检查，删不动会拒绝）；仅当已有 ADR/文档登记的确证退役结论时才用 `-D`。
+2. **登记必须带复审触发条件**：任何"禁删 / 建议备份 / 保留待判"的登记，必须同时写清"出现什么证据就主动复审"；没有复审条件的登记不许写。反例：ADR-0012 §42 初版登记 `b4428bf`"禁删"未带条件 ⇒ 保守登记供成死枝两个月，靠手工逐用例比对才解锁（该用例的 7/7 覆盖证据已写回 ADR）。
+3. **月度体检**：每月跑 `git ls-remote --heads origin | wc -l`（远端 >2 报警）与 `git for-each-ref --format='%(refname:short)' refs/heads`（本地逐条查独有 commit 数，死枝 >1 当周处理）。死枝能躺两个月的根因不是策略失败，是没人定期看。
+
+**备份 ref 同理**：不会本地留的东西不推远端；防"比对漏看"靠文档里的文字结论（未来者可复核），不靠匿名 `backup/` ref——后者救不了漏看，只会制造新的死枝疑问。
 
 ## 架构决策原则（横切关注点全局优先）
 
