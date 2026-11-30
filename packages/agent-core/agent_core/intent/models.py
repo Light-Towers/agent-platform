@@ -71,6 +71,12 @@ class IntentResult:
     candidates: list[IntentCandidate] = field(default_factory=list)
     source: str = "l1"
     need_clarify: bool = False
+    # 语义真实性可观测（plan-intent-embedder-bypasses-provider A 方案，2026-11-30）：
+    # 意图层改走内核 get_embedder() 后，mock 后端原型向量是 hash、相似度无意义 ⇒
+    # 必须显式报出后端与是否真语义，不能把"静默关键词降级"换成"静默 hash 降级"。
+    # 默认空串/False 保持旧调用方与测试零影响（它们不传这两个字段）。
+    embedding_backend: str = ""
+    embedding_real: bool = False
 
     @property
     def primary_value(self) -> str:
@@ -84,4 +90,6 @@ class IntentResult:
             "candidates": [{"intent": c.intent.value, "confidence": c.confidence} for c in self.candidates],
             "source": self.source,
             "need_clarify": self.need_clarify,
+            "embedding_backend": self.embedding_backend,
+            "embedding_real": self.embedding_real,
         }

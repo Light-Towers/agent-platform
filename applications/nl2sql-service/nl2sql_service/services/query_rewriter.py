@@ -64,7 +64,29 @@ def apply_inheritance(query: str, quadruple: dict[str, Any] | None) -> tuple[str
     return effective, applied
 
 
-__all__ = ["apply_inheritance", "detect_substitution_types", "extract_time_window"]
+def apply_inheritance_as_result(query: str, quadruple: dict[str, Any] | None):
+    """薄适配器：把 nl2sql 既有 `apply_inheritance` 输出映射到内核统一 QueryRewrite 契约。
+
+    算法零改动——只包装返回值形状；原 `apply_inheritance` 与其调用点（extract_keywords /
+    filter_table / generate_sql）行为完全不变。本函数供未来统一编排显式调用。
+    """
+    from agent_core.intent import RewriteResult
+
+    effective, substitutions = apply_inheritance(query, quadruple)
+    return RewriteResult(
+        rewritten_query=effective,
+        original_query=query,
+        substitutions=substitutions,
+        source="rule" if substitutions else "passthrough",
+    )
+
+
+__all__ = [
+    "apply_inheritance",
+    "detect_substitution_types",
+    "extract_time_window",
+    "apply_inheritance_as_result",
+]
 
 
 #: 显式时间窗（best-effort，供四元组 time_window 落库）：YYYY年M月 / YYYY-MM / M月

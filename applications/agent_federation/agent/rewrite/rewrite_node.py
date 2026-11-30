@@ -56,3 +56,17 @@ async def rewrite_query(query: str, context: str = "", model: Any = None) -> str
         logger.warning("Query 改写失败: %s，返回原始查询", e)
 
     return query
+
+
+async def rewrite_query_as_result(query: str, context: str = "", model: Any = None):
+    """薄适配器：把本服务既有改写输出映射到内核统一 QueryRewrite 契约（层次 1）。
+
+    算法零改动——只包装 `rewrite_query` 的返回值。调用方可选 `query` 原函数（行为不变）
+    或本函数（拿统一形状，供未来统一编排消费）。
+    """
+    from agent_core.intent import RewriteResult
+
+    rewritten = await rewrite_query(query, context, model)
+    if rewritten == query:
+        return RewriteResult(rewritten_query=query, original_query=query, source="passthrough")
+    return RewriteResult(rewritten_query=rewritten, original_query=query, source="llm")

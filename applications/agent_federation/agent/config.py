@@ -46,6 +46,17 @@ TIMEOUT_DB_QUERY = float(_env("TIMEOUT_DB_QUERY", "15"))      # DB 查询超时
 TIMEOUT_PDF_PARSE = float(_env("TIMEOUT_PDF_PARSE", "30"))    # PDF 解析超时
 TIMEOUT_SUBAGENT_HTTP = float(_env("TIMEOUT_SUBAGENT_HTTP", "30"))  # 子服务 HTTP 调用超时
 
+# 意图/改写统一开关（plan-intent-rewrite-unified-management 刀 4）：
+# 原先 main_agent.py 散读 os.getenv("INTENT_ENABLED", "false")，现收口到本配置模块（P3 单一实现）。
+# 保持 opt-in 默认 false（行为不变）；REWRITE_ENABLED 是未来层次 2 编排预留，当前不消费。
+# 用函数而非模块常量：env 可在运行时覆盖（测试 monkeypatch 场景），且读取口径单一。
+def intent_enabled() -> bool:
+    return _env("INTENT_ENABLED", "false").lower() == "true"
+
+
+def rewrite_enabled() -> bool:
+    return _env("REWRITE_ENABLED", "false").lower() == "true"
+
 _subservices: dict[str, SubserviceConfig] = {
     "text_to_sql": SubserviceConfig(
         name="业务数据查询助手",

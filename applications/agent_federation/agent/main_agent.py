@@ -17,7 +17,7 @@ from deepagents import create_deep_agent
 from agent.async_subagents import get_remote_subagents
 from agent.cache.semantic_cache import SemanticCache
 from agent.cache.singleflight import singleflight
-from agent.config import is_remote_mode
+from agent.config import intent_enabled, is_remote_mode
 from agent.llm import model
 from agent.prompts import main_agent_content, planner_content
 from agent.subagents.database_query_agent import database_query_agent
@@ -438,8 +438,8 @@ async def run_deep_agent(task_query, workspace_id):
 
         # Phase 3：意图识别 + short-circuit
         _cached_intent = "unknown"
-        intent_config = os.getenv("INTENT_ENABLED", "false").lower() == "true"
-        if intent_config:
+        # 统一开关（agent/config.py，P3）：与 rewrite_enabled 同处登记，env 运行时可覆盖。
+        if intent_enabled():
             try:
                 from agent_core.intent import classify_intent, is_chitchat
 
