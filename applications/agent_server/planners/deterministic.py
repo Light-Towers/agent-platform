@@ -147,8 +147,12 @@ class DeterministicPlanner(Planner):
                 last_snapshot=ctx.last_snapshot,
             )
 
+        # 层次2：改写后的 query 用于 LLM 路由与下游检索（sub_query），原始 question 保留供
+        # _compose 与历史写回。L1 短路（上方）已用原文跑过，不受影响；eval 基线零改变。
+        route_query = ctx.rewritten_query or question
+
         # LLM 主路由：失败自动回退确定性启发式（decide_route 内部处理）
-        decision = await decide_route(ctx.llm, question)
+        decision = await decide_route(ctx.llm, route_query)
         # 选库只压 direct（sql/search/code/mcp 等明确能力保留）
         route, reason = apply_kb_scope(decision.capability, decision.reason, ctx.knowledge_id)
         return Plan(
@@ -165,6 +169,8 @@ class DeterministicPlanner(Planner):
             mcp_params=ctx.mcp_params,
             last_snapshot=ctx.last_snapshot,
             images=ctx.images,
+            intent=ctx.intent,
+            rewritten_query=ctx.rewritten_query,
         )
 
     async def execute(
@@ -179,6 +185,12 @@ class DeterministicPlanner(Planner):
         images = list(plan.images)  # 会话传图：重规划时回填，避免丢失（plan-image-qa-fullstack）
 
         yield StreamEvent(type="route", payload={"capability": plan.route, "reason": plan.reason})
+        # 层次2：意图/改写作为 status 事件带出（复用既有 type，零前端门禁变更）
+        if plan.intent or plan.rewritten_query:
+            yield StreamEvent(type="status", payload={
+                "intent": plan.intent,
+                "rewritten_query": plan.rewritten_query,
+            })
         if plan.route == "blocked":
             yield StreamEvent(type="answer", payload={"text": "抱歉，您的输入包含不安全的内容，请重新描述。"})
             return

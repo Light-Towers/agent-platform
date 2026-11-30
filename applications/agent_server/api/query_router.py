@@ -85,6 +85,29 @@ async def query(
         except Exception:
             logger.warning("workspace 归属解析失败（降级继续，读侧仍按租户谓词）", exc_info=True)
 
+    # 层次2（plan-query-intent-rewrite-wiring）：handler 早段算意图/改写，供缓存键与 PlannerContext 共用。
+    # 全 opt-in 默认关：关时 intent_str="" / rewritten_query="" ⇒ 下方缓存键逐字保持 req.query 原文。
+    intent_str = ""
+    rewritten_query = ""
+    if settings.intent_enabled or settings.rewrite_enabled:
+        try:
+            from agent_core.intent import classify_intent
+
+            if settings.intent_enabled and planner_runtime is not None:
+                _intent = await classify_intent(req.query, model=planner_runtime.llm)
+                # mock 语义无效时 intent 分量留空，不进缓存键（embedding_real 护栏）
+                if _intent.embedding_real:
+                    intent_str = _intent.primary.value
+            if settings.rewrite_enabled and planner_runtime is not None:
+                from agent_server.intent_rewrite import rewrite_query_for_query
+                _hist = await _thread_persist.read_thread_messages(checkpointer, thread_id) if checkpointer else []
+                _rw = await rewrite_query_for_query(req.query, _hist, planner_runtime.llm)
+                rewritten_query = _rw.rewritten_query
+        except Exception:
+            logger.warning("意图/改写早段计算失败，降级为原文", exc_info=True)
+            intent_str, rewritten_query = "", ""
+    _cache_query = rewritten_query or req.query  # 改写后文本进缓存键/向量；无改写=原文（零回归）
+
     # priority 来源优先级：X-Priority header > req.priority body > 默认 normal
     priority: Priority = "normal"
     if x_priority in ("high", "normal", "low"):
@@ -198,7 +221,7 @@ async def query(
         # 那会让嵌入器故障期间连 L1 都不查、写侧条件 `q_embedding is not None` 永假，
         # 缓存整片失效而 `/health` 依旧 ready（"装了但没接上"，ADR-0013 §2.3 同族）。
         try:
-            q_embedding = await embed_query(req.query)
+            q_embedding = await embed_query(_cache_query)
         except Exception:
             logger.warning("query embedding failed; semantic cache degrades to L1-only", exc_info=True)
         try:
@@ -209,8 +232,8 @@ async def query(
                 kb_scope = {**(kb_scope or {}), "imgs": img_sig}
             cache_hit = await cache_backend.get(
                 tenant_id=tenant,
-                intent="",
-                rewritten_query=req.query,
+                intent=intent_str,
+                rewritten_query=_cache_query,
                 embedding=q_embedding,
                 kb_versions=kb_scope,
             )
@@ -352,6 +375,8 @@ async def query(
                     last_snapshot=last_snapshot,
                     governed_memories=governed_memories,
                     images=images,
+                    intent=intent_str,
+                    rewritten_query=rewritten_query,
                 )
                 # 会话传图（plan-image-qa-fullstack）：带图请求强制走 deterministic
                 #（graph 两路径不支持多模态合成），无图保持原 planner 选择（零回归）。
@@ -423,8 +448,8 @@ async def query(
                 try:
                     await cache_backend.set(
                         tenant_id=tenant,
-                        intent="",
-                        rewritten_query=req.query,
+                        intent=intent_str,
+                        rewritten_query=_cache_query,
                         value={"answer": final_answer},
                         embedding=q_embedding,
                         kb_versions=kb_scope,

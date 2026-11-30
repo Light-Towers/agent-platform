@@ -139,6 +139,55 @@ def _settings_with(**overrides):
     return Settings(**overrides)
 
 
+@pytest.mark.asyncio
+async def test_plan_uses_rewritten_query_for_route(monkeypatch):
+    """层次2：ctx.rewritten_query 用于 decide_route 与 sub_query；question 保留原文。"""
+    import agent_server.planners.deterministic as det_mod
+
+    seen = []
+
+    async def fake_decide_route(_llm, question):
+        seen.append(question)
+        from agent_server.agent.router import RouteDecision
+        return RouteDecision(capability="rag", sub_query=question, reason="test")
+
+    monkeypatch.setattr(det_mod, "decide_route", fake_decide_route)
+    monkeypatch.setattr(det_mod, "get_settings", lambda: _settings_with())
+
+    planner = DeterministicPlanner()
+    plan = await planner.plan(PlannerContext(
+        question="那个呢",
+        rewritten_query="知识图谱那篇文档的图片是什么内容",
+        intent="rag_knowledge",
+    ))
+    assert seen == ["知识图谱那篇文档的图片是什么内容"]
+    assert plan.sub_query == "知识图谱那篇文档的图片是什么内容"
+    assert plan.question == "那个呢"  # 原文保留供 _compose/历史写回
+    assert plan.intent == "rag_knowledge"
+    assert plan.rewritten_query == "知识图谱那篇文档的图片是什么内容"
+
+
+@pytest.mark.asyncio
+async def test_plan_no_rewrite_uses_original(monkeypatch):
+    """默认（无改写）：decide_route 仍吃原文，零回归。"""
+    import agent_server.planners.deterministic as det_mod
+
+    seen = []
+
+    async def fake_decide_route(_llm, question):
+        seen.append(question)
+        from agent_server.agent.router import RouteDecision
+        return RouteDecision(capability="sql", sub_query=question, reason="test")
+
+    monkeypatch.setattr(det_mod, "decide_route", fake_decide_route)
+    monkeypatch.setattr(det_mod, "get_settings", lambda: _settings_with())
+
+    planner = DeterministicPlanner()
+    plan = await planner.plan(PlannerContext(question="统计订单数"))
+    assert seen == ["统计订单数"]
+    assert plan.sub_query == "统计订单数"
+
+
 # ---------- DeterministicPlanner.execute ----------
 
 
