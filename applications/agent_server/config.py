@@ -167,6 +167,11 @@ class Settings(BaseLLMSettings):
     # 会展问数场景若用手机号/身份证当查询条件，脱敏后会影响 SQL 生成；可用 GUARD_BLOCK_INJECTION=false 只告警不拦。
     guard_enabled: bool = True
 
+    # 层次2（plan-query-intent-rewrite-wiring）：默认 /query 链路接入意图识别与改写。
+    # 全 opt-in 默认关（与联邦 agent/config.py 同名同默认）；关时逐字保持现状，eval 基线不变。
+    intent_enabled: bool = False
+    rewrite_enabled: bool = False
+
     # Plan-F Phase 2: Planner 实现选择（deterministic | graph | agentic | auto），PLANNER env 覆盖。
     # ``auto`` 启用 Phase A Mode Selector：按问题/能力自动选 deterministic/workflow/graph/agentic；
     # 其余值为强制 override（调试/灰度）。

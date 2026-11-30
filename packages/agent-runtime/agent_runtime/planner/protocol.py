@@ -142,6 +142,9 @@ class Plan(BaseModel):
     # 会话上传图片（data URI 列表，plan-image-qa-fullstack-2026-11-23）；空 = 纯文本请求。
     # 带默认值，旧调用方零影响；deterministic 的 _compose 据此切换多模态合成。
     images: list[str] = Field(default_factory=list)
+    # 层次2：透传 handler 早段算出的意图/改写，供 execute 发 status 事件与响应回显。
+    intent: str = ""
+    rewritten_query: str = ""
 
 
 class PlannerContext(BaseModel):
@@ -180,6 +183,11 @@ class PlannerContext(BaseModel):
 
     # 会话上传图片（data URI 列表，plan-image-qa-fullstack-2026-11-23）。
     images: list[str] = Field(default_factory=list)
+
+    # 层次2（plan-query-intent-rewrite-wiring）：handler 早段算出的意图标签与改写后 query。
+    # 带默认值，旧调用方零影响；intended 为空 = 未启用/降级，Planner 用 question 原文。
+    intent: str = ""
+    rewritten_query: str = ""
 
 
 @dataclass(frozen=True)
