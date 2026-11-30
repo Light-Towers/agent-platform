@@ -88,3 +88,59 @@ def test_classify_l1_async_matches_sync():
     async_res = asyncio.run(classify_l1_async("你好"))
     assert async_res.primary is sync_res.primary
     assert async_res.source == sync_res.source
+
+
+# ---------- embedder 旁路修（plan-intent-embedder-bypasses-provider A，2026-11-30）----------
+
+
+def test_l1_uses_kernel_get_embedder(monkeypatch):
+    """意图层改走内核 get_embedder()，不再直构 LocalEmbedder。"""
+    import agent_core.intent.classifier as c
+
+    seen = []
+
+    class _Fake:
+        dim = 4
+
+        def embed(self, texts):
+            seen.append(texts)
+            if isinstance(texts, str):
+                return [0.1, 0.2, 0.3, 0.4]
+            return [[0.1, 0.2, 0.3, 0.4] for _ in texts]
+
+    monkeypatch.setattr(c, "_embedder", lambda: _Fake())
+    c._prototype_vector.cache_clear()
+    try:
+        c.classify_l1("统计各地区的订单数量")
+        assert seen, "应调用内核 embedder 的 embed"
+    finally:
+        c._prototype_vector.cache_clear()
+
+
+def test_mock_backend_results_mark_degraded_and_need_clarify(monkeypatch):
+    """mock 后端：source 标 degraded + 强制 need_clarify，is_chitchat 不信它。"""
+    import agent_core.intent.classifier as c
+    from agent_core.intent import is_chitchat
+
+    class _Mock:
+        dim = 4
+
+        def embed(self, texts):
+            # classifier 传单字符串（非 list），fake 两种入参都返回单个向量
+            if isinstance(texts, str):
+                return [0.9, 0.1, 0.0, 0.0]
+            return [[0.9, 0.1, 0.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr(c, "_embedding_info", lambda: ("MockEmbedder", False))
+    monkeypatch.setattr(c, "_embedder", lambda: _Mock())
+    c._prototype_vector.cache_clear()
+    try:
+        res = c.classify_l1("统计各地区的订单数量")
+        assert res.embedding_backend == "MockEmbedder"
+        assert res.embedding_real is False
+        assert res.source == "l1_degraded"
+        assert res.need_clarify is True
+        # 即便 hash 随机给出 CHITCHAT 高置信，is_chitchat 也不得短路
+        assert is_chitchat("统计各地区的订单数量") is False
+    finally:
+        c._prototype_vector.cache_clear()

@@ -88,6 +88,27 @@ def step_3_extract_info(query: str, history: List[Dict]) -> Dict:
         return {"item_names": [], "rewritten_query": query}
 
 
+def extract_info_as_result(query: str, history: List[Dict]) -> Dict:
+    """薄适配器：把 KS 既有 `step_3_extract_info` 输出映射到内核统一 QueryRewrite 契约。
+
+    算法零改动——只把 `{"item_names", "rewritten_query"}` 包成 `RewriteResult.to_dict()`，
+    业务字段 item_names 放 extras 保留。返回 dict 供 KS 现有 JSON 链路无缝消费。
+    """
+    from agent_core.intent import RewriteResult
+
+    raw = step_3_extract_info(query, history)
+    rewritten = raw.get("rewritten_query", query) or query
+    result = RewriteResult(
+        rewritten_query=rewritten,
+        original_query=query,
+        source="llm" if rewritten != query else "passthrough",
+        extras={"item_names": raw.get("item_names", [])},
+    )
+    out = result.to_dict()
+    out["item_names"] = raw.get("item_names", [])  # KS 原有字段兼容
+    return out
+
+
 def step_4_vectorize_and_query(
     item_names: List[str],
     tenant_id: str | None = None,
