@@ -104,8 +104,7 @@ def test_l1_uses_kernel_get_embedder(monkeypatch):
 
         def embed(self, texts):
             seen.append(texts)
-            if isinstance(texts, str):
-                return [0.1, 0.2, 0.3, 0.4]
+            assert isinstance(texts, list), "必须按 EmbeddingProvider 协议传 list[str]"
             return [[0.1, 0.2, 0.3, 0.4] for _ in texts]
 
     monkeypatch.setattr(c, "_embedder", lambda: _Fake())
@@ -126,9 +125,7 @@ def test_mock_backend_results_mark_degraded_and_need_clarify(monkeypatch):
         dim = 4
 
         def embed(self, texts):
-            # classifier 传单字符串（非 list），fake 两种入参都返回单个向量
-            if isinstance(texts, str):
-                return [0.9, 0.1, 0.0, 0.0]
+            assert isinstance(texts, list), "必须按 EmbeddingProvider 协议传 list[str]"
             return [[0.9, 0.1, 0.0, 0.0] for _ in texts]
 
     monkeypatch.setattr(c, "_embedding_info", lambda: ("MockEmbedder", False))

@@ -121,8 +121,13 @@ def _cosine(a, b) -> float:
 
 @lru_cache(maxsize=128)
 def _prototype_vector(intent: str, text: str) -> tuple:
-    """缓存单个原型文本向量（按意图+文本）。"""
-    return tuple(_embedder().embed(text))
+    """缓存单个原型文本向量（按意图+文本）。
+
+    遵守 EmbeddingProvider 协议 ``embed(list[str]) -> list[list[float]]``：传 ``[text]`` 取 ``[0]``。
+    历史传单字符串在 LocalEmbedder（sentence-transformers 兼容）下碰巧能跑，但 MockEmbedder
+    按列表遍历 → 每个字符一条向量 → 形状错乱抛异常 → 静默 fallback，造成 mock/真实行为分裂。
+    """
+    return tuple(_embedder().embed([text])[0])
 
 
 def _intent_prototype_vector(intent: str, samples: list[str]) -> tuple:
@@ -180,7 +185,7 @@ def classify_l1(query: str) -> IntentResult:
     try:
         data = _load_prototypes()
         proto = data.get("prototypes", {})
-        q_vec = tuple(_embedder().embed(query))
+        q_vec = tuple(_embedder().embed([query])[0])
         scored = []
         for intent_str, samples in proto.items():
             if not samples:
