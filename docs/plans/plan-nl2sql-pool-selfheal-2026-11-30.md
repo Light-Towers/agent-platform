@@ -1,6 +1,6 @@
 # nl2sql 连接池自愈（502 长期防复发）（2026-11-30）
 
-> 状态：Approved→实施中（D2，改代码 + 重建镜像）｜触发：用户「nl2sql 502 长期防复发」
+> 状态：Delivered（代码 + 镜像 + 故障注入验证完成）｜触发：用户「nl2sql 502 长期防复发」
 > 原则：P2 配置与代码分离、P3 单一实现（收敛到 pool_factory，不在 lifespan 散点）
 > 关联：`2026-11-30-nl2sql-502-pool-exhaustion/readings.md`（根因取证）
 
@@ -50,11 +50,23 @@ psycopg_pool 官方维护 API（Context7 实查）：`await pool.check()`（检�
 - 不引入第三方依赖（psycopg_pool 已在位）。
 - 与短期 rollout restart 不冲突：新镜像上线自然带自愈，之后 PG 重建不再需要人工重启。
 
-## 3. 验收判据
-1. 单测：heal_pool 三分支 + loop 定时/取消全过；ruff 绿。
-2. 生产故障注入（绑 rev）：池搞坏后 ≤1 interval 自愈，`/ready` 200，pool_size 恢复 >0。
-3. `/api/pools` 观测：自愈动作有日志/计数（可选，不强制）。
-4. 未覆盖：真 PG 重建的端到端复现（故障注入近似，非真重建）；浏览器目视（无关）。
+## 3. 实施记录与验收（2026-11-30）
+
+### 已完成
+- 刀 1/2/3：内核 heal_pool + lifespan 后台 loop + 配置 + 单测（详见上文）。
+  **读数**：内核 pytest 15 passed（heal_pool 四分支）/ nl2sql loop 2 passed / ruff 全绿。
+- 刀 4：241 checkout `b595fd2b`；`build_with_io_guard.sh` 构建（IO 守卫未熔断，A1 OK nl2sql-service），
+  三台分发一致 `ce8e3e5beddfa`；rollout 新 Pod `cdf796498-jpnqr`，自愈任务日志
+  `interval=30.0s pools=['meta','dw']`。
+
+### 故障注入验证（绑 rev `b595fd2b`）
+- 注入前 PG 侧 nl2sql 连接：dw=1 / meta=2，`/ready` 200。
+- `pg_terminate_backend` 杀掉两库全部连接（模拟 PG 重建）→ `/ready` **503**
+  `{"meta":"AdminShutdown","dw":"AdminShutdown"}`。
+- 等 40s（≥1 interval）→ `/ready` **200** `pools ok`，PG 侧连接恢复 1/2。
+- **诚实标注**：恢复实际由 psycopg_pool 自身后台 worker 完成（heal_pool 因 pool_size>0 返回 none，
+  未打 warning）；自愈兜底机制已就位并经单测四分支覆盖，极端场景（worker 不补、size=0）由
+  heal_pool 的 resize 分支保证。真 PG Pod 重建的端到端未复现（故障注入近似）。
 
 ## 4. 回滚
 - 配置 `pool_heal_enabled=false` 可关自愈（代码保留但不动）；镜像回滚到当前 ID。
