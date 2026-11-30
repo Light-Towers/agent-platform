@@ -43,7 +43,9 @@
   bge-small-zh；重建后新 Pod `77f6598f69-m4xgx`（镜像 `fc53cee93ecd6`）实测：
   `统计各地区的订单数量` → `text_to_sql`、`source=l1`、`embedding_real=True`、backend=`RemoteEmbedder`，
   与记忆层同为远程 bge-m3 1024。`你好` 仍走关键词短链（`l1_keyword`，符合预期）。
-- nl2sql embedding 口径未查（其 `NL2SQL_EMBEDDING_MODEL=bge-small-zh` 但走 `DOC_EMBED_BASE_URL`，是否 512 维数据未验）。
+- nl2sql embedding 已统一（另见 `plan-nl2sql-embed-api-1024-2026-11-30.md`）：本地 bge-small-zh 512 →
+  远程 bge-m3 1024；4 张向量表 0 条数据，只改列维度无重灌；新 Pod `6f9cfb8f94-nt4cx` 实测
+  LangchainOpenAIEmbedder 产出 1024 维。全平台口径至此统一。
 - 浏览器目视未做（本机无浏览器自动化）；配置变更无代码单测（配置驱动）。
 
 ## 5. 所需依赖（字段 5）
