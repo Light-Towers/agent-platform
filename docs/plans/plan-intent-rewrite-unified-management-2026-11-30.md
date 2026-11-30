@@ -93,6 +93,10 @@
 
 - 刀 1：`classifier._embedder()` 改走内核 `get_embedder()`；`IntentResult` 加 `embedding_backend`/`embedding_real`；
   mock 后端 → `source="l1_degraded"` + 强制 `need_clarify`，`is_chitchat` 不信 degraded 结果（防误短路）。
+  **连带修复**：实测发现 classifier 违反 `EmbeddingProvider.embed(list[str])` 协议——传单字符串给
+  MockEmbedder 会按字符生成多条向量 → 形状错乱抛异常 → 静默 `l1_fallback`（mock 下看不到 degraded）。
+  改为协议调用 `embed([text])[0]`（`_prototype_vector` + `classify_l1` 两处），测试 fake 强制断言入参为 list。
+  修复后 mock 读数：`统计各地区的订单数量 → l1_degraded / real=False / need_clarify=True`，业务句不再误判闲聊。
 - 刀 2：内核 `intent/rewrite.py` 新增 `RewriteResult`/`passthrough`，`__init__` 导出。
 - 刀 3：三处薄适配器（联邦 `rewrite_query_as_result` / KS `extract_info_as_result` / nl2sql `apply_inheritance_as_result`），
   **只加函数不改原算法**。
