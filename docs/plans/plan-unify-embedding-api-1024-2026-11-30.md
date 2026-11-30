@@ -1,6 +1,6 @@
 # 统一 Embedding 为远程 API + 1024 维（2026-11-30）
 
-> 状态：Delivered（配置 + 数据重灌已完成并验证；意图层镜像重建另案）
+> 状态：Delivered（配置 + 数据重灌 + 镜像重建全部完成；意图层已统一走 API 真语义）
 > 原则：`docs/principles/README.md` P2（配置与代码分离）、P4（边界先行）、用户视角
 > 触发：用户「我觉得 EMBEDDING 不走本地 local 模式，统一 API」→「统一维度，512 重新处理成 1024 维，不行吗？」→「是的，继续」
 
@@ -78,9 +78,15 @@ agent_server 的 embedding 统一走**远程 API（硅基流动 bge-m3，1024 �
 - memories：`1024 | 103`（重灌前 `512 | 103`）；ok=103 fail=0。
 - app：`resolve_provider()`=RemoteEmbedder dim=1024 / `EMBEDDING_DIM env=1024` / embed 返回 1024 维。
 
+### 镜像重建（意图层统一，2026-11-30 完成）
+- 241 checkout `beed070f`（bundle 同步，dirty=0）；`build_with_io_guard.sh` 构建（IO 守卫 80/6 未熔断、
+  A1 OK langfuse 5.2.0），分发三台回读一致 `fc53cee93ecd6`（241/125/126）。
+- rollout 新 Pod `77f6598f69-m4xgx`（imageID `fc53cee93ecd6`）。
+- **意图层验证（新镜像）**：`统计各地区的订单数量` → `text_to_sql`、`source=l1`、`real=True`、
+  backend=`RemoteEmbedder`（真语义走 API）；`你好` → `chitchat`、`source=l1_keyword`（关键词短链，符合预期）。
+  至此意图层与记忆层口径统一（均远程 bge-m3 1024）。
+
 ### 未覆盖 / 待环境
-- **意图层仍用旧镜像代码**：验证时 `IntentResult` 无 `embedding_real` 字段、加载 bge-small-zh 本地模型 ⇒
-  生产镜像未含意图层修复（本地 commit 未构建部署）。意图层走 API + 降级可观测需**重建 agent-platform 镜像**（另案）。
 - nl2sql embedding（另查）；浏览器目视（非本批）。
 - 前置：硅基流动 key 可调用、内网可达、PG 可写。
 

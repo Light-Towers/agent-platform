@@ -8,8 +8,9 @@
 
 | 项 | 值 |
 |---|---|
-| 本机 HEAD | `6b000799`（本批无代码改动，仅配置 + 数据 + 文档） |
-| 生产 agent-platform Pod | `846d6f7547-rqw4n`（rollout 后） |
+| 本机 HEAD | `beed070f`（本批无代码改动，仅配置 + 数据 + 文档） |
+| 生产 agent-platform Pod（配置期） | `846d6f7547-rqw4n`（旧镜像，意图层未统一） |
+| 生产 agent-platform Pod（重建后） | `77f6598f69-m4xgx`（imageID `fc53cee93ecd6`，意图层已统一） |
 | 配置备份 | `126:/tmp/embed-config-backup-20261130-131304/`（configmap/deploy/secret） |
 | 数据备份 | PG `memories_512_backup`（103 条，含原 512 维向量） |
 
@@ -38,8 +39,10 @@
 
 ## 4. 未跑与待环境（字段 4）
 
-- **意图层未走 API**：验证时 `IntentResult` 无 `embedding_real` 字段、加载 bge-small-zh 本地模型 ⇒
-  生产镜像未含意图层修复（本地 commit 未构建部署）。需**重建 agent-platform 镜像**才能统一（另案，待拍板）。
+- **意图层已统一（镜像重建后）**：重建前验证发现旧镜像 `IntentResult` 无 `embedding_real`、加载本地
+  bge-small-zh；重建后新 Pod `77f6598f69-m4xgx`（镜像 `fc53cee93ecd6`）实测：
+  `统计各地区的订单数量` → `text_to_sql`、`source=l1`、`embedding_real=True`、backend=`RemoteEmbedder`，
+  与记忆层同为远程 bge-m3 1024。`你好` 仍走关键词短链（`l1_keyword`，符合预期）。
 - nl2sql embedding 口径未查（其 `NL2SQL_EMBEDDING_MODEL=bge-small-zh` 但走 `DOC_EMBED_BASE_URL`，是否 512 维数据未验）。
 - 浏览器目视未做（本机无浏览器自动化）；配置变更无代码单测（配置驱动）。
 
