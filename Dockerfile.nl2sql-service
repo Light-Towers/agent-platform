@@ -15,6 +15,10 @@ ARG PIP_TRUSTED_HOST=mirrors.aliyun.com
 RUN pip config set global.index-url "${PIP_INDEX_URL}" \
  && pip config set global.trusted-host "${PIP_TRUSTED_HOST}"
 
+# ── 依赖层拆分（plan-nl2sql-docker-layer-split-2026-12-01）──────────────────
+# 原写法：COPY 整包源码 → pip install 依赖 → 改一行 .py 就让 pip 层失效、重下 100+ 包
+# （2026-11-30 实测 ~20min）。复用根 Dockerfile 的骨架范式：先用 pyproject + __init__.py
+# 装依赖（缓存键只绑清单/骨架），再覆盖真代码、--no-deps 重装本体（秒级）。
 # 依赖装配面（每条都是踩过的坑，改前先读）：
 # - agent-core / shared-schemas / agent-runtime 是 nl2sql-service 的 workspace 本地依赖
 #   （[tool.uv.sources] workspace=true 只有 uv 认；普通 pip 会当 PyPI 包去下载）。故必须
@@ -38,17 +42,27 @@ RUN pip config set global.index-url "${PIP_INDEX_URL}" \
 COPY packages/agent-core ./packages/agent-core
 COPY packages/shared-schemas ./packages/shared-schemas
 COPY packages/agent-runtime ./packages/agent-runtime
-COPY applications/nl2sql-service ./applications/nl2sql-service
+
+# 骨架（plan-nl2sql-docker-layer-split）：只放 pyproject + __init__.py，hatchling 据此能构建
+# wheel；这层缓存键只绑清单/骨架，改业务 .py 不失效。
+COPY applications/nl2sql-service/pyproject.toml ./applications/nl2sql-service/
+COPY applications/nl2sql-service/nl2sql_service/__init__.py ./applications/nl2sql-service/nl2sql_service/
 
 # 2026-11-23（plan-build-pypi-acceleration）：先快源预装 torch 传递依赖，再 --no-deps 拉本体，
 # 避免 pip 把 networkx/sympy/jinja2 等也从 pytorch.org（30kB/s）拉。
 RUN pip install --no-cache-dir filelock typing-extensions sympy networkx jinja2 fsspec markupsafe \
  && pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu --no-deps
+# extras 必须挂在声明它的那个包上（同根镜像踩过的雷）：otel/huggingface 在 nl2sql 本包、
+# memory-embed-local/tracing 在 agent-core、identity 在 agent-runtime —— 位置不写错。
 RUN pip install --no-cache-dir \
     "./packages/agent-core[memory-embed-local,tracing]" \
     ./packages/shared-schemas \
     "./packages/agent-runtime[identity]" \
     "./applications/nl2sql-service[otel,huggingface]"
+
+# 代码层：真代码覆盖骨架，仅重装本包（依赖已装，--no-deps 不重新解析，秒级）。
+COPY applications/nl2sql-service ./applications/nl2sql-service
+RUN pip install --no-cache-dir --no-deps --force-reinstall ./applications/nl2sql-service
 
 # 构建源 git rev 绑定（同根镜像，观测方案 §3.5 / R14「验证对象与提交不一致」的根治门禁）：
 # build.sh 传 --build-arg GIT_REV=$(git rev-parse HEAD)，写入 OCI label + 容器内文件。
