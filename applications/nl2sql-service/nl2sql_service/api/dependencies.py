@@ -8,6 +8,7 @@
 关闭时按同一份登记逐个 close。
 """
 
+import asyncio
 from contextlib import asynccontextmanager
 
 from agent_core.logging import get_logger
@@ -20,6 +21,26 @@ from nl2sql_service.conf.settings import get_settings
 from nl2sql_service.services.query_service import QueryService
 
 logger = get_logger(__name__)
+
+
+async def _pool_heal_loop(registry: dict, interval_s: float) -> None:
+    """后台池自愈任务（2026-11-30 502 长期防复发）：定期探活两池，坏状态自动 check/resize。
+
+    自愈逻辑本体收敛在 agent_runtime.pool_factory.heal_pool（P3 单一实现），
+    本函数只负责"定时驱动 + 动作日志"。异常已在 heal_pool 内兜底，这里只处理取消。
+    """
+    from agent_runtime.pool_factory import heal_pool
+
+    while True:
+        await asyncio.sleep(interval_s)
+        for name, pool in registry.items():
+            result = await heal_pool(
+                pool,
+                min_size=getattr(pool, "min_size", 1),
+                max_size=getattr(pool, "max_size", 20),
+            )
+            if result.get("action") != "none":
+                logger.warning("池自愈动作 name=%s result=%s", name, result)
 
 
 @asynccontextmanager
@@ -173,6 +194,13 @@ async def lifespan(app: FastAPI):
             acquire_timeout=settings.query_acquire_timeout,
         )
     )
+    # 池自愈后台任务（502 长期防复发）：默认开，可经 POOL_HEAL_ENABLED=false 关闭。
+    heal_task = None
+    if getattr(settings, "pool_heal_enabled", True) and registry:
+        interval = max(1.0, float(getattr(settings, "pool_heal_interval_s", 30.0)))
+        heal_task = asyncio.create_task(_pool_heal_loop(registry, interval))
+        logger.info("池自愈任务已启动 interval=%.1fs pools=%s", interval, list(registry))
+
     logger.info(
         "nl2sql-service 就绪 host=%s port=%d llm=%s meta_db=%s dw_db=%s pools=%s",
         settings.host,
@@ -183,5 +211,11 @@ async def lifespan(app: FastAPI):
         {name: f"{p.min_size}-{p.max_size}" for name, p in registry.items()},
     )
     yield
+    if heal_task is not None:
+        heal_task.cancel()
+        try:
+            await heal_task
+        except asyncio.CancelledError:
+            pass
     for pool in registry.values():
         await pool.close()

@@ -46,6 +46,11 @@ class Settings(BaseLLMSettings):
     llm_max_retries: int = 3
 
     # Embedding 补充字段（覆盖基类默认值）
+    # 池自愈探活（2026-11-30 nl2sql 502 长期防复发）：服务器重启后连接批量失效、
+    # 池卡在 size=0 不自愈时，后台定期 check/resize 重建。默认开（可用性护栏）。
+    pool_heal_enabled: bool = True
+    pool_heal_interval_s: float = 30.0
+
     embedding_backend: str = "langchain_openai"
     embedding_model: str = "text-embedding-3-small"
     vector_dim: int = 1536

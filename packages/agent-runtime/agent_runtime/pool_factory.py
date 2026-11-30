@@ -38,7 +38,10 @@ schema 前置保证）。差异点：本工厂只负责"建池"，**不持有单
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Any
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:  # pragma: no cover - 仅类型检查期可见
     from psycopg_pool import AsyncConnectionPool
@@ -129,10 +132,49 @@ def pool_stats(pool: AsyncConnectionPool) -> dict[str, Any]:
     }
 
 
+async def heal_pool(pool: Any, *, min_size: int = 1, max_size: int = 20) -> dict[str, Any]:
+    """池自愈探活（P3 单一实现）：服务器重启后连接批量失效、池卡在 size=0 时重建。
+
+    背景（2026-11-30 nl2sql 502 故障）：PG Pod 重建 → 池连接全失效 → pool_size=0
+    不自愈 → /ready TooManyRequests → Pod 未就绪 → Service 无 endpoints → 502。
+    psycopg_pool 的后台 worker 把"目标连接数"当健康，失效后不补；本函数用官方维护 API
+    `check()`/`resize()` 显式修复。
+
+    Args:
+        pool: AsyncConnectionPool（或测试 fake，只需 pool_stats 依赖的 get_stats + check/resize）。
+        min_size/max_size: 池配额（resize 用），应与 create_pool 时一致。
+
+    Returns:
+        {"action": "none"/"check"/"resize", "before": size, "after": size}。
+        探活异常一律兜底记日志、不向外抛（后台任务不该被一次失败打崩）。
+    """
+    import asyncio
+
+    try:
+        before = pool_stats(pool).get("pool_size", 0)
+        if before > 0:
+            return {"action": "none", "before": before, "after": before}
+        # size=0 = 坏状态：先 check（关坏连接、建新连接），仍 0 则 resize 强制补连
+        await pool.check()
+        after = pool_stats(pool).get("pool_size", 0)
+        action = "check"
+        if after == 0:
+            await pool.resize(min_size=min_size, max_size=max_size)
+            after = pool_stats(pool).get("pool_size", 0)
+            action = "resize"
+        return {"action": action, "before": before, "after": after}
+    except asyncio.CancelledError:
+        raise  # 任务取消必须透传，不能被兜底吞掉
+    except Exception as exc:  # noqa: BLE001 - 探活失败不应打崩后台任务
+        logger.warning("池自愈探活失败：%s", exc, exc_info=True)
+        return {"action": "error", "error": type(exc).__name__}
+
+
 __all__ = [
     "DEFAULT_STATEMENT_TIMEOUT_MS",
     "MAX_WAITING_FACTOR",
     "build_options",
     "create_pool",
     "pool_stats",
+    "heal_pool",
 ]

@@ -21,6 +21,7 @@ from agent_runtime.pool_factory import (
     DEFAULT_STATEMENT_TIMEOUT_MS,
     build_options,
     create_pool,
+    heal_pool,
     pool_stats,
 )
 
@@ -136,3 +137,62 @@ def test_pool_stats_tolerates_missing_max():
     out = pool_stats(_FakePool({"pool_size": 3, "pool_available": 1}))
     assert out["in_use"] == 2
     assert out["utilization"] == 0.0
+
+
+# ---------------------------------------------------------------------------
+# heal_pool：服务器重启后池卡 size=0 的自愈（2026-11-30 nl2sql 502 长期防复发）
+# ---------------------------------------------------------------------------
+class _HealFakePool:
+    """可控的 fake：get_stats 返回可设 size；check/resize 可被观测且可改 size。"""
+
+    def __init__(self, size: int, *, check_adds: int = 0, resize_adds: int = 0):
+        self.size = size
+        self.check_adds = check_adds
+        self.resize_adds = resize_adds
+        self.calls: list[str] = []
+
+    def get_stats(self):
+        return {"pool_size": self.size, "pool_available": self.size, "pool_max": 20}
+
+    async def check(self):
+        self.calls.append("check")
+        self.size += self.check_adds
+
+    async def resize(self, *, min_size, max_size):
+        self.calls.append("resize")
+        self.size += self.resize_adds
+
+
+async def test_heal_pool_healthy_does_nothing():
+    p = _HealFakePool(size=5)
+    out = await heal_pool(p)
+    assert out["action"] == "none"
+    assert p.calls == []
+
+
+async def test_heal_pool_check_recovers():
+    """check 后 size>0 → action=check，不 resize。"""
+    p = _HealFakePool(size=0, check_adds=1)
+    out = await heal_pool(p)
+    assert out["action"] == "check"
+    assert p.calls == ["check"]
+
+
+async def test_heal_pool_resize_when_check_insufficient():
+    """check 后仍 0 → resize 强制补连（PG 重建场景）。"""
+    p = _HealFakePool(size=0, check_adds=0, resize_adds=1)
+    out = await heal_pool(p)
+    assert out["action"] == "resize"
+    assert p.calls == ["check", "resize"]
+    assert out["after"] == 1
+
+
+async def test_heal_pool_swallows_exception():
+    """探活异常兜底为 action=error，不向外抛（后台任务不该崩）。"""
+    class _Broken:
+        def get_stats(self):
+            raise RuntimeError("boom")
+
+    out = await heal_pool(_Broken())
+    assert out["action"] == "error"
+    assert out["error"] == "RuntimeError"
