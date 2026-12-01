@@ -211,6 +211,24 @@ async def test_execute_emits_route_evidence_status_answer():
 
 
 @pytest.mark.asyncio
+async def test_status_event_does_not_leak_rewritten_query(monkeypatch):
+    """review P2-7：status 只发标签与长度标志，不发改写全文（隐私出站面）。"""
+    planner = DeterministicPlanner()
+    plan = await planner.plan(PlannerContext(
+        question="那个呢", rewritten_query="知识图谱那篇文档的图片是什么内容", intent="rag_knowledge",
+    ))
+    runtime = PlannerRuntime(registry=FakeRegistry(), llm=None, pool=None)
+    events = [ev async for ev in planner.execute(plan, runtime)]
+    status_events = [e for e in events if e.type == "status"]
+    # 第一个 status 是意图/改写事件（execute 开头），不应含改写全文
+    first = status_events[0]
+    assert first.payload["intent"] == "rag_knowledge"
+    assert first.payload["rewrite_changed"] is True
+    assert "知识图谱那篇文档的图片" not in str(first.payload)
+    assert "rewritten_query" not in first.payload
+
+
+@pytest.mark.asyncio
 async def test_execute_blocked_plan_short_circuits():
     planner = DeterministicPlanner()
     plan = Plan(route="blocked", reason="被输入护栏拦截（injection）")

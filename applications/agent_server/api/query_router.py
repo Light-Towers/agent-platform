@@ -85,28 +85,8 @@ async def query(
         except Exception:
             logger.warning("workspace 归属解析失败（降级继续，读侧仍按租户谓词）", exc_info=True)
 
-    # 层次2（plan-query-intent-rewrite-wiring）：handler 早段算意图/改写，供缓存键与 PlannerContext 共用。
-    # 全 opt-in 默认关：关时 intent_str="" / rewritten_query="" ⇒ 下方缓存键逐字保持 req.query 原文。
-    intent_str = ""
-    rewritten_query = ""
-    if settings.intent_enabled or settings.rewrite_enabled:
-        try:
-            from agent_core.intent import classify_intent
-
-            if settings.intent_enabled and planner_runtime is not None:
-                _intent = await classify_intent(req.query, model=planner_runtime.llm)
-                # mock 语义无效时 intent 分量留空，不进缓存键（embedding_real 护栏）
-                if _intent.embedding_real:
-                    intent_str = _intent.primary.value
-            if settings.rewrite_enabled and planner_runtime is not None:
-                from agent_server.intent_rewrite import rewrite_query_for_query
-                _hist = await _thread_persist.read_thread_messages(checkpointer, thread_id) if checkpointer else []
-                _rw = await rewrite_query_for_query(req.query, _hist, planner_runtime.llm)
-                rewritten_query = _rw.rewritten_query
-        except Exception:
-            logger.warning("意图/改写早段计算失败，降级为原文", exc_info=True)
-            intent_str, rewritten_query = "", ""
-    _cache_query = rewritten_query or req.query  # 改写后文本进缓存键/向量；无改写=原文（零回归）
+    # 层次2 意图/改写计算已移到准入/并发闸门之后（review P1-3：闸门先拦截，不付 LLM 成本），
+    # 紧邻下方缓存读之前执行；guard 上提后未脱敏文本不再进入 LLM/embedding/缓存（review P0-1）。
 
     # priority 来源优先级：X-Priority header > req.priority body > 默认 normal
     priority: Priority = "normal"
@@ -208,6 +188,61 @@ async def query(
             await lease.release()
             raise AppError(409, "CONCURRENCY_REJECTED", "当前会话已有请求在执行，请稍后重试")
 
+    # 层次2 意图/改写（review P0-1/P1-3/P2-5/P2-6）：
+    # 位置在准入/并发/预算闸门之后 —— 被闸门拒绝时不付 LLM 成本。
+    # guard 上提：未脱敏文本绝不进入 LLM/embedding/缓存（闭环 guard 旁路）。
+    intent_str = ""
+    rewritten_query = ""
+    _early_messages = None  # P2-5：历史上提一次，复用给 PlannerContext
+    _raw_query = req.query
+    if settings.guard_enabled:
+        from agent_core.guardrails.input_guard import guard_input
+        _guard = guard_input(_raw_query)
+        _raw_query = _guard["redacted_text"]
+        if _guard["blocked"]:
+            # 注入拦截：不进任何 LLM/缓存；按 blocked 形状返回（与 planner guard blocked 同源）
+            await lease.release()
+            if scheduler is not None and scheduler_enqueued:
+                try:
+                    await scheduler.cancel(request_id)
+                except Exception:
+                    logger.warning("scheduler cancel on guard-block failed", exc_info=True)
+
+            async def _blocked_stream():
+                yield _sse({"type": "answer", "text": "抱歉，您的输入包含不安全的内容，请重新描述。"})
+                yield _sse({"type": "done", "thread_id": thread_id})
+
+            return StreamingResponse(_blocked_stream(), media_type="text/event-stream")
+
+    # 意图/改写的实际计算延后到下方「L1 缓存未命中」之后（review P1-3：cache hit 零额外 LLM）。
+    _cache_query = _raw_query  # 初值=脱敏原文；仅 L1 miss 且改写成功时才替换为改写文本
+
+    async def _compute_intent_rewrite() -> None:
+        """L1 miss 后才调用：算意图与改写（独立 try 降级，P2-6），结果写外层变量。"""
+        nonlocal intent_str, rewritten_query, _cache_query, _early_messages
+        # 观测标志（review P1-3）：区分"开关开了且真算了"与"装了没接上"；精确 token 计量受 ctx 边界
+        # 限制（execution() 外无 ctx）登记为跟进，此处至少让请求级 span 有可核对的布尔。
+        record_request_attributes({
+            "intent_wiring_computed": bool(settings.intent_enabled or settings.rewrite_enabled),
+        })
+        if settings.intent_enabled and planner_runtime is not None:
+            try:
+                from agent_core.intent import classify_intent
+                _intent = await classify_intent(_raw_query, model=planner_runtime.llm)
+                if _intent.embedding_real:
+                    intent_str = _intent.primary.value
+            except Exception:
+                logger.warning("意图识别失败，降级无意图", exc_info=True)
+        if settings.rewrite_enabled and planner_runtime is not None:
+            try:
+                from agent_server.intent_rewrite import rewrite_query_for_query
+                _early_messages = await _thread_persist.read_thread_messages(checkpointer, thread_id) if checkpointer else []
+                _rw = await rewrite_query_for_query(_raw_query, _early_messages, planner_runtime.llm)
+                rewritten_query = _rw.rewritten_query
+            except Exception:
+                logger.warning("Query 改写失败，降级原文", exc_info=True)
+        _cache_query = rewritten_query or _raw_query
+
     # 语义缓存：命中直接返回。命中是正常路径，但 coordinator.acquire 已占用槽位、
     # admission 已可能 admitted —— 必须在返回前统一清理，否则同 session 后续请求
     # 会永久排队（P0: cache-hit leak）。缓存是优化不是正确性依赖：任何异常都按未命中继续。
@@ -220,28 +255,37 @@ async def query(
         # `_resolve_embedding`）。所以这里**不许**让嵌入器异常连带跳过整块 get()——
         # 那会让嵌入器故障期间连 L1 都不查、写侧条件 `q_embedding is not None` 永假，
         # 缓存整片失效而 `/health` 依旧 ready（"装了但没接上"，ADR-0013 §2.3 同族）。
+        # knowledge_id 纳入缓存键：选不同知识库问同一问题不能串缓存。
+        kb_scope = {"kb": req.knowledge_id} if req.knowledge_id else None
+        if img_sig:  # 有图：图片签名纳入缓存键，同文不同图不串味（plan-image-qa-fullstack）
+            kb_scope = {**(kb_scope or {}), "imgs": img_sig}
+        # 阶段 1：L1 精确探测（脱敏原文、无 embedding、无意图/改写 LLM）——命中零额外成本
         try:
-            q_embedding = await embed_query(_cache_query)
-        except Exception:
-            logger.warning("query embedding failed; semantic cache degrades to L1-only", exc_info=True)
-        try:
-            # knowledge_id 纳入缓存键：选不同知识库问同一问题不能串缓存。
-            # 传 None（=全部知识库）时用 None，传具体 ID 时形成独立签名。
-            kb_scope = {"kb": req.knowledge_id} if req.knowledge_id else None
-            if img_sig:  # 有图：图片签名纳入缓存键，同文不同图不串味（plan-image-qa-fullstack）
-                kb_scope = {**(kb_scope or {}), "imgs": img_sig}
             cache_hit = await cache_backend.get(
-                tenant_id=tenant,
-                intent=intent_str,
-                rewritten_query=_cache_query,
-                embedding=q_embedding,
-                kb_versions=kb_scope,
+                tenant_id=tenant, intent="", rewritten_query=_raw_query,
+                embedding=None, kb_versions=kb_scope,
             )
-            # null 是负缓存标记：agent_server 不写负缓存，看到它按未命中继续执行。
             if cache_hit is not None and cache_hit.layer != "null":
                 cached = str(cache_hit.value.get("answer") or "")
         except Exception:
-            logger.warning("semantic cache lookup failed; continue without cache", exc_info=True)
+            logger.warning("L1 cache lookup failed; continue", exc_info=True)
+        # 阶段 2：L1 未命中 → 先算意图/改写（仅开启时付费；cache hit 已在阶段1返回，零额外 LLM），
+        # 再 embed + L2 语义探测（embedding 是既有能力，默认关时也照旧执行，零回归）。
+        if not cached:
+            await _compute_intent_rewrite()
+            try:
+                q_embedding = await embed_query(_cache_query)
+            except Exception:
+                logger.warning("query embedding failed; semantic cache degrades to L1-only", exc_info=True)
+            try:
+                cache_hit = await cache_backend.get(
+                    tenant_id=tenant, intent=intent_str, rewritten_query=_cache_query,
+                    embedding=q_embedding, kb_versions=kb_scope,
+                )
+                if cache_hit is not None and cache_hit.layer != "null":
+                    cached = str(cache_hit.value.get("answer") or "")
+            except Exception:
+                logger.warning("L2 cache lookup failed; continue", exc_info=True)
     if cached:
         await lease.release()
         # P0-1（方案 B）：cache-hit 从未经 try_start 认领，但 submit 已留下 QUEUED 行——
@@ -370,7 +414,9 @@ async def query(
                     knowledge_id=req.knowledge_id,
                     user_id=req.user_id,
                     tenant_id=tenant,
-                    messages=await _thread_persist.read_thread_messages(checkpointer, thread_id),
+                    # P2-5：早段改写已读过历史时复用（同一快照），只读一次；默认关时早段未读则在此读
+                    messages=(_early_messages if _early_messages is not None
+                              else (await _thread_persist.read_thread_messages(checkpointer, thread_id) if checkpointer else [])),
                     llm=planner_runtime.llm,
                     last_snapshot=last_snapshot,
                     governed_memories=governed_memories,

@@ -63,6 +63,22 @@ def _message_content(msg: Any) -> str:
     return str(msg)
 
 
+def _plan_from_ctx(ctx: PlannerContext, **kw: Any) -> "Plan":
+    """所有 Plan 构造的单一出口（review P2-4）：统一透传意图/改写字段，消除逐处遗漏。"""
+    base: dict[str, Any] = dict(
+        question=ctx.question,
+        workspace_id=ctx.workspace_id,
+        knowledge_id=ctx.knowledge_id,
+        user_id=ctx.user_id,
+        tenant_id=ctx.tenant_id,
+        last_snapshot=ctx.last_snapshot,
+        intent=ctx.intent,
+        rewritten_query=ctx.rewritten_query,
+    )
+    base.update(kw)
+    return Plan(**base)
+
+
 def apply_kb_scope(route: str, reason: str, knowledge_id: str) -> tuple[str, str]:
     """选了知识库（knowledge_id 非空）时，只把 direct 改判 rag（2026-11-19 ADR 00XX）。
 
@@ -88,17 +104,7 @@ class DeterministicPlanner(Planner):
         if settings.guard_enabled:
             guard = guard_input(question)
             if guard["blocked"]:
-                return Plan(
-                    route="blocked",
-                    sub_query="",
-                    reason="被输入护栏拦截（injection）",
-                    question=question,
-                    workspace_id=ctx.workspace_id,
-                    knowledge_id=ctx.knowledge_id,
-                    user_id=ctx.user_id,
-                    tenant_id=ctx.tenant_id,
-                    last_snapshot=ctx.last_snapshot,
-                )
+                return _plan_from_ctx(ctx, route="blocked", sub_query="", reason="被输入护栏拦截（injection）")
             question = guard["redacted_text"]
 
         # 上下文压缩：多轮会话 token 超阈值时摘要旧消息（与 graph.route_node 同源，
@@ -115,19 +121,8 @@ class DeterministicPlanner(Planner):
             )
             if compacted is not None:
                 route, reason = apply_kb_scope("direct", "上下文已压缩，重新路由", ctx.knowledge_id)
-                return Plan(
-                    route=route,
-                    sub_query=question,
-                    reason=reason,
-                    question=question,
-                    workspace_id=ctx.workspace_id,
-                    knowledge_id=ctx.knowledge_id,
-                    user_id=ctx.user_id,
-                    tenant_id=ctx.tenant_id,
-                    messages=compacted,
-                    compacted=True,
-                    last_snapshot=ctx.last_snapshot,
-                )
+                return _plan_from_ctx(ctx, route=route, sub_query=question, reason=reason,
+                                      messages=compacted, compacted=True)
 
         # L1 轻量 short-circuit：高置信 chitchat 直答（与 graph.route_node 同源，eval 基线不受影响）
         # WS-6：async 入口，嵌入计算不阻塞事件循环
@@ -135,43 +130,26 @@ class DeterministicPlanner(Planner):
         if l1_hint is not None:
             # 选库只压 direct（sql/search 等明确能力保留）
             route, reason = apply_kb_scope(l1_hint, "L1 chitchat short-circuit", ctx.knowledge_id)
-            return Plan(
-                route=route,
-                sub_query=question,
-                reason=reason,
-                question=question,
-                workspace_id=ctx.workspace_id,
-                knowledge_id=ctx.knowledge_id,
-                user_id=ctx.user_id,
-                tenant_id=ctx.tenant_id,
-                last_snapshot=ctx.last_snapshot,
-            )
+            return _plan_from_ctx(ctx, route=route, sub_query=question, reason=reason)
 
         # 层次2：改写后的 query 用于 LLM 路由与下游检索（sub_query），原始 question 保留供
         # _compose 与历史写回。L1 短路（上方）已用原文跑过，不受影响；eval 基线零改变。
+        # review P0-1：改写文本再过一次 guard（防改写 LLM 引入注入），脱敏后送路由。
         route_query = ctx.rewritten_query or question
+        if settings.guard_enabled and route_query != question:
+            _rg = guard_input(route_query)
+            if _rg["blocked"]:
+                return _plan_from_ctx(ctx, route="blocked", sub_query="",
+                                      reason="改写文本被输入护栏拦截")
+            route_query = _rg["redacted_text"]
 
         # LLM 主路由：失败自动回退确定性启发式（decide_route 内部处理）
         decision = await decide_route(ctx.llm, route_query)
         # 选库只压 direct（sql/search/code/mcp 等明确能力保留）
         route, reason = apply_kb_scope(decision.capability, decision.reason, ctx.knowledge_id)
-        return Plan(
-            route=route,
-            sub_query=decision.sub_query,
-            reason=reason,
-            question=question,
-            workspace_id=ctx.workspace_id,
-            knowledge_id=ctx.knowledge_id,
-            user_id=ctx.user_id,
-            tenant_id=ctx.tenant_id,
-            mcp_server=ctx.mcp_server,
-            mcp_tool=ctx.mcp_tool,
-            mcp_params=ctx.mcp_params,
-            last_snapshot=ctx.last_snapshot,
-            images=ctx.images,
-            intent=ctx.intent,
-            rewritten_query=ctx.rewritten_query,
-        )
+        return _plan_from_ctx(ctx, route=route, sub_query=decision.sub_query, reason=reason,
+                              mcp_server=ctx.mcp_server, mcp_tool=ctx.mcp_tool,
+                              mcp_params=ctx.mcp_params, images=ctx.images)
 
     async def execute(
         self,
@@ -186,10 +164,12 @@ class DeterministicPlanner(Planner):
 
         yield StreamEvent(type="route", payload={"capability": plan.route, "reason": plan.reason})
         # 层次2：意图/改写作为 status 事件带出（复用既有 type，零前端门禁变更）
+        # review P2-7：只发标签与长度/变更标志，不发改写全文（缩小隐私出站面）。
         if plan.intent or plan.rewritten_query:
             yield StreamEvent(type="status", payload={
                 "intent": plan.intent,
-                "rewritten_query": plan.rewritten_query,
+                "rewrite_changed": bool(plan.rewritten_query and plan.rewritten_query != plan.question),
+                "rewrite_len": len(plan.rewritten_query),
             })
         if plan.route == "blocked":
             yield StreamEvent(type="answer", payload={"text": "抱歉，您的输入包含不安全的内容，请重新描述。"})
@@ -240,6 +220,8 @@ class DeterministicPlanner(Planner):
                             messages=[],
                             llm=runtime.llm,
                             images=images,
+                            intent=plan.intent,              # P3-9: re-plan 继承意图/改写，观测连续
+                            rewritten_query=plan.rewritten_query,
                         )
                     )
                     # re-plan 新建的 Plan 不携带原快照，回填避免丢失（WS-2）
