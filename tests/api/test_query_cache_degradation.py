@@ -112,7 +112,10 @@ def test_happy_path_keeps_single_embedder_call_shared_by_read_and_write(cache, m
     assert resp.status_code == 200
     assert len(calls) == 1, f"单请求 embedding 调用必须 =1，实为 {len(calls)}"
     assert fake.get_calls and fake.set_calls
-    assert fake.get_calls[0]["embedding"] == fake.set_calls[0]["embedding"] == [0.25] * 8
+    # 两阶段缓存（review P1-3）：get_calls[0] 是 L1 原文探测（embedding=None，零成本），
+    # get_calls[-1] 是 L2 语义探测；L2 与写侧共用唯一一次 embed 的结果。
+    assert fake.get_calls[0]["embedding"] is None
+    assert fake.get_calls[-1]["embedding"] == fake.set_calls[0]["embedding"] == [0.25] * 8
 
 
 def test_cache_key_uses_original_query_when_wiring_off(cache, monkeypatch):

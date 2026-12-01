@@ -80,11 +80,14 @@ async def l2_judge(query: str, *, model=None) -> IntentResult:
         if parsed:
             label = IntentLabel.from_str(str(parsed.get("intent", "")))
             conf = float(parsed.get("confidence", 0.5))
+            # L2 是真 LLM 判定，视为真语义：显式标记 backend/real，
+            # 否则 embedding_real 默认 False 会让 handler 清空 intent、缓存键意图维度失效（review P1-2）。
             return IntentResult(
                 primary=label, confidence=conf,
                 candidates=[IntentCandidate(label, conf)],
                 source="l2",
                 need_clarify=conf < CLARIFY_THRESHOLD,
+                embedding_backend="l2_llm", embedding_real=True,
             )
     except Exception as e:
         logger.warning("L2 intent judge failed, fallback to L1: %s", e)

@@ -8,7 +8,6 @@
 import asyncio
 from types import SimpleNamespace
 
-
 from agent_core.intent import IntentLabel, classify_intent, l2_judge
 
 
@@ -29,6 +28,15 @@ def test_l2_judge_parses_json():
     assert res.confidence == 0.9
     assert res.source == "l2"
     assert res.need_clarify is False
+
+
+def test_l2_success_marks_embedding_real():
+    """review P1-2：L2 是真 LLM 判定，必须带 embedding_real=True，
+    否则 handler 会清空 intent、缓存键意图维度失效。"""
+    fake = _FakeLLM('{"intent": "text_to_sql", "confidence": 0.9, "reason": "x"}')
+    res = asyncio.run(l2_judge("查询销售额", model=fake))
+    assert res.embedding_real is True
+    assert res.embedding_backend == "l2_llm"
 
 
 def test_l2_judge_low_confidence_sets_clarify():

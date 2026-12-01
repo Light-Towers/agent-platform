@@ -1743,7 +1743,8 @@ def check_build_pypi_source() -> list[str]:
 # 病根：改写散落三个服务、契约不同构，内核连协议都没有（rewritten_query 只是散落 state 键）。
 # 层次 1 统一了协议 (agent_core/intent/rewrite.py::RewriteResult) + 三处薄适配器，算法零改动。
 # 门禁钉住"新服务不得自建改写结果类型或改写算法函数"，必须收敛到内核协议/既有适配器。
-# 白名单 = 内核协议 + 三处现有适配器（含原算法函数，它们与适配器同文件）。
+# 白名单 = 内核协议 + 三处现有适配器 + app 侧第四处（intent_rewrite.py，层次2接线新增，
+# review P2-8：它是 app 侧单一实现，产出内核 RewriteResult，不复制联邦/KS 算法）。
 # ---------------------------------------------------------------------------
 
 _REWRITE_PROTOCOL_REL = "packages/agent-core/agent_core/intent/rewrite.py"
@@ -1752,10 +1753,11 @@ _REWRITE_ALLOWED_RELS = frozenset({
     "applications/agent_federation/agent/rewrite/rewrite_node.py",
     "applications/knowledge-service/knowledge_service/query_process/agent/nodes/node_item_name_confirm.py",
     "applications/nl2sql-service/nl2sql_service/services/query_rewriter.py",
+    "applications/agent_server/intent_rewrite.py",  # 层次2 app 侧单一实现（review P2-8 登记）
 })
 # 自建改写符号：新服务若定义这些，就是绕开内核协议另起一套
 _REWRITE_OWN_SYMBOLS = re.compile(
-    r"^\s*(class\s+RewriteResult\b|def\s+(rewrite_query|apply_inheritance|step_3_extract_info)\s*\()",
+    r"^\s*(class\s+RewriteResult\b|def\s+(rewrite_query|apply_inheritance|step_3_extract_info|rewrite_query_for_query)\s*\()",
     re.MULTILINE,
 )
 
