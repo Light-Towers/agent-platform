@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 from agent_core.intent import RewriteResult, passthrough
@@ -41,6 +42,19 @@ def _is_over_rewrite(original: str, rewritten: str) -> bool:
         return True
     return False
 
+
+def _no_unsupported_addition(original: str, rewritten: str, history_text: str) -> bool:
+    """根治改写层偏移：rewritten 不得引入原文 + 历史之外的事实性新增。
+
+    目前检测数字/数值（最常见的幻觉事实，且不需 NER）：rewritten 中出现的每个数字
+    必须逐字出现在 original 或 history_text 中，否则判为不支持新增 => passthrough。
+    纯增删词、重排、补指代对象（对象来自历史）不受影响。无数字则不触发。
+    """
+    allowed = (original or "") + "\n" + (history_text or "")
+    for num in re.findall(r"\d+(?:\.\d+)?", rewritten or ""):
+        if num not in allowed:
+            return True
+    return False
 
 def _format_history(messages: list[Any], limit: int = 6) -> str:
     """把最近 N 条消息格式化为文本（兼容 BaseMessage/dict/裸串）。"""
@@ -79,6 +93,9 @@ async def rewrite_query_for_query(
             return passthrough(query)
         if _is_over_rewrite(query, rewritten):
             logger.info("改写过度，回退原文：%r -> %r", query, rewritten)
+            return passthrough(query)
+        if _no_unsupported_addition(query, rewritten, context):
+            logger.info("改写引入原文/历史之外的事实性新增，回退原文：%r -> %r", query, rewritten)
             return passthrough(query)
         return RewriteResult(
             rewritten_query=rewritten,

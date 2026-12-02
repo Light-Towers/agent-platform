@@ -1481,7 +1481,9 @@ _SIGN_SITE_ALLOWED = frozenset({
     "applications/agent_server/api/kb_router.py",
     # G3 刀 3 数据源代理：与 sql_router 同形，X-Internal-Tenant 签名头转发（role 不签）
     "applications/agent_server/api/datasources_router.py",
-    "scripts/reimport_kb_to_milvus.py",
+    # 2026-12-02 摘除 scripts/reimport_kb_to_milvus.py：该脚本已改纯 pymilvus 直连搬切片、
+    # 不发出站 HTTP、不签名；此前登记（2026-11-17 称必须签 X-Internal-Tenant）已与代码脱节。
+    # P15 要求登记位真有签发符号；无出站面则不应登记为必检签发位（plan-p8-p15-lint-root-2026-12-02）。
 })
 
 
