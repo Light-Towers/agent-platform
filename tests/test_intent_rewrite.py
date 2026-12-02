@@ -69,3 +69,25 @@ async def test_rewrite_no_model_passthrough():
 async def test_rewrite_empty_result_passthrough():
     r = await rewrite_query_for_query("它是什么", [{"role": "user", "content": "x"}], _FakeModel("  "))
     assert r.changed is False
+
+
+def test_no_unsupported_addition_helper():
+    """根治：rewritten 不得引入原文+历史之外的事实性新增（数字）。"""
+    from agent_server.intent_rewrite import _no_unsupported_addition
+    # 新增数字、原文/历史都没有 -> 不支持
+    assert _no_unsupported_addition("那它上个月呢", "那它上个月订单 9999 呢", "用户: 订单表") is True
+    # 数字在原文里 -> 不触发
+    assert _no_unsupported_addition("查 2024 年订单", "统计 2024 年订单数量", "用户: x") is False
+    # 数字在历史里 -> 不触发
+    assert _no_unsupported_addition("那它呢", "统计订单 2024", "用户: 订单表 2024") is False
+    # 无数字 -> 不触发
+    assert _no_unsupported_addition("它是什么", "知识图谱是什么", "用户: 讲讲知识图谱") is False
+
+
+@pytest.mark.asyncio
+async def test_rewrite_unsupported_new_number_falls_back():
+    """改写引入原文/历史之外的数字 ⇒ passthrough（不向 route 注入不支持事实）。"""
+    hist = [{"role": "user", "content": "讲讲订单表"}]
+    r = await rewrite_query_for_query("那它上个月呢", hist, _FakeModel("统计订单表上个月 9999 条"))
+    assert r.changed is False
+    assert r.rewritten_query == "那它上个月呢"
