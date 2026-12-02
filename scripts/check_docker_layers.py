@@ -85,6 +85,45 @@ def check(text: str) -> list[str]:
     return violations
 
 
+def check_root_packages(text: str) -> list[str]:
+    """根 Dockerfile 的 packages 层判据（plan-root-docker-layer-split-2026-12-02）：
+    骨架 COPY（pyproject + __init__）在依赖 pip install 之前，真 packages COPY 在之后 + --no-deps 重装。"""
+    lines = [ln for ln in text.splitlines() if _is_code_line(ln)]
+    violations: list[str] = []
+
+    def idx(pred) -> int | None:
+        for i, line in enumerate(lines):
+            if pred(line):
+                return i
+        return None
+
+    # 骨架：三个包的 pyproject + __init__ COPY
+    skeleton = all(
+        idx(lambda line: f"COPY packages/{p}/{f}" in line.strip()) is not None
+        for p, f in [
+            ("agent-core", "pyproject.toml"), ("agent-core", "agent_core/__init__.py"),
+            ("shared-schemas", "shared_schemas/__init__.py"),
+            ("agent-runtime", "pyproject.toml"), ("agent-runtime", "agent_runtime/__init__.py"),
+        ]
+    )
+    if not skeleton:
+        violations.append("根 Dockerfile 缺 packages 骨架 COPY（pyproject + __init__）——改 packages 代码会打掉 pip 层")
+    # pip install 与包路径跨行（RUN pip install \ 换行后才是路径），只找路径所在行
+    i_pip = idx(lambda line: "packages/agent-core[memory-embed-local]" in line)
+    i_full = idx(lambda line: line.strip().startswith("COPY packages/agent-core ./packages/agent-core"))
+    # 真代码重装层是跨行 RUN：先找 --no-deps --force-reinstall 的 RUN 行，再看其后 3 行内有无 packages 路径
+    i_reinstall = idx(lambda line: "--no-deps" in line and "--force-reinstall" in line and "pip install" in line)
+    if i_reinstall is not None and not any(
+        "packages/agent-core" in line for line in lines[i_reinstall:i_reinstall + 3]
+    ):
+        i_reinstall = None
+    if i_pip is None or i_full is None or i_reinstall is None:
+        violations.append("根 Dockerfile 缺 packages 真代码重装层（COPY 全包 + pip install --no-deps --force-reinstall）")
+    elif not (i_pip < i_full < i_reinstall):
+        violations.append("根 Dockerfile 顺序错误：必须 骨架COPY → pip装依赖 → 真packagesCOPY → --no-deps重装")
+    return violations
+
+
 def main() -> int:
     if not DOCKERFILE.is_file():
         print(f"FAIL: 缺 {DOCKERFILE}")
@@ -114,7 +153,31 @@ def main() -> int:
         for v in violations:
             print(f"  - {v}")
         return 1
-    print("Dockerfile 依赖层拆分通过：骨架装依赖 / 真代码 --no-deps 重装，层顺序正确")
+    print("Dockerfile.nl2sql-service 依赖层拆分通过：骨架装依赖 / 真代码 --no-deps 重装，层顺序正确")
+
+    # 根 Dockerfile 的 packages 层拆分（同款判据）
+    root_df = ROOT / "Dockerfile"
+    if not root_df.is_file():
+        print(f"FAIL: 缺 {root_df}")
+        return 1
+    root_text = root_df.read_text(encoding="utf-8")
+    # 自证：把真 packages COPY 放在 pip 之前的违规样本必须报红
+    bad_root = "\n".join([
+        "COPY packages/agent-core/pyproject.toml ./packages/agent-core/",
+        "COPY packages/agent-core/agent_core/__init__.py ./packages/agent-core/agent_core/",
+        "COPY packages/agent-core ./packages/agent-core",
+        "RUN pip install ./packages/agent-core[memory-embed-local]",
+    ])
+    if not check_root_packages(bad_root):
+        print("FAIL: 根 Dockerfile 自证未报红——判据是瞎的")
+        return 1
+    root_violations = check_root_packages(root_text)
+    if root_violations:
+        print("根 Dockerfile packages 层拆分违反：")
+        for v in root_violations:
+            print(f"  - {v}")
+        return 1
+    print("根 Dockerfile packages 层拆分通过：骨架装依赖 / 真代码 --no-deps 重装，层顺序正确")
     return 0
 
 
