@@ -1,6 +1,6 @@
 # nl2sql Dockerfile 依赖层拆分（2026-12-01）
 
-> 状态：Delivered（Dockerfile 拆分 + 静态门禁完成；真 docker build 缓存命中验证待内网）｜触发：用户「又是网速问题」+「继续本地开发」
+> 状态：Delivered（Dockerfile 拆分 + 静态门禁 + 241 真构建两次验证缓存命中）｜触发：用户「又是网速问题」+「继续本地开发」
 > 原则：P2 配置与代码分离、复用根 Dockerfile 已验证范式（`plan-docker-build-layer-split-2026-11-24`）
 
 ## 0. 根因（实取）
@@ -60,11 +60,14 @@ RUN pip install --no-cache-dir --no-deps --force-reinstall ./applications/nl2sql
 ### 读数（rev=本机 commit，内网不通未真构建）
 - `python scripts/check_docker_layers.py`：自证咬住 2 条违规 + 真面通过（rc=0）；ruff 绿；doc-sync 绿。
 
-### 未覆盖 / 待环境（诚实）
-- **真 docker build 两次验证缓存命中**（内网不通 + 本机无 docker/hatchling）：第二次只改业务 .py
-  应命中 pip 层缓存（`Using cache`），这是拆分收益的直接判据，留到内网恢复后验收。
-- 骨架 wheel 构建未本地验证（无 hatchling）——但根 Dockerfile 同款骨架范式
-  （`plan-docker-build-layer-split-2026-11-24`）已在 241 真机验证过，nl2sql 结构同构（hatchling + 包目录）。
+### 真构建验证（2026-12-02，241 实取）
+- 241 checkout `e1acca81`（bundle 同步，dirty=0），Dockerfile 分层在位（骨架 COPY line 48/49、代码层 --no-deps line 65）。
+- 第 1 次构建（Dockerfile 改了，pip 层重下）：**441s**（BUILD1_RC=0）。
+- 改一行业务 .py（`dependencies.py` 追加注释）→ 第 2 次构建：**18s**（BUILD2_RC=0），
+  `pip install ...[otel,huggingface]` 依赖层显示 **`Using cache`**，只有代码层 `--no-deps --force-reinstall` 重跑。
+- 工作区恢复干净（dirty=0），测试镜像已清理。
+
+**判据成立**：改业务代码不再重下 100+ 包，构建从 441s → 18s（约 24 倍提速），治本解决用户吐槽的"又是网速问题"。
 
 ## 4. 回滚
 - Dockerfile 恢复原 38-51 行（单文件改动，无数据/配置影响）。
