@@ -409,3 +409,49 @@ async def test_execute_capability_step_count_accounted():
     assert events[1].payload["count"] == 2  # FakeRegistry 默认 search 返回 2 条
     # 边界退出后 context 复位
     assert runtime.context is None
+
+
+# ---- A1 层 B 根治：纯不可绑定指代不送 LLM 路由（plan-a1-layerB-unbindable-2026-12-02）----
+
+def test_is_unbindable_followup_hits():
+    from types import SimpleNamespace
+
+    from agent_server.planners.deterministic import _is_unbindable_followup
+    for q in ["那它上个月呢", "那个呢", "它呢", "那它呢", "这个呢", "那它上个月", "那呢"]:
+        ctx = SimpleNamespace(question=q, rewritten_query="")
+        assert _is_unbindable_followup(q, ctx) is True, q
+
+
+def test_is_unbindable_followup_reverse_proofs():
+    from types import SimpleNamespace
+
+    from agent_server.planners.deterministic import _is_unbindable_followup
+    # 自洽 / 含动作词 / 含内容对象 / 已解 → 不触发
+    cases = [
+        ("统计订单表上个月的数量", "", None),
+        ("它是什么", "", None),
+        ("那它上个月的订单数量", "", None),
+        ("今天天气如何", "", None),
+        ("这个文档怎么用", "", None),
+        ("统计X上个月数量", "统计X上个月数量", "那它上个月呢"),  # route_query=rewritten 已自洽
+    ]
+    for q, rew, ques in cases:
+        ctx = SimpleNamespace(question=ques or q, rewritten_query=rew)
+        assert _is_unbindable_followup(q, ctx) is False, q
+
+
+@pytest.mark.asyncio
+async def test_plan_unbindable_followup_routes_direct_not_sql(monkeypatch):
+    """那它上个月呢（raw、改写未解、无可绑定祖先）→ route=direct，不进 decide_route。"""
+    import agent_server.planners.deterministic as det_mod
+    called = []
+    async def fake_decide_route(_llm, _q):
+        called.append(_q)
+        from agent_server.agent.router import RouteDecision
+        return RouteDecision(capability="sql", sub_query=_q, reason="test")
+    monkeypatch.setattr(det_mod, "decide_route", fake_decide_route)
+    monkeypatch.setattr(det_mod, "get_settings", lambda: _settings_with())
+    planner = DeterministicPlanner()
+    plan = await planner.plan(PlannerContext(question="那它上个月呢", rewritten_query=""))
+    assert plan.route == "direct"
+    assert called == []  # 不送 LLM 路由层
