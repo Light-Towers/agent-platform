@@ -65,6 +65,32 @@ def test_rewrite_receives_redacted_text(wiring_on):
         f"改写函数应收到脱敏文本，实得 {seen}"
 
 
+def test_default_on_without_llm_degrades_to_original(monkeypatch):
+    """flag 默认开 + 无 LLM/无历史 → 意图/改写降级 passthrough，/query 仍 200 零阻断。"""
+    # 不 patch settings（用代码默认值 True）；patch cache miss + embed + 记录改写是否被调用
+    class _EmptyCache:
+        enabled = True
+        async def get(self, **kwargs):
+            return None
+        async def set(self, **kwargs):
+            pass
+    monkeypatch.setattr("agent_server.api.query_router.get_cache", lambda scope: _EmptyCache())
+    called: list[str] = []
+
+    async def _fake_rewrite(query, messages, model):
+        called.append(query)
+        from agent_core.intent import passthrough
+        return passthrough(query)
+
+    monkeypatch.setattr("agent_server.intent_rewrite.rewrite_query_for_query", _fake_rewrite)
+
+    with TestClient(app) as client:
+        resp = client.post("/query", json={"query": "1+1等于几"})
+
+    assert resp.status_code == 200, "默认开但无 LLM 不应阻断问答"
+    assert any(e.get("type") == "done" for e in _events(resp)), "流必须正常收尾"
+
+
 def test_cache_hit_skips_rewrite_llm(monkeypatch):
     """review P1-3：L1 缓存命中时不应调用改写 LLM（零额外成本）。"""
     from agent_server.config import get_settings
