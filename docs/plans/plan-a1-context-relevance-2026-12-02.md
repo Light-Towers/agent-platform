@@ -25,6 +25,11 @@
 - 保留 `_is_over_rewrite`（长度 + 能力词）。
 - **只加减法保护，不改调用门槛**：仍按 `if not context passthrough`；不加“无指代不调用”短路（纯省略句如“上个月呢”无标记，加 gate 会回归）。
 - 仍 `if not context passthrough`；任何异常 passthrough；不改 `_REWRITE_SYSTEM` 已有边界；**不动 `route_query`/`decide_route`/intent 接线**。
+**prod A/B 只读证据（2026-12-02，真 LLM，非改代码）**：构造 ChatOpenAI（LLM_BASE_URL/LLM_API_KEY/LLM_MODEL）→
+  - `heuristic_route("那它上个月呢")` = **direct**（纯关键词兜底本会判 direct）；
+  - `decide_route(llm, "那它上个月呢")` = **sql**，reason `"上个月"承接上文对象，属于按时间范围统计业务数据的追问，需查数据库`（且 `decide_route` 未收到历史却自动假设承接上文）；
+  - `decide_route(llm, "统计订单表上个月的数量")` = sql。
+  ⇒ route=sql 由**路由层自身**产生，**与改写层无关**；改写层根治（层 A）不改变此结论；纯启发式为 direct 说明只有 LLM 路由层导致 sql。
 ### 层 B（本次**不**实施，登记 + 留检查）
 route=sql on 不可绑定指代：独立路由层 + eval 基线。**不**用 intent 硬短路。需要先 prod **A/B**（`rewrite_enabled` on/off 同问题比 route + 捕获真实 rewritten 文本）再定；本轮无法在裸 exec 取真 LLM 做 A/B。
 
