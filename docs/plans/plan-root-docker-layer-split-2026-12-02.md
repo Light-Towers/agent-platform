@@ -35,6 +35,10 @@ RUN pip install ... ./packages/agent-core[memory-embed-local] ...（依赖层）
   真 packages COPY 在 pip 后、`--no-deps --force-reinstall` 在位；带自证（注入违规咬住）。
 - 241 真构建两次：第一次全量，第二次改一行 packages 代码 → 应命中 pip 层缓存（Using cache）。
 
+**实测（241，rev e7ad47d5）**：BUILD1_RC=0 547s；改一行 `packages/agent-runtime/agent_runtime/pool_factory.py` 后
+BUILD2_RC=0 仅 39s，pip 层 `Using cache`，Successfully built agent-core/shared-schemas/agent-runtime/agent-platform；
+dirty 恢复 0、测试镜像清理。静态门禁 check_docker_layers（两个 Dockerfile + 自证）+ ruff + doc-sync 绿。
+
 ### 刀 3：验收
 - 静态断言 + 真构建缓存命中；ruff/doc-sync 绿。
 - 不部署（只改 Dockerfile，当前生产镜像已就位；下次自然用新 Dockerfile）。
