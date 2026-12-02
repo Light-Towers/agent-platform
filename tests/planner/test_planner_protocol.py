@@ -169,7 +169,8 @@ async def test_plan_uses_rewritten_query_for_route(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_plan_no_rewrite_uses_original(monkeypatch):
-    """默认（无改写）：decide_route 仍吃原文，零回归。"""
+    """无改写结果时（ctx.rewritten_query 为空，如无历史/LLM 降级）：decide_route 仍吃原文。
+    该判据与 flag 默认值无关——默认开后，无 LLM 降级的请求也走此路径。"""
     import agent_server.planners.deterministic as det_mod
 
     seen = []

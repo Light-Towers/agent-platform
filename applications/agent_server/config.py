@@ -168,9 +168,11 @@ class Settings(BaseLLMSettings):
     guard_enabled: bool = True
 
     # 层次2（plan-query-intent-rewrite-wiring）：默认 /query 链路接入意图识别与改写。
-    # 全 opt-in 默认关（与联邦 agent/config.py 同名同默认）；关时逐字保持现状，eval 基线不变。
-    intent_enabled: bool = False
-    rewrite_enabled: bool = False
+    # 2026-12-02 用户拍板默认开启（必要能力不该默认关）；env INTENT_ENABLED=false /
+    # REWRITE_ENABLED=false 仍可临时关闭。开启态硬伤已按 review 修复（护栏/闸门/cache-hit），
+    # 降级完备（无 LLM / mock 语义异常逐层 passthrough），eval 15/15 + 48 单测通过。
+    intent_enabled: bool = True
+    rewrite_enabled: bool = True
 
     # Plan-F Phase 2: Planner 实现选择（deterministic | graph | agentic | auto），PLANNER env 覆盖。
     # ``auto`` 启用 Phase A Mode Selector：按问题/能力自动选 deterministic/workflow/graph/agentic；
