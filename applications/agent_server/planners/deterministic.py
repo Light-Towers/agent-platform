@@ -63,6 +63,43 @@ def _message_content(msg: Any) -> str:
     return str(msg)
 
 
+# A1 层 B 根治（docs/plans/plan-a1-layerB-unbindable-2026-12-02.md）：纯不可绑定指代不送 LLM 路由。
+_ANAPHORA = (
+    "它", "他", "她", "他们", "它们", "那个", "这个", "这些", "那些", "那它",
+    "上面", "刚才", "之前", "前者", "后者", "上述", "其", "那", "这",
+)
+_ACTION_HINT = (
+    "统计", "查询", "多少", "列出", "执行", "代码", "解释", "介绍", "什么是", "怎么", "如何",
+    "为什么", "知识库", "文档", "新闻", "最新", "今天", "本周", "上周", "翻译", "写", "画",
+    "生成", "对比", "排序", "订单", "销量", "销售额", "库存", "数据",
+)
+_TIME = ("上个月", "本月", "这个月", "上月", "上周", "本周", "今天", "昨天", "明天", "去年", "今年")
+_PARTICLE = ("呢", "吗", "吧", "啊", "的", "了", "还", "再", "？", "?", "。", ".", "！", "!", "，", ",")
+
+
+def _is_unbindable_followup(q: str, ctx: object) -> bool:
+    """极窄判定：纯不可绑定指代追问 → True（应 route=direct 求澄清，不臆测 sql）。
+
+    全部满足才命中：① 非空且 ≤12；② 含指代/省略标记；③ 无任何动作/能力词/内容对象；
+    ④ 改写未产出自洽问题（rewritten 空或==原文或 q==原文）；⑤ 去除指代+时间+语气/助词后无剩余内容。
+    """
+    s = (q or "").strip()
+    if not s or len(s) > 12:
+        return False
+    if not any(a in s for a in _ANAPHORA):
+        return False
+    if any(v in s for v in _ACTION_HINT):
+        return False
+    question = getattr(ctx, "question", s) or s
+    rewritten = getattr(ctx, "rewritten_query", None)
+    if rewritten and rewritten != question and s == rewritten:
+        return False  # 改写已产出自洽问题
+    residual = s
+    for tok in _ANAPHORA + _TIME + _PARTICLE:
+        residual = residual.replace(tok, "")
+    residual = residual.strip("".join(_PARTICLE))
+    return len(residual) == 0
+
 def _plan_from_ctx(ctx: PlannerContext, **kw: Any) -> "Plan":
     """所有 Plan 构造的单一出口（review P2-4）：统一透传意图/改写字段，消除逐处遗漏。"""
     base: dict[str, Any] = dict(
@@ -142,6 +179,14 @@ class DeterministicPlanner(Planner):
                 return _plan_from_ctx(ctx, route="blocked", sub_query="",
                                       reason="改写文本被输入护栏拦截")
             route_query = _rg["redacted_text"]
+
+        # A1 层 B 根治：纯不可绑定指代追问（无可绑定祖先/无内容/改写未解）不送 LLM 路由，
+        # route=direct（请求澄清），不让路由层臆测"承接上文统计"→sql。不动 eval 基线/heuristic/prompt/intent→route。
+        if _is_unbindable_followup(route_query, ctx):
+            return _plan_from_ctx(ctx, route="direct", sub_query=route_query,
+                                  reason="不可绑定指代/缺对象的追问，缺上下文，请求澄清",
+                                  mcp_server=ctx.mcp_server, mcp_tool=ctx.mcp_tool,
+                                  mcp_params=ctx.mcp_params, images=ctx.images)
 
         # LLM 主路由：失败自动回退确定性启发式（decide_route 内部处理）
         decision = await decide_route(ctx.llm, route_query)
