@@ -1,6 +1,6 @@
 # 图片 VL 语义摘要 + 删除确认机制（2026-11-24）
 
-> 状态：Proposed（待拍板）｜触发：用户「这2个测试图没有相关语义，问答怎么触发？」「出方案」+「平台的删除得有个确认机制」｜设计原则：`docs/principles/README.md` P1/P2/P3、用户视角
+> 状态：Delivered（VL 语义摘要重传 + 删除确认均已交付并部署，见 `docs/operations/evidence/2026-11-25-image-vl-summary-reupload/readings.md`）｜触发：用户「这2个测试图没有相关语义，问答怎么触发？」「出方案」+「平台的删除得有个确认机制」｜设计原则：`docs/principles/README.md` P1/P2/P3、用户视角
 > 关联：`plan-image-qa-fullstack-2026-11-23.md`（图片显示链路）、`plan-image-citation-e2e-2026-11-23.md`（rich 回显）
 
 ## 0. 两个问题（实取）

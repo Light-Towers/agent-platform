@@ -23,4 +23,11 @@ router = APIRouter(prefix="/api", tags=["ops"])
 @router.get("/pools")
 async def pools(http_request: Request) -> dict:
     registry = getattr(http_request.app.state, "pools", None) or {}
-    return {"pools": {name: pool_stats(pool) for name, pool in registry.items()}}
+    heal_stats = getattr(http_request.app.state, "pool_heal_stats", None) or {}
+    out = {}
+    for name, pool in registry.items():
+        entry = pool_stats(pool)
+        if name in heal_stats:  # A2.2：自愈动作指标（可选字段，旧消费者忽略）
+            entry["heal"] = heal_stats[name]
+        out[name] = entry
+    return {"pools": out}

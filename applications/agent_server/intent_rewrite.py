@@ -21,9 +21,25 @@ logger = logging.getLogger(__name__)
 
 _REWRITE_SYSTEM = (
     "你是问题改写助手。把用户当前问题结合对话历史改写成独立完整的问题："
-    "补全指代（它/那个/上面）和省略的主语，保留原意，不新增信息，不回答问题。"
+    "只补代词指代（它/那个/上面）所指的具体对象，保留原意，不回答问题。"
+    "严格边界：不要把相对时间词（上个月/本周/去年）改成具体日期或时间窗，"
+    "不要新增用户未提及的实体，不要改变问题的能力指向（统计/查询/解释/创作）。"
+    "当前问题若无代词、无省略、语义已完整，原样输出，不要改写。"
     "只输出改写后的问题文本，不要解释。"
 )
+
+
+def _is_over_rewrite(original: str, rewritten: str) -> bool:
+    """过度改写守卫（启发式，无 LLM）：长度膨胀超 2 倍或引入原文没有的能力关键词 ⇒ 判为过度，passthrough。
+
+    修 quality-followups A1：单轮"那它上个月呢"被补时间词致路由偏移，这类过度改写宁可不改。
+    """
+    if len(rewritten) > len(original) * 2 + 4:
+        return True
+    ability_words = ("统计", "查询", "多少条", "列出", "执行", "代码")
+    if any(w in rewritten and w not in original for w in ability_words):
+        return True
+    return False
 
 
 def _format_history(messages: list[Any], limit: int = 6) -> str:
@@ -60,6 +76,9 @@ async def rewrite_query_for_query(
         ])
         rewritten = (getattr(resp, "content", "") or "").strip()
         if not rewritten or rewritten == query:
+            return passthrough(query)
+        if _is_over_rewrite(query, rewritten):
+            logger.info("改写过度，回退原文：%r -> %r", query, rewritten)
             return passthrough(query)
         return RewriteResult(
             rewritten_query=rewritten,

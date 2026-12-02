@@ -145,14 +145,18 @@ def test_pool_stats_tolerates_missing_max():
 class _HealFakePool:
     """可控的 fake：get_stats 返回可设 size；check/resize 可被观测且可改 size。"""
 
-    def __init__(self, size: int, *, check_adds: int = 0, resize_adds: int = 0):
+    def __init__(self, size: int, *, check_adds: int = 0, resize_adds: int = 0,
+                 errors: int = 0, available: int | None = None):
         self.size = size
         self.check_adds = check_adds
         self.resize_adds = resize_adds
+        self.errors = errors
+        self.available = size if available is None else available
         self.calls: list[str] = []
 
     def get_stats(self):
-        return {"pool_size": self.size, "pool_available": self.size, "pool_max": 20}
+        return {"pool_size": self.size, "pool_available": self.available,
+                "pool_max": 20, "requests_errors": self.errors}
 
     async def check(self):
         self.calls.append("check")
@@ -185,6 +189,22 @@ async def test_heal_pool_resize_when_check_insufficient():
     assert out["action"] == "resize"
     assert p.calls == ["check", "resize"]
     assert out["after"] == 1
+
+
+async def test_heal_pool_detects_stale_connections_with_errors():
+    """A2.2：size>0 但 available==0 且 requests_errors 较上次增长 ⇒ 判坏状态并 check。"""
+    p = _HealFakePool(size=3, available=0, errors=20, check_adds=3)
+    out = await heal_pool(p, errors_before=5)
+    assert out["action"] == "check"
+    assert "check" in p.calls
+
+
+async def test_heal_pool_no_action_when_errors_flat():
+    """错误未增长时，size>0/available==0 也不误触发（避免正常排队被当坏状态）。"""
+    p = _HealFakePool(size=3, available=0, errors=5)
+    out = await heal_pool(p, errors_before=5)
+    assert out["action"] == "none"
+    assert p.calls == []
 
 
 async def test_heal_pool_swallows_exception():
