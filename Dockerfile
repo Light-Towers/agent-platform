@@ -75,11 +75,11 @@ COPY pyproject.toml README.md ./
 # 原写法整包 COPY packages/ → 改一行 packages 代码（如 pool_factory.py）就让 pip 层失效、
 # 重下 100+ 包（实测改一行 → 构建从 18s 变 ~22min）。骨架只放 pyproject + __init__.py，
 # hatchling 据此能建 wheel；这层缓存键只绑清单/骨架，改 packages 业务代码不失效。
-COPY packages/agent-core/pyproject.toml ./packages/agent-core/
+COPY packages/agent-core/pyproject.toml packages/agent-core/README.md ./packages/agent-core/
 COPY packages/agent-core/agent_core/__init__.py ./packages/agent-core/agent_core/
-COPY packages/shared-schemas/pyproject.toml ./packages/shared-schemas/
+COPY packages/shared-schemas/pyproject.toml packages/shared-schemas/README.md ./packages/shared-schemas/
 COPY packages/shared-schemas/shared_schemas/__init__.py ./packages/shared-schemas/shared_schemas/
-COPY packages/agent-runtime/pyproject.toml ./packages/agent-runtime/
+COPY packages/agent-runtime/pyproject.toml packages/agent-runtime/README.md ./packages/agent-runtime/
 COPY packages/agent-runtime/agent_runtime/__init__.py ./packages/agent-runtime/agent_runtime/
 
 # agent-core / shared-schemas / agent-runtime 是 [project].dependencies 里的本地 workspace 包，
