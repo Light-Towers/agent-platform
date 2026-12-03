@@ -66,7 +66,7 @@ IMAGES="agent-platform:dev knowledge-service-web:latest" \
 ```
 两个必须手动补的点（这次都踩了）：
 1. **列出所有节点**：从 241 跑要显式 `125 126`，**外加 241 本机**——脚本的 WORKERS 不含构建机自己，而 Pod 会调度到 241。
-2. **双 ref 都要 tag**：containerd 里同一镜像有两个 ref（`192.168.100.241:5000/<name>:<tag>` 和 `docker.io/library/<name>:<tag>`），kubelet 按后者解析。`ctr images tag --force` 把两个 ref 都指向新 digest，并用 `crictl images` 核对（不是只看 `ctr images ls`）。这次 241 本地两个 ref 指向不同 digest，导致调度到 241 的 Pod ImagePullBackOff，排查花了很久。
+2. **双 ref 都要 tag**：containerd 里同一镜像有两个 ref（`<internal-ip>:5000/<name>:<tag>` 和 `docker.io/library/<name>:<tag>`），kubelet 按后者解析。`ctr images tag --force` 把两个 ref 都指向新 digest，并用 `crictl images` 核对（不是只看 `ctr images ls`）。这次 241 本地两个 ref 指向不同 digest，导致调度到 241 的 Pod ImagePullBackOff，排查花了很久。
 
 **镜像版本标识陷阱**：docker 短 ID（`23ed9b01`）与 OCI manifest digest（`sha256:2f35514d...`）是同一镜像的两种 ID。`ctr/crictl` 读的是后者——取证基线要记后者，否则量具误报漂移（这次踩过）。
 
@@ -74,7 +74,7 @@ IMAGES="agent-platform:dev knowledge-service-web:latest" \
 
 **现象**：`rollout restart deploy/ks-web` 卡在"new Pod Pending / old replicas pending termination"。
 
-**根因**：ks-web 有 `hostPort: 8000` + `nodeSelector: ambari03`，新 Pod 要同节点同端口，旧 Pod 占着不让，RollingUpdate（maxUnavailable 向下取整=0）不会主动退旧 Pod。**agent-platform 无 hostPort，不受影响，正常滚动。**
+**根因**：ks-web 有 `hostPort: 8000` + `nodeSelector: <internal-host>`，新 Pod 要同节点同端口，旧 Pod 占着不让，RollingUpdate（maxUnavailable 向下取整=0）不会主动退旧 Pod。**agent-platform 无 hostPort，不受影响，正常滚动。**
 
 **处理**：手动删旧 Pod 释放端口，`kubectl -n <ns> delete pod <old-pod>`，新 Pod 即刻调度起来。删前确认新 Pod 镜像 digest 已是新的（`kubectl get pod <new> -o jsonpath=...imageID`）。
 

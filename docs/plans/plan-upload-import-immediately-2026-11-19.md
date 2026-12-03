@@ -26,7 +26,7 @@
 - 全组 36 passed，ruff 绿。
 
 ## 部署 + 验证（2026-11-19 12:20，KS HEAD=1e6ad03d / 平台 GIT_REV=26d0b21e）
-- ✅ 部署：KS 镜像 `d912b533853e` 三节点一致（平台 `5ef9ca73d7d3` 未变）；rollout 时 KS 被 nodeSelector 钉 ambari03 + hostPort 冲突，删旧 Pod 两次让新 RS Pod 起来；容器内验证 `should_skip_import(DRAFT)=False / (REVOKED)=True`。
+- ✅ 部署：KS 镜像 `d912b533853e` 三节点一致（平台 `5ef9ca73d7d3` 未变）；rollout 时 KS 被 nodeSelector 钉 <internal-host> + hostPort 冲突，删旧 Pod 两次让新 RS Pod 起来；容器内验证 `should_skip_import(DRAFT)=False / (REVOKED)=True`。
 - ✅ 构建慢的定位（用户问"不是加了加速吗"）：清华源其实生效，但 `node_import_milvus` Dockerfile 里 torch 的 `--index-url https://download.pytorch.org/whl/cpu` 显式覆盖全局源，torch 209.5MB + onnxruntime 27.8MB 走国际站（50–600 kB/s）。本次 pip 缓存层因 rev 变化失效全量重下。记为技术债（torch 源换国内镜像 / 固化缓存层），未阻塞本次。
 - ✅ 端到端（API，测试库 `kb_d73b8969113d`）：上传前 doc_count=0 → 上传 DRAFT completed（done_list 含「导入向量库」）→ 文档树 doc_count=1 / `GBT45704-e2e` 7 片 → 对话检索 `招展招商` 命中并引用上传文档第 8 页。[PASS]
 - ✅ 漂移门禁 rc=0（台账更新到 1e6ad03d + KS 新 digest）。测试账号验后降回 viewer。
