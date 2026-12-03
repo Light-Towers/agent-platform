@@ -26,3 +26,8 @@
 - 集成：`/query` 成功路径 `done.tokens_used` == 早段 usage + 主执行 status.tokens_used；既有 SSE 帧顺序/形状测试不回归。
 - **完整端到端**：10 session + ruff + P1-P19 + check_docker_layers + check_doc_sync + eval 15/15 全 RC=0。
 - 生产：重建 agent-platform + rollout + 带鉴权 `/query` 读 `done.tokens_used` 核对（不 push）。
+## 4. 生产端到端取证（2026-12-03，agent-platform `ded8cc0b00dad`, imageID sha256:ded8cc0b00dad…, 不 push）
+241 `build_with_io_guard.sh` RC=0 → 三节点 `agent-platform:dev ded8cc0b00dad` → `kubectl rollout restart deploy/agent-platform`（Pod `5df7994d96-r6zbq`）：
+- `/health` 200；带鉴权 `/query` `session_id=a21-verify` `统计各地区的订单数量`：**HTTP 200**；
+- **`done.tokens_used=1164`**；同请求 `status.tokens_used=509`（主执行）；**done.total = 早段(655) + 主执行(509)**；
+- `done` 帧数=1；无新事件类型；`status` 形状未变。（本例 SQL 取数失败但 done/token 仍计量，不影响本功能。）
