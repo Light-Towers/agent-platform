@@ -193,6 +193,8 @@ async def query(
     # guard 上提：未脱敏文本绝不进入 LLM/embedding/缓存（闭环 guard 旁路）。
     intent_str = ""
     rewritten_query = ""
+    # A2.1：请求级 token 累加器（早段意图/改写 + 主执行）；done 帧汇总，不改 status 形状。
+    request_usage: dict[str, int] = {"pre": 0, "main": 0}
     _early_messages = None  # P2-5：历史上提一次，复用给 PlannerContext
     _raw_query = req.query
     if settings.guard_enabled:
@@ -210,7 +212,7 @@ async def query(
 
             async def _blocked_stream():
                 yield _sse({"type": "answer", "text": "抱歉，您的输入包含不安全的内容，请重新描述。"})
-                yield _sse({"type": "done", "thread_id": thread_id})
+                yield _sse({"type": "done", "thread_id": thread_id, "tokens_used": request_usage["pre"] + request_usage["main"]})
 
             return StreamingResponse(_blocked_stream(), media_type="text/event-stream")
 
@@ -228,7 +230,8 @@ async def query(
         if settings.intent_enabled and planner_runtime is not None:
             try:
                 from agent_core.intent import classify_intent
-                _intent = await classify_intent(_raw_query, model=planner_runtime.llm)
+                _early_model = _UsageRecordingModel(planner_runtime.llm, request_usage)
+                _intent = await classify_intent(_raw_query, model=_early_model)
                 if _intent.embedding_real:
                     intent_str = _intent.primary.value
             except Exception:
@@ -237,7 +240,7 @@ async def query(
             try:
                 from agent_server.intent_rewrite import rewrite_query_for_query
                 _early_messages = await _thread_persist.read_thread_messages(checkpointer, thread_id) if checkpointer else []
-                _rw = await rewrite_query_for_query(_raw_query, _early_messages, planner_runtime.llm)
+                _rw = await rewrite_query_for_query(_raw_query, _early_messages, _early_model)
                 rewritten_query = _rw.rewritten_query
             except Exception:
                 logger.warning("Query 改写失败，降级原文", exc_info=True)
@@ -298,7 +301,7 @@ async def query(
 
         async def _cached_stream():
             yield _sse({"type": "cache_hit", "text": cached})
-            yield _sse({"type": "done", "thread_id": thread_id})
+            yield _sse({"type": "done", "thread_id": thread_id, "tokens_used": request_usage["pre"] + request_usage["main"]})
 
         # R10：cache_hit 旁路同样落 span 属性（请求级 span 由中间件创建，此处补业务语义）
         record_request_attributes({"cache_hit": True})
@@ -455,8 +458,11 @@ async def query(
                         yield _sse(sse)
                     if event.type == "answer":
                         final_answer = event.payload.get("text", "")
-                    elif event.type == "status" and event.payload.get("snapshot"):
-                        round_snapshot = event.payload["snapshot"]
+                    elif event.type == "status":
+                        if event.payload.get("snapshot"):
+                            round_snapshot = event.payload["snapshot"]
+                        # A2.1：status 在 _compose 之后 yield，其 tokens_used 为主执行最终值
+                        request_usage["main"] = int(event.payload.get("tokens_used") or 0)
                     elif event.type == "suspended" and status_store is not None:
                         # V3-3: 执行挂起 → ExecutionStatus。等人工审批必须写 WAITING_HUMAN：
                         # HumanTaskResolver.resolve_and_resume 的条件是
@@ -522,7 +528,8 @@ async def query(
                     question=req.query, answer=final_answer,
                     llm=getattr(planner_runtime, "llm", None) if planner_runtime is not None else None,
                 )
-            yield _sse({"type": "done", "thread_id": thread_id, "answer": final_answer})
+            yield _sse({"type": "done", "thread_id": thread_id, "answer": final_answer,
+                           "tokens_used": request_usage["pre"] + request_usage["main"]})
         except Exception as exc:
             logger.exception("query stream failed: thread_id=%s", thread_id)
             _stream_failed = True
@@ -535,7 +542,8 @@ async def query(
                     get_request_id() or request_id,
                 )
             )
-            yield _sse({"type": "done", "thread_id": thread_id, "answer": ""})
+            yield _sse({"type": "done", "thread_id": thread_id, "answer": "",
+                           "tokens_used": request_usage["pre"] + request_usage["main"]})
         finally:
             reset_sink(sink_token)
             # V3 Phase 2: Scheduler complete + ExecutionStatus → SUCCEEDED/FAILED
@@ -657,6 +665,55 @@ def should_cache_answer(
     if not final_answer or not cache_enabled:
         return False
     return not (is_rag_route and not had_evidence)
+
+
+def _record_response_usage(resp: object, sink: dict[str, int]) -> None:
+    """A2.1：从 LLM 响应读取 usage，累加请求级早段 token；无 usage/异常静默为 0。
+
+    计量是增强不是正确性依赖：任何解析失败都不影响主链路。口径：total_tokens 优先，
+    否则 input_tokens + output_tokens（兼容 prompt_tokens/completion_tokens）。
+    """
+    try:
+        um = getattr(resp, "usage_metadata", None)
+        rm = getattr(resp, "response_metadata", None)
+        if not um and isinstance(rm, dict):
+            um = rm.get("usage") or rm.get("token_usage")
+        if not um:
+            return
+        if isinstance(um, dict):
+            total = int(um.get("total_tokens") or 0)
+            if not total:
+                total = int(um.get("input_tokens") or um.get("prompt_tokens") or 0)
+                total += int(um.get("output_tokens") or um.get("completion_tokens") or 0)
+        else:
+            total = int(getattr(um, "total_tokens", 0) or 0)
+            if not total:
+                total = int(getattr(um, "input_tokens", 0) or 0)
+                total += int(getattr(um, "output_tokens", 0) or 0)
+        sink["pre"] += total
+    except Exception:  # noqa: BLE001 - 计量失败不阻断请求
+        logger.debug("A2.1 response usage parse failed", exc_info=True)
+
+
+class _UsageRecordingModel:
+    """请求级模型代理：只拦截 ainvoke/invoke 记录 usage，其余属性透传真模型。"""
+
+    def __init__(self, model: object, sink: dict[str, int]) -> None:
+        self._model = model
+        self._sink = sink
+
+    async def ainvoke(self, *args: object, **kwargs: object) -> object:
+        resp = await self._model.ainvoke(*args, **kwargs)
+        _record_response_usage(resp, self._sink)
+        return resp
+
+    def invoke(self, *args: object, **kwargs: object) -> object:
+        resp = self._model.invoke(*args, **kwargs)
+        _record_response_usage(resp, self._sink)
+        return resp
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._model, name)
 
 
 def _sse(payload: dict) -> str:
