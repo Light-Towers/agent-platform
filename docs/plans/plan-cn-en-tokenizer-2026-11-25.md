@@ -70,7 +70,7 @@
 ## 8. 执行记录（按 `tasks.md` 工单）
 
 - **T1 已完成（2026-11-25，分支 `docs/cn-en-tokenizer-2026-11-25`）**：新增 `docs/adr/0017-zh-en-tokenizer-bm25.md`（含 6 条复审触发条件）；四件方案件在 HEAD `bedf2ce1` 已逐件 `git cat-file -e` + 非空校验通过；`uv run python scripts/check_doc_sync.py` rc=0。
-- **T2 受阻（2026-11-25，本机实测）**：`docker` 命令不存在；`127.0.0.1:19530` `connect_ex=10035`（拒连）；本地 `import jieba` 不可用（`pymilvus` 可用）。POC 所需引擎环境缺失，**不得用文档推断代替实测**，需用户提供可用 Milvus v2.5.10 环境（本地 Docker 或内网测试机）后再继续。
+- **T2 受阻（2026-11-25，本机实测）**：`docker` 命令不存在；`<internal-ip>:19530` `connect_ex=10035`（拒连）；本地 `import jieba` 不可用（`pymilvus` 可用）。POC 所需引擎环境缺失，**不得用文档推断代替实测**，需用户提供可用 Milvus v2.5.10 环境（本地 Docker 或内网测试机）后再继续。
 - **用户决策（2026-11-25）**：先做代码开发，环境验证顺延次日；据此放宽 T14 对 T2 的本地依赖，引擎侧行为等价留到 T2。
 - **T14 本地部分完成**：`agent_runtime/retrieval_tokenizer.py` + 同源配置 JSON + 唯一 `get_tokenizer()`；两把入库门禁 `scripts/check_tokenizer_equivalence.py`（4 条样本 PASS，`--self-test` 注入错误期望 rc≠0）与 `scripts/lint_no_local_tokenizer.py`（真实代码 rc=0，注入违规 rc≠0）；已登记 Makefile / ARCHITECTURE.md / evidence README。`agent-runtime` 单测 5 passed。**引擎侧三路词项集合比对待 T2**。
 - **T7 完成**：`agent_server/rag/store.py` 删除本地 `tokenize()`，改调 `get_tokenizer()`；`tests/memory/test_retrieval.py` 改断言为词典分词（不再断言字符 bigram，未删用例），`pytest tests/memory/test_retrieval.py -q` 4 passed。
@@ -87,22 +87,22 @@
 - **T10**：`eval/golden_queries.zh_en_tokenizer.jsonl` 8 条领域样本（四类覆盖），`relevant_chunk_ids` 留空，明确标注空标注跑出 recall=0 是前置未就绪而非效果结论。
 - **T11/T12/T13 的 A/B、灰度、回退与观测**：全部依赖 T2 真机环境，顺延；本批不伪造任何引擎或真库读数。
 - **回归读数（2026-11-25）**：KS `tests/unit` 545 passed；`packages/agent-runtime/tests` 927 passed / 2 skipped；`tests/nl2sql_service` 219 passed / 1 skipped；`applications/nl2sql-service/tests` 235 passed / 8 skipped；`tests/governance/test_app_env_templates.py` 2 passed（新增 `MILVUS_BM25_SCHEMA_VERSION` / `BM25_CHUNKS_COLLECTION` 已补入 KS `.env.example` 后复跑）。
-- **根套件存量失败（与本批改动面无关）**：`test_exception_echo_governance::test_p8_current_tree_has_zero_violations`（`health_router.py:112`）、`test_role_feature_gates::test_p15_current_tree_is_clean_and_really_judged`（`scripts/reimport_kb_to_milvus.py`）；另有 5 条 `tests/skill_live_check/*` 因 `192.168.100.9:80` ConnectTimeout 失败（环境依赖）。这些文件均不在本批改动面，不删用例、不放宽断言。
+- **根套件存量失败（与本批改动面无关）**：`test_exception_echo_governance::test_p8_current_tree_has_zero_violations`（`health_router.py:112`）、`test_role_feature_gates::test_p15_current_tree_is_clean_and_really_judged`（`scripts/reimport_kb_to_milvus.py`）；另有 5 条 `tests/skill_live_check/*` 因 `<internal-ip>:80` ConnectTimeout 失败（环境依赖）。这些文件均不在本批改动面，不删用例、不放宽断言。
 
 ## 10. T2 POC 环境（2026-11-26 实取）
 
-- 本机无 Docker、无 `127.0.0.1:19530`；`ssh BatchMode root@126`/`@241` 均 rc=0（126=ambari03，241=ambari01），`192.168.100.132:30001` 与 `192.168.100.9:80` TCP OPEN。
-- K8s 存量 `milvus` 为 ClusterIP `10.111.204.66:19530`，Pod 有 66 次重启，不适合作 POC 靶机；其镜像为 `milvusdb/milvus:v2.5.10`。
+- 本机无 Docker、无 `<internal-ip>:19530`；`ssh BatchMode root@<internal-host>`/`@<internal-host>` 均 rc=0（<internal-host>=<internal-host>，<internal-host>=<internal-host>），`<internal-ip>:30001` 与 `<internal-ip>:80` TCP OPEN。
+- K8s 存量 `milvus` 为 ClusterIP `<internal-ip>:19530`，Pod 有 66 次重启，不适合作 POC 靶机；其镜像为 `milvusdb/milvus:v2.5.10`。
 - 按用户授权，在 126 上用本地已有镜像启动**隔离 POC 栈**（不碰 K8s 实例）：
   - 网络 `milvus-poc-net`；MinIO 容器 `milvus-poc-minio`（镜像从 241 以 `docker save`/`scp`/`docker load` 内网导入，外部 registry 不可达）；
   - Milvus 容器 `milvus-poc-zh-en`，`milvusdb/milvus:v2.5.10`，内嵌 etcd 配置 `etcd.use.embed=true` / `dir=/var/lib/etcd`；
-  - 端口只绑 126 回环：`127.0.0.1:19531 -> 19530`、`127.0.0.1:9092 -> 9091`，不暴露内网；
-  - 就绪证据：`curl -sf http://127.0.0.1:9092/healthz` 通过，日志 `Proxy successfully initialized and ready to serve!`。
-- 本机连该端口需按需 `ssh -L 19530:127.0.0.1:19531`；本批尚未开该转发，也未在 POC 集合上执行任何建集合 / 写入 / 评测。
+  - 端口只绑 126 回环：`<internal-ip>:19531 -> 19530`、`<internal-ip>:9092 -> 9091`，不暴露内网；
+  - 就绪证据：`curl -sf http://<internal-ip>:9092/healthz` 通过，日志 `Proxy successfully initialized and ready to serve!`。
+- 本机连该端口需按需 `ssh -L 19530:<internal-ip>:19531`；本批尚未开该转发，也未在 POC 集合上执行任何建集合 / 写入 / 评测。
 
 ## 11. T2 POC 实测结论（2026-11-26）
 
-按用户指示不开 SSH 隧道，把 POC 端口改绑到 126 内网 IP：`192.168.100.126:19531` / `:9092`，本机直连成功（`pymilvus 3.0.3` `list_collections()` rc=0）。
+按用户指示不开 SSH 隧道，把 POC 端口改绑到 126 内网 IP：`<internal-ip>:19531` / `:9092`，本机直连成功（`pymilvus 3.0.3` `list_collections()` rc=0）。
 
 | 验证项 | 结果 | 证据 |
 |---|---|---|

@@ -129,7 +129,7 @@ knowledge_id 当前真实角色 = 登记分组 + 发布锚点 + 审计字段，�
 
 ## 8. 真环境端到端取证（2026-11-18，内网 126/241；判决绑 rev）
 
-> 部署 rev = `aee36f9a`（2026-11-17 commit）。两镜像构建：`agent-platform:dev`=`23ed9b01`（含 pymilvus 3.0.3）、`knowledge-service-web:latest`=`e9fe23cc`，经 registry 通道（`192.168.100.241:5000`）分发到 125/126/241 三节点并校验 digest 一致。上线后 Pod GIT_REV 回读 = `aee36f9a`，/health 200。
+> 部署 rev = `aee36f9a`（2026-11-17 commit）。两镜像构建：`agent-platform:dev`=`23ed9b01`（含 pymilvus 3.0.3）、`knowledge-service-web:latest`=`e9fe23cc`，经 registry 通道（`<internal-ip>:5000`）分发到 125/126/241 三节点并校验 digest 一致。上线后 Pod GIT_REV 回读 = `aee36f9a`，/health 200。
 
 ### 8.1 A 项（milvus 模式断链修复）—— ✅ 通过
 

@@ -1,5 +1,8 @@
 """健康检查路由。"""
 
+import logging
+
+from agent_core.guardrails.errors import mask_exception_for_client
 from agent_core.tracing import get_tracing_status
 from agent_runtime.db import ping
 from agent_runtime.identity import resolve_startup_tenant_mode
@@ -10,6 +13,8 @@ from agent_server.config import get_settings
 from agent_server.schemas import HealthResponse
 
 router = APIRouter()
+
+logger = logging.getLogger(__name__)
 
 
 @router.get("/health", response_model=HealthResponse)
@@ -109,7 +114,7 @@ async def health_nl2sql() -> dict:
     except Exception as exc:  # noqa: BLE001 — 探针路径降级，不吞主流程
         return {
             "ok": False,
-            "error": f"{type(exc).__name__}: {str(exc)[:120]}",
+            "error": mask_exception_for_client(exc, logger=logger, context="health_nl2sql", message="nl2sql health probe failed"),
             "sql_backend": None,
             "pools": {},
         }

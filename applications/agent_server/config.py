@@ -167,6 +167,13 @@ class Settings(BaseLLMSettings):
     # 会展问数场景若用手机号/身份证当查询条件，脱敏后会影响 SQL 生成；可用 GUARD_BLOCK_INJECTION=false 只告警不拦。
     guard_enabled: bool = True
 
+    # 层次2（plan-query-intent-rewrite-wiring）：默认 /query 链路接入意图识别与改写。
+    # 2026-12-02 用户拍板默认开启（必要能力不该默认关）；env INTENT_ENABLED=false /
+    # REWRITE_ENABLED=false 仍可临时关闭。开启态硬伤已按 review 修复（护栏/闸门/cache-hit），
+    # 降级完备（无 LLM / mock 语义异常逐层 passthrough），eval 15/15 + 48 单测通过。
+    intent_enabled: bool = True
+    rewrite_enabled: bool = True
+
     # Plan-F Phase 2: Planner 实现选择（deterministic | graph | agentic | auto），PLANNER env 覆盖。
     # ``auto`` 启用 Phase A Mode Selector：按问题/能力自动选 deterministic/workflow/graph/agentic；
     # 其余值为强制 override（调试/灰度）。

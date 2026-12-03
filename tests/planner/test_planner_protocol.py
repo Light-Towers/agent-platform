@@ -139,6 +139,56 @@ def _settings_with(**overrides):
     return Settings(**overrides)
 
 
+@pytest.mark.asyncio
+async def test_plan_uses_rewritten_query_for_route(monkeypatch):
+    """层次2：ctx.rewritten_query 用于 decide_route 与 sub_query；question 保留原文。"""
+    import agent_server.planners.deterministic as det_mod
+
+    seen = []
+
+    async def fake_decide_route(_llm, question):
+        seen.append(question)
+        from agent_server.agent.router import RouteDecision
+        return RouteDecision(capability="rag", sub_query=question, reason="test")
+
+    monkeypatch.setattr(det_mod, "decide_route", fake_decide_route)
+    monkeypatch.setattr(det_mod, "get_settings", lambda: _settings_with())
+
+    planner = DeterministicPlanner()
+    plan = await planner.plan(PlannerContext(
+        question="那个呢",
+        rewritten_query="知识图谱那篇文档的图片是什么内容",
+        intent="rag_knowledge",
+    ))
+    assert seen == ["知识图谱那篇文档的图片是什么内容"]
+    assert plan.sub_query == "知识图谱那篇文档的图片是什么内容"
+    assert plan.question == "那个呢"  # 原文保留供 _compose/历史写回
+    assert plan.intent == "rag_knowledge"
+    assert plan.rewritten_query == "知识图谱那篇文档的图片是什么内容"
+
+
+@pytest.mark.asyncio
+async def test_plan_no_rewrite_uses_original(monkeypatch):
+    """无改写结果时（ctx.rewritten_query 为空，如无历史/LLM 降级）：decide_route 仍吃原文。
+    该判据与 flag 默认值无关——默认开后，无 LLM 降级的请求也走此路径。"""
+    import agent_server.planners.deterministic as det_mod
+
+    seen = []
+
+    async def fake_decide_route(_llm, question):
+        seen.append(question)
+        from agent_server.agent.router import RouteDecision
+        return RouteDecision(capability="sql", sub_query=question, reason="test")
+
+    monkeypatch.setattr(det_mod, "decide_route", fake_decide_route)
+    monkeypatch.setattr(det_mod, "get_settings", lambda: _settings_with())
+
+    planner = DeterministicPlanner()
+    plan = await planner.plan(PlannerContext(question="统计订单数"))
+    assert seen == ["统计订单数"]
+    assert plan.sub_query == "统计订单数"
+
+
 # ---------- DeterministicPlanner.execute ----------
 
 
@@ -159,6 +209,24 @@ async def test_execute_emits_route_evidence_status_answer():
     answer_ev = events[3]
     assert "（无 LLM 模式）" in answer_ev.payload["text"]
     assert "搜索证据一" in answer_ev.payload["text"]
+
+
+@pytest.mark.asyncio
+async def test_status_event_does_not_leak_rewritten_query(monkeypatch):
+    """review P2-7：status 只发标签与长度标志，不发改写全文（隐私出站面）。"""
+    planner = DeterministicPlanner()
+    plan = await planner.plan(PlannerContext(
+        question="那个呢", rewritten_query="知识图谱那篇文档的图片是什么内容", intent="rag_knowledge",
+    ))
+    runtime = PlannerRuntime(registry=FakeRegistry(), llm=None, pool=None)
+    events = [ev async for ev in planner.execute(plan, runtime)]
+    status_events = [e for e in events if e.type == "status"]
+    # 第一个 status 是意图/改写事件（execute 开头），不应含改写全文
+    first = status_events[0]
+    assert first.payload["intent"] == "rag_knowledge"
+    assert first.payload["rewrite_changed"] is True
+    assert "知识图谱那篇文档的图片" not in str(first.payload)
+    assert "rewritten_query" not in first.payload
 
 
 @pytest.mark.asyncio
@@ -341,3 +409,49 @@ async def test_execute_capability_step_count_accounted():
     assert events[1].payload["count"] == 2  # FakeRegistry 默认 search 返回 2 条
     # 边界退出后 context 复位
     assert runtime.context is None
+
+
+# ---- A1 层 B 根治：纯不可绑定指代不送 LLM 路由（plan-a1-layerB-unbindable-2026-12-02）----
+
+def test_is_unbindable_followup_hits():
+    from types import SimpleNamespace
+
+    from agent_server.planners.deterministic import _is_unbindable_followup
+    for q in ["那它上个月呢", "那个呢", "它呢", "那它呢", "这个呢", "那它上个月", "那呢"]:
+        ctx = SimpleNamespace(question=q, rewritten_query="")
+        assert _is_unbindable_followup(q, ctx) is True, q
+
+
+def test_is_unbindable_followup_reverse_proofs():
+    from types import SimpleNamespace
+
+    from agent_server.planners.deterministic import _is_unbindable_followup
+    # 自洽 / 含动作词 / 含内容对象 / 已解 → 不触发
+    cases = [
+        ("统计订单表上个月的数量", "", None),
+        ("它是什么", "", None),
+        ("那它上个月的订单数量", "", None),
+        ("今天天气如何", "", None),
+        ("这个文档怎么用", "", None),
+        ("统计X上个月数量", "统计X上个月数量", "那它上个月呢"),  # route_query=rewritten 已自洽
+    ]
+    for q, rew, ques in cases:
+        ctx = SimpleNamespace(question=ques or q, rewritten_query=rew)
+        assert _is_unbindable_followup(q, ctx) is False, q
+
+
+@pytest.mark.asyncio
+async def test_plan_unbindable_followup_routes_direct_not_sql(monkeypatch):
+    """那它上个月呢（raw、改写未解、无可绑定祖先）→ route=direct，不进 decide_route。"""
+    import agent_server.planners.deterministic as det_mod
+    called = []
+    async def fake_decide_route(_llm, _q):
+        called.append(_q)
+        from agent_server.agent.router import RouteDecision
+        return RouteDecision(capability="sql", sub_query=_q, reason="test")
+    monkeypatch.setattr(det_mod, "decide_route", fake_decide_route)
+    monkeypatch.setattr(det_mod, "get_settings", lambda: _settings_with())
+    planner = DeterministicPlanner()
+    plan = await planner.plan(PlannerContext(question="那它上个月呢", rewritten_query=""))
+    assert plan.route == "direct"
+    assert called == []  # 不送 LLM 路由层

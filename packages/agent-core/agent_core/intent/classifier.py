@@ -87,10 +87,25 @@ def _chitchat_words() -> tuple[list[str], list[str]]:
 
 @lru_cache(maxsize=1)
 def _embedder():
-    """懒加载 LocalEmbedder（避免导入期触发重模型加载）。"""
-    from agent_core.memory.embedder import LocalEmbedder
+    """懒加载 embedding 提供方（统一走内核 get_embedder，避免旁路）。
 
-    return LocalEmbedder()
+    修复 plan-intent-embedder-bypasses-provider：此前直构 LocalEmbedder，不读
+    EMBEDDING_MODE / EMBEDDING_REQUIRE_REAL，且异常被宽 except 吞成关键词降级 ⇒
+    现网语义层从未真正生效，还可能在外网不可达时把模型加载放回请求路径卡几分钟。
+    改走内核统一入口后，意图层与 RAG/记忆共用选型与护栏；mock 后端由调用方显式报降级。
+    """
+    from agent_core.memory.embedder import get_embedder
+
+    return get_embedder()
+
+
+def _embedding_info() -> tuple[str, bool]:
+    """返回 (后端类名, 是否真语义)。仅 MockEmbedder 是 hash 向量、相似度无意义。"""
+    try:
+        backend = type(_embedder()).__name__
+        return backend, backend != "MockEmbedder"
+    except Exception:
+        return "", False
 
 
 def _cosine(a, b) -> float:
@@ -106,8 +121,13 @@ def _cosine(a, b) -> float:
 
 @lru_cache(maxsize=128)
 def _prototype_vector(intent: str, text: str) -> tuple:
-    """缓存单个原型文本向量（按意图+文本）。"""
-    return tuple(_embedder().embed(text))
+    """缓存单个原型文本向量（按意图+文本）。
+
+    遵守 EmbeddingProvider 协议 ``embed(list[str]) -> list[list[float]]``：传 ``[text]`` 取 ``[0]``。
+    历史传单字符串在 LocalEmbedder（sentence-transformers 兼容）下碰巧能跑，但 MockEmbedder
+    按列表遍历 → 每个字符一条向量 → 形状错乱抛异常 → 静默 fallback，造成 mock/真实行为分裂。
+    """
+    return tuple(_embedder().embed([text])[0])
 
 
 def _intent_prototype_vector(intent: str, samples: list[str]) -> tuple:
@@ -160,11 +180,12 @@ def classify_l1(query: str) -> IntentResult:
             source="l1_keyword",
         )
 
-    # 2. 嵌入相似度
+    # 2. 嵌入相似度（走内核统一入口；后端真实性显式带入结果）
+    backend, real = _embedding_info()
     try:
         data = _load_prototypes()
         proto = data.get("prototypes", {})
-        q_vec = tuple(_embedder().embed(query))
+        q_vec = tuple(_embedder().embed([query])[0])
         scored = []
         for intent_str, samples in proto.items():
             if not samples:
@@ -174,17 +195,25 @@ def classify_l1(query: str) -> IntentResult:
             scored.append((IntentLabel.from_str(intent_str), sim))
         scored.sort(key=lambda x: x[1], reverse=True)
         if not scored:
-            return _keyword_rule(query) or _fallback_result()
+            res = _keyword_rule(query) or _fallback_result()
+            res.embedding_backend, res.embedding_real = backend, real
+            return res
         top = scored[0]
         candidates = [IntentCandidate(i, float(c)) for i, c in scored[:3]]
+        # mock 后端：hash 向量相似度无语义意义 ⇒ 标 degraded + 强制 need_clarify，
+        # 网关不得把它当高置信直出（否则把"静默关键词降级"换成"静默 hash 降级"）。
+        degraded = not real
         return IntentResult(
             primary=top[0], confidence=float(top[1]),
-            candidates=candidates, source="l1",
-            need_clarify=top[1] < CLARIFY_THRESHOLD,
+            candidates=candidates, source="l1_degraded" if degraded else "l1",
+            need_clarify=degraded or top[1] < CLARIFY_THRESHOLD,
+            embedding_backend=backend, embedding_real=real,
         )
     except Exception:
-        # 3. 嵌入失败时降级关键词
-        return _keyword_rule(query) or _fallback_result()
+        # 3. 嵌入失败时降级关键词（同样报出后端与真实性）
+        res = _keyword_rule(query) or _fallback_result()
+        res.embedding_backend, res.embedding_real = backend, real
+        return res
 
 
 async def classify_l1_async(query: str) -> IntentResult:

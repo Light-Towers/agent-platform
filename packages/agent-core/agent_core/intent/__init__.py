@@ -15,6 +15,7 @@ from agent_core.intent.models import (
     IntentLabel,
     IntentResult,
 )
+from agent_core.intent.rewrite import RewriteResult, passthrough
 
 __all__ = [
     "IntentLabel",
@@ -27,4 +28,6 @@ __all__ = [
     "classify_l1",
     "classify_l1_async",
     "l2_judge",
+    "RewriteResult",
+    "passthrough",
 ]

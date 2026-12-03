@@ -85,5 +85,8 @@ async def test_network_error_degrades(monkeypatch):
     c = _Client({}, raises=ConnectionError("boom"))
     _patch(monkeypatch, "http://ns:8000/", c)
     r = await health_nl2sql()
-    assert r["ok"] is False and "ConnectionError" in r["error"]
+    # P8（根治）：网络错误降级 ok=False，但不回显异常类型/消息到对外响应体。
+    assert r["ok"] is False
+    assert r["error"] == "nl2sql health probe failed"
+    assert "ConnectionError" not in r["error"] and "boom" not in r["error"]
 

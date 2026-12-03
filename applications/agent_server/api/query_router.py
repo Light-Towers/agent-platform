@@ -85,6 +85,9 @@ async def query(
         except Exception:
             logger.warning("workspace 归属解析失败（降级继续，读侧仍按租户谓词）", exc_info=True)
 
+    # 层次2 意图/改写计算已移到准入/并发闸门之后（review P1-3：闸门先拦截，不付 LLM 成本），
+    # 紧邻下方缓存读之前执行；guard 上提后未脱敏文本不再进入 LLM/embedding/缓存（review P0-1）。
+
     # priority 来源优先级：X-Priority header > req.priority body > 默认 normal
     priority: Priority = "normal"
     if x_priority in ("high", "normal", "low"):
@@ -185,6 +188,64 @@ async def query(
             await lease.release()
             raise AppError(409, "CONCURRENCY_REJECTED", "当前会话已有请求在执行，请稍后重试")
 
+    # 层次2 意图/改写（review P0-1/P1-3/P2-5/P2-6）：
+    # 位置在准入/并发/预算闸门之后 —— 被闸门拒绝时不付 LLM 成本。
+    # guard 上提：未脱敏文本绝不进入 LLM/embedding/缓存（闭环 guard 旁路）。
+    intent_str = ""
+    rewritten_query = ""
+    # A2.1：请求级 token 累加器（早段意图/改写 + 主执行）；done 帧汇总，不改 status 形状。
+    request_usage: dict[str, int] = {"pre": 0, "main": 0}
+    _early_messages = None  # P2-5：历史上提一次，复用给 PlannerContext
+    _raw_query = req.query
+    if settings.guard_enabled:
+        from agent_core.guardrails.input_guard import guard_input
+        _guard = guard_input(_raw_query)
+        _raw_query = _guard["redacted_text"]
+        if _guard["blocked"]:
+            # 注入拦截：不进任何 LLM/缓存；按 blocked 形状返回（与 planner guard blocked 同源）
+            await lease.release()
+            if scheduler is not None and scheduler_enqueued:
+                try:
+                    await scheduler.cancel(request_id)
+                except Exception:
+                    logger.warning("scheduler cancel on guard-block failed", exc_info=True)
+
+            async def _blocked_stream():
+                yield _sse({"type": "answer", "text": "抱歉，您的输入包含不安全的内容，请重新描述。"})
+                yield _sse({"type": "done", "thread_id": thread_id, "tokens_used": request_usage["pre"] + request_usage["main"]})
+
+            return StreamingResponse(_blocked_stream(), media_type="text/event-stream")
+
+    # 意图/改写的实际计算延后到下方「L1 缓存未命中」之后（review P1-3：cache hit 零额外 LLM）。
+    _cache_query = _raw_query  # 初值=脱敏原文；仅 L1 miss 且改写成功时才替换为改写文本
+
+    async def _compute_intent_rewrite() -> None:
+        """L1 miss 后才调用：算意图与改写（独立 try 降级，P2-6），结果写外层变量。"""
+        nonlocal intent_str, rewritten_query, _cache_query, _early_messages
+        # 观测标志（review P1-3）：区分"开关开了且真算了"与"装了没接上"；精确 token 计量受 ctx 边界
+        # 限制（execution() 外无 ctx）登记为跟进，此处至少让请求级 span 有可核对的布尔。
+        record_request_attributes({
+            "intent_wiring_computed": bool(settings.intent_enabled or settings.rewrite_enabled),
+        })
+        if settings.intent_enabled and planner_runtime is not None:
+            try:
+                from agent_core.intent import classify_intent
+                _early_model = _UsageRecordingModel(planner_runtime.llm, request_usage)
+                _intent = await classify_intent(_raw_query, model=_early_model)
+                if _intent.embedding_real:
+                    intent_str = _intent.primary.value
+            except Exception:
+                logger.warning("意图识别失败，降级无意图", exc_info=True)
+        if settings.rewrite_enabled and planner_runtime is not None:
+            try:
+                from agent_server.intent_rewrite import rewrite_query_for_query
+                _early_messages = await _thread_persist.read_thread_messages(checkpointer, thread_id) if checkpointer else []
+                _rw = await rewrite_query_for_query(_raw_query, _early_messages, _early_model)
+                rewritten_query = _rw.rewritten_query
+            except Exception:
+                logger.warning("Query 改写失败，降级原文", exc_info=True)
+        _cache_query = rewritten_query or _raw_query
+
     # 语义缓存：命中直接返回。命中是正常路径，但 coordinator.acquire 已占用槽位、
     # admission 已可能 admitted —— 必须在返回前统一清理，否则同 session 后续请求
     # 会永久排队（P0: cache-hit leak）。缓存是优化不是正确性依赖：任何异常都按未命中继续。
@@ -197,28 +258,37 @@ async def query(
         # `_resolve_embedding`）。所以这里**不许**让嵌入器异常连带跳过整块 get()——
         # 那会让嵌入器故障期间连 L1 都不查、写侧条件 `q_embedding is not None` 永假，
         # 缓存整片失效而 `/health` 依旧 ready（"装了但没接上"，ADR-0013 §2.3 同族）。
+        # knowledge_id 纳入缓存键：选不同知识库问同一问题不能串缓存。
+        kb_scope = {"kb": req.knowledge_id} if req.knowledge_id else None
+        if img_sig:  # 有图：图片签名纳入缓存键，同文不同图不串味（plan-image-qa-fullstack）
+            kb_scope = {**(kb_scope or {}), "imgs": img_sig}
+        # 阶段 1：L1 精确探测（脱敏原文、无 embedding、无意图/改写 LLM）——命中零额外成本
         try:
-            q_embedding = await embed_query(req.query)
-        except Exception:
-            logger.warning("query embedding failed; semantic cache degrades to L1-only", exc_info=True)
-        try:
-            # knowledge_id 纳入缓存键：选不同知识库问同一问题不能串缓存。
-            # 传 None（=全部知识库）时用 None，传具体 ID 时形成独立签名。
-            kb_scope = {"kb": req.knowledge_id} if req.knowledge_id else None
-            if img_sig:  # 有图：图片签名纳入缓存键，同文不同图不串味（plan-image-qa-fullstack）
-                kb_scope = {**(kb_scope or {}), "imgs": img_sig}
             cache_hit = await cache_backend.get(
-                tenant_id=tenant,
-                intent="",
-                rewritten_query=req.query,
-                embedding=q_embedding,
-                kb_versions=kb_scope,
+                tenant_id=tenant, intent="", rewritten_query=_raw_query,
+                embedding=None, kb_versions=kb_scope,
             )
-            # null 是负缓存标记：agent_server 不写负缓存，看到它按未命中继续执行。
             if cache_hit is not None and cache_hit.layer != "null":
                 cached = str(cache_hit.value.get("answer") or "")
         except Exception:
-            logger.warning("semantic cache lookup failed; continue without cache", exc_info=True)
+            logger.warning("L1 cache lookup failed; continue", exc_info=True)
+        # 阶段 2：L1 未命中 → 先算意图/改写（仅开启时付费；cache hit 已在阶段1返回，零额外 LLM），
+        # 再 embed + L2 语义探测（embedding 是既有能力，默认关时也照旧执行，零回归）。
+        if not cached:
+            await _compute_intent_rewrite()
+            try:
+                q_embedding = await embed_query(_cache_query)
+            except Exception:
+                logger.warning("query embedding failed; semantic cache degrades to L1-only", exc_info=True)
+            try:
+                cache_hit = await cache_backend.get(
+                    tenant_id=tenant, intent=intent_str, rewritten_query=_cache_query,
+                    embedding=q_embedding, kb_versions=kb_scope,
+                )
+                if cache_hit is not None and cache_hit.layer != "null":
+                    cached = str(cache_hit.value.get("answer") or "")
+            except Exception:
+                logger.warning("L2 cache lookup failed; continue", exc_info=True)
     if cached:
         await lease.release()
         # P0-1（方案 B）：cache-hit 从未经 try_start 认领，但 submit 已留下 QUEUED 行——
@@ -231,7 +301,7 @@ async def query(
 
         async def _cached_stream():
             yield _sse({"type": "cache_hit", "text": cached})
-            yield _sse({"type": "done", "thread_id": thread_id})
+            yield _sse({"type": "done", "thread_id": thread_id, "tokens_used": request_usage["pre"] + request_usage["main"]})
 
         # R10：cache_hit 旁路同样落 span 属性（请求级 span 由中间件创建，此处补业务语义）
         record_request_attributes({"cache_hit": True})
@@ -347,11 +417,15 @@ async def query(
                     knowledge_id=req.knowledge_id,
                     user_id=req.user_id,
                     tenant_id=tenant,
-                    messages=await _thread_persist.read_thread_messages(checkpointer, thread_id),
+                    # P2-5：早段改写已读过历史时复用（同一快照），只读一次；默认关时早段未读则在此读
+                    messages=(_early_messages if _early_messages is not None
+                              else (await _thread_persist.read_thread_messages(checkpointer, thread_id) if checkpointer else [])),
                     llm=planner_runtime.llm,
                     last_snapshot=last_snapshot,
                     governed_memories=governed_memories,
                     images=images,
+                    intent=intent_str,
+                    rewritten_query=rewritten_query,
                 )
                 # 会话传图（plan-image-qa-fullstack）：带图请求强制走 deterministic
                 #（graph 两路径不支持多模态合成），无图保持原 planner 选择（零回归）。
@@ -384,8 +458,11 @@ async def query(
                         yield _sse(sse)
                     if event.type == "answer":
                         final_answer = event.payload.get("text", "")
-                    elif event.type == "status" and event.payload.get("snapshot"):
-                        round_snapshot = event.payload["snapshot"]
+                    elif event.type == "status":
+                        if event.payload.get("snapshot"):
+                            round_snapshot = event.payload["snapshot"]
+                        # A2.1：status 在 _compose 之后 yield，其 tokens_used 为主执行最终值
+                        request_usage["main"] = int(event.payload.get("tokens_used") or 0)
                     elif event.type == "suspended" and status_store is not None:
                         # V3-3: 执行挂起 → ExecutionStatus。等人工审批必须写 WAITING_HUMAN：
                         # HumanTaskResolver.resolve_and_resume 的条件是
@@ -423,8 +500,8 @@ async def query(
                 try:
                     await cache_backend.set(
                         tenant_id=tenant,
-                        intent="",
-                        rewritten_query=req.query,
+                        intent=intent_str,
+                        rewritten_query=_cache_query,
                         value={"answer": final_answer},
                         embedding=q_embedding,
                         kb_versions=kb_scope,
@@ -451,7 +528,8 @@ async def query(
                     question=req.query, answer=final_answer,
                     llm=getattr(planner_runtime, "llm", None) if planner_runtime is not None else None,
                 )
-            yield _sse({"type": "done", "thread_id": thread_id, "answer": final_answer})
+            yield _sse({"type": "done", "thread_id": thread_id, "answer": final_answer,
+                           "tokens_used": request_usage["pre"] + request_usage["main"]})
         except Exception as exc:
             logger.exception("query stream failed: thread_id=%s", thread_id)
             _stream_failed = True
@@ -464,7 +542,8 @@ async def query(
                     get_request_id() or request_id,
                 )
             )
-            yield _sse({"type": "done", "thread_id": thread_id, "answer": ""})
+            yield _sse({"type": "done", "thread_id": thread_id, "answer": "",
+                           "tokens_used": request_usage["pre"] + request_usage["main"]})
         finally:
             reset_sink(sink_token)
             # V3 Phase 2: Scheduler complete + ExecutionStatus → SUCCEEDED/FAILED
@@ -586,6 +665,55 @@ def should_cache_answer(
     if not final_answer or not cache_enabled:
         return False
     return not (is_rag_route and not had_evidence)
+
+
+def _record_response_usage(resp: object, sink: dict[str, int]) -> None:
+    """A2.1：从 LLM 响应读取 usage，累加请求级早段 token；无 usage/异常静默为 0。
+
+    计量是增强不是正确性依赖：任何解析失败都不影响主链路。口径：total_tokens 优先，
+    否则 input_tokens + output_tokens（兼容 prompt_tokens/completion_tokens）。
+    """
+    try:
+        um = getattr(resp, "usage_metadata", None)
+        rm = getattr(resp, "response_metadata", None)
+        if not um and isinstance(rm, dict):
+            um = rm.get("usage") or rm.get("token_usage")
+        if not um:
+            return
+        if isinstance(um, dict):
+            total = int(um.get("total_tokens") or 0)
+            if not total:
+                total = int(um.get("input_tokens") or um.get("prompt_tokens") or 0)
+                total += int(um.get("output_tokens") or um.get("completion_tokens") or 0)
+        else:
+            total = int(getattr(um, "total_tokens", 0) or 0)
+            if not total:
+                total = int(getattr(um, "input_tokens", 0) or 0)
+                total += int(getattr(um, "output_tokens", 0) or 0)
+        sink["pre"] += total
+    except Exception:  # noqa: BLE001 - 计量失败不阻断请求
+        logger.debug("A2.1 response usage parse failed", exc_info=True)
+
+
+class _UsageRecordingModel:
+    """请求级模型代理：只拦截 ainvoke/invoke 记录 usage，其余属性透传真模型。"""
+
+    def __init__(self, model: object, sink: dict[str, int]) -> None:
+        self._model = model
+        self._sink = sink
+
+    async def ainvoke(self, *args: object, **kwargs: object) -> object:
+        resp = await self._model.ainvoke(*args, **kwargs)
+        _record_response_usage(resp, self._sink)
+        return resp
+
+    def invoke(self, *args: object, **kwargs: object) -> object:
+        resp = self._model.invoke(*args, **kwargs)
+        _record_response_usage(resp, self._sink)
+        return resp
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._model, name)
 
 
 def _sse(payload: dict) -> str:

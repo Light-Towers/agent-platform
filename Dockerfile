@@ -71,9 +71,16 @@ WORKDIR /srv/agent-platform
 # agent-core / shared-schemas 是 pyproject.toml 的本地路径依赖（[tool.uv.sources] editable），
 # 必须一并 COPY 进来，否则 pip install . 找不到包导致构建失败。
 COPY pyproject.toml README.md ./
-COPY packages/agent-core ./packages/agent-core
-COPY packages/shared-schemas ./packages/shared-schemas
-COPY packages/agent-runtime ./packages/agent-runtime
+# ── packages 骨架层拆分（plan-root-docker-layer-split-2026-12-02）─────────────
+# 原写法整包 COPY packages/ → 改一行 packages 代码（如 pool_factory.py）就让 pip 层失效、
+# 重下 100+ 包（实测改一行 → 构建从 18s 变 ~22min）。骨架只放 pyproject + __init__.py，
+# hatchling 据此能建 wheel；这层缓存键只绑清单/骨架，改 packages 业务代码不失效。
+COPY packages/agent-core/pyproject.toml packages/agent-core/README.md ./packages/agent-core/
+COPY packages/agent-core/agent_core/__init__.py ./packages/agent-core/agent_core/
+COPY packages/shared-schemas/pyproject.toml packages/shared-schemas/README.md ./packages/shared-schemas/
+COPY packages/shared-schemas/shared_schemas/__init__.py ./packages/shared-schemas/shared_schemas/
+COPY packages/agent-runtime/pyproject.toml packages/agent-runtime/README.md ./packages/agent-runtime/
+COPY packages/agent-runtime/agent_runtime/__init__.py ./packages/agent-runtime/agent_runtime/
 
 # agent-core / shared-schemas / agent-runtime 是 [project].dependencies 里的本地 workspace 包，
 # [tool.uv.sources] workspace=true 仅 uv 能解析；普通 pip 会误当 PyPI 包去下载。
@@ -117,6 +124,15 @@ COPY applications/agent_server/__init__.py ./applications/agent_server/__init__.
 RUN pip install --no-cache-dir \
       "./packages/agent-core[memory-embed-local]" ./packages/shared-schemas \
       "./packages/agent-runtime[langfuse,identity,auth]" ".[otel]" pymilvus==3.0.3
+
+# packages 真代码层（plan-root-docker-layer-split）：覆盖骨架，仅重装三个包本体
+#（依赖已由上层装好，--no-deps 不重新解析，秒级）。骨架 wheel 只有 __init__.py，
+# 不重装则镜像里包代码缺失——这层不可省。
+COPY packages/agent-core ./packages/agent-core
+COPY packages/shared-schemas ./packages/shared-schemas
+COPY packages/agent-runtime ./packages/agent-runtime
+RUN pip install --no-cache-dir --no-deps --force-reinstall \
+      ./packages/agent-core ./packages/shared-schemas ./packages/agent-runtime
 
 # 业务代码层：覆盖骨架，仅重装根包本体（--no-deps 不重新解析依赖，秒级）。
 COPY applications/agent_server ./applications/agent_server

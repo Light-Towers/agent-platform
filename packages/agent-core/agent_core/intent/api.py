@@ -20,8 +20,14 @@ from agent_core.intent.models import (
 
 
 def is_chitchat(query: str) -> bool:
-    """轻量闲聊判定：仅依赖 L1 关键词/嵌入短链，不触发 LLM。"""
+    """轻量闲聊判定：仅依赖 L1 关键词/嵌入短链，不触发 LLM。
+
+    mock 后端的 hash 相似度无语义意义（embedding_real=false）⇒ 即便随机给出
+    CHITCHAT + 高置信也不可信，返回 False 交给下游正常路由，避免误短路。
+    """
     res = classify_l1(query)
+    if not res.embedding_real and res.source == "l1_degraded":
+        return False
     return res.primary == IntentLabel.CHITCHAT and res.confidence >= 0.7
 
 

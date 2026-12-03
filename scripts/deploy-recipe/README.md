@@ -63,7 +63,7 @@ docker save knowledge-service-web:latest | gzip > /tmp/ks.tar.gz
 
 ## 5. rollout：hostPort 死锁
 
-ks-web 单副本 + `nodeSelector` 钉 ambari03 + `hostPort:8000` + `maxSurge:25%` ⇒
+ks-web 单副本 + `nodeSelector` 钉 <internal-host> + `hostPort:8000` + `maxSurge:25%` ⇒
 新 Pod 抢不到 8000 端口 Pending。解法（已验证）：
 
 ```bash

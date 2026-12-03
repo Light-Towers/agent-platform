@@ -42,7 +42,7 @@ IO 守卫开启（IO_LIMIT=80/IO_STRIKES=6），结束前 PSI 未熔断；KS 构
 ## 4. rollout（含 hostPort 死锁修复）
 
 - agent-platform：直接 rollout 成功，新 Pod imageID `1e677958c6e70` ready=True。
-- ks-web：`nodeSelector` 钉 ambari03 + `hostPort:8000` + `maxSurge:25%` → 新 Pod 抢不到 8000 端口 Pending（"didn't have free ports"）。修复：临时 patch `maxSurge:0 / maxUnavailable:1`（先删旧释放端口）→ rollout 成功 → 恢复 25%/25%。
+- ks-web：`nodeSelector` 钉 <internal-host> + `hostPort:8000` + `maxSurge:25%` → 新 Pod 抢不到 8000 端口 Pending（"didn't have free ports"）。修复：临时 patch `maxSurge:0 / maxUnavailable:1`（先删旧释放端口）→ rollout 成功 → 恢复 25%/25%。
 - 最终：`agent-platform-6676778676-x7vjd` ready / imageID `1e677958c6e70`；`ks-web-867fbfb878-dgbgb` ready / imageID `25596b4d5da83`。
 
 ## 5. 端到端验证（只读，未改生产数据）

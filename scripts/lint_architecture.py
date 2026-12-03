@@ -30,6 +30,9 @@ P15：出站签名单入口窄门禁（方案 §8 P10=甲 / 1b）：``sign_inter
      ``build_internal_headers(`` 只准出现在棘轮基线登记位；单入口三层本体属 1c。
 P16：「本轮不接线」机检（方案 §6 R2 / N7）：三处装配面不得出现权限集调用实参
      （``permissions=`` / ``caller_permissions=``）；F19 在册的同名透传不算接线。
+P19：意图/改写单一实现（plan-intent-rewrite-unified-management 刀 5）：内核 rewrite.py
+  协议必须在位；白名单外不得自建 RewriteResult / rewrite_query / apply_inheritance /
+  step_3_extract_info（防改写散点复发）。
 """
 
 from __future__ import annotations
@@ -1478,7 +1481,9 @@ _SIGN_SITE_ALLOWED = frozenset({
     "applications/agent_server/api/kb_router.py",
     # G3 刀 3 数据源代理：与 sql_router 同形，X-Internal-Tenant 签名头转发（role 不签）
     "applications/agent_server/api/datasources_router.py",
-    "scripts/reimport_kb_to_milvus.py",
+    # 2026-12-02 摘除 scripts/reimport_kb_to_milvus.py：该脚本已改纯 pymilvus 直连搬切片、
+    # 不发出站 HTTP、不签名；此前登记（2026-11-17 称必须签 X-Internal-Tenant）已与代码脱节。
+    # P15 要求登记位真有签发符号；无出站面则不应登记为必检签发位（plan-p8-p15-lint-root-2026-12-02）。
 })
 
 
@@ -1734,6 +1739,60 @@ def check_build_pypi_source() -> list[str]:
     return violations
 
 
+# ---------------------------------------------------------------------------
+# P19：意图/改写单一实现（plan-intent-rewrite-unified-management 刀 5，2026-11-30）
+#
+# 病根：改写散落三个服务、契约不同构，内核连协议都没有（rewritten_query 只是散落 state 键）。
+# 层次 1 统一了协议 (agent_core/intent/rewrite.py::RewriteResult) + 三处薄适配器，算法零改动。
+# 门禁钉住"新服务不得自建改写结果类型或改写算法函数"，必须收敛到内核协议/既有适配器。
+# 白名单 = 内核协议 + 三处现有适配器 + app 侧第四处（intent_rewrite.py，层次2接线新增，
+# review P2-8：它是 app 侧单一实现，产出内核 RewriteResult，不复制联邦/KS 算法）。
+# ---------------------------------------------------------------------------
+
+_REWRITE_PROTOCOL_REL = "packages/agent-core/agent_core/intent/rewrite.py"
+_REWRITE_ALLOWED_RELS = frozenset({
+    _REWRITE_PROTOCOL_REL,
+    "applications/agent_federation/agent/rewrite/rewrite_node.py",
+    "applications/knowledge-service/knowledge_service/query_process/agent/nodes/node_item_name_confirm.py",
+    "applications/nl2sql-service/nl2sql_service/services/query_rewriter.py",
+    "applications/agent_server/intent_rewrite.py",  # 层次2 app 侧单一实现（review P2-8 登记）
+})
+# 自建改写符号：新服务若定义这些，就是绕开内核协议另起一套
+_REWRITE_OWN_SYMBOLS = re.compile(
+    r"^\s*(class\s+RewriteResult\b|def\s+(rewrite_query|apply_inheritance|step_3_extract_info|rewrite_query_for_query)\s*\()",
+    re.MULTILINE,
+)
+
+
+def _rewrite_single_impl_violation(rel: str, text: str) -> str | None:
+    """P19 纯判定：白名单外不得自建改写结果类型 / 改写算法函数。"""
+    if rel in _REWRITE_ALLOWED_RELS:
+        return None
+    m = _REWRITE_OWN_SYMBOLS.search(text)
+    if m:
+        return f"{rel}: 改写符号 {m.group(1)} 必须收敛到内核 {_REWRITE_PROTOCOL_REL} 或既有适配器（plan-intent-rewrite-unified-management）"
+    return None
+
+
+def check_rewrite_single_implementation() -> list[str]:
+    """P19 扫描：协议/适配器必须在位；白名单外自建改写符号即违规（fail-closed）。"""
+    violations: list[str] = []
+    seen_protocol = False
+    for rel, py_file in _iter_prod_py():
+        if rel == _REWRITE_PROTOCOL_REL:
+            seen_protocol = True
+        try:
+            text = py_file.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        violation = _rewrite_single_impl_violation(rel, text)
+        if violation:
+            violations.append(violation)
+    if not seen_protocol:
+        violations.append(f"<<< REWRITE-PROTOCOL-MISSING 缺 {_REWRITE_PROTOCOL_REL}：不投票的读数不是门禁")
+    return violations
+
+
 def main() -> int:
     rc = 0
     v1 = check()
@@ -1955,6 +2014,15 @@ def main() -> int:
         rc = 1
     else:
         print("P18 架构约束通过：Dockerfile + scripts/deploy-recipe/ 配方层均非慢源，且配方层在位")
+
+    v22 = check_rewrite_single_implementation()
+    if v22:
+        print("P19 架构约束违反：意图/改写必须收敛到内核协议 + 既有适配器（plan-intent-rewrite-unified-management）")
+        for v in v22:
+            print(f"  {v}")
+        rc = 1
+    else:
+        print("P19 架构约束通过：改写协议/适配器在位，白名单外无自建改写符号")
     return rc
 
 
