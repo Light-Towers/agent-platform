@@ -91,7 +91,7 @@
 
 ## 10. T2 POC 环境（2026-11-26 实取）
 
-- 本机无 Docker、无 `<internal-ip>:19530`；`ssh BatchMode root@126`/`@241` 均 rc=0（126=<internal-host>，241=ambari01），`<internal-ip>:30001` 与 `<internal-ip>:80` TCP OPEN。
+- 本机无 Docker、无 `<internal-ip>:19530`；`ssh BatchMode root@<internal-host>`/`@<internal-host>` 均 rc=0（<internal-host>=<internal-host>，<internal-host>=<internal-host>），`<internal-ip>:30001` 与 `<internal-ip>:80` TCP OPEN。
 - K8s 存量 `milvus` 为 ClusterIP `<internal-ip>:19530`，Pod 有 66 次重启，不适合作 POC 靶机；其镜像为 `milvusdb/milvus:v2.5.10`。
 - 按用户授权，在 126 上用本地已有镜像启动**隔离 POC 栈**（不碰 K8s 实例）：
   - 网络 `milvus-poc-net`；MinIO 容器 `milvus-poc-minio`（镜像从 241 以 `docker save`/`scp`/`docker load` 内网导入，外部 registry 不可达）；
