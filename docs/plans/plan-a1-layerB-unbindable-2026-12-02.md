@@ -36,3 +36,10 @@
 
 ## 5. 回滚
 删 `_is_unbindable_followup` + 调用（单点）。
+## 6. 生产端到端取证（2026-12-03，部署 `8f093f69`，imageID `sha256:b1bb12517f3f4…`，不 push）
+241 `build_with_io_guard.sh` RC=0 → 三节点 `agent-platform:dev b1bb12517f3f4` → `kubectl rollout restart deploy/agent-platform`（Pod `78d8dd564c-qsh4n`）：
+- `/health` 200；`intent_enabled=true rewrite_enabled=true`；
+- 带鉴权 `/query` `session_id=layerB-verify-1` `那它上个月呢`：**HTTP 200**；
+  **route=`direct` reason=`不可绑定指代/缺对象的追问，缺上下文，请求澄清`**（不进 sql/search）；
+  `rewrite_changed=false rewrite_len=6`（**层 A：未注入幻觉改写**）；intent=text_to_sql（不驱动 route）。
+- 构建期：上一轮 `pip mirrors.aliyun.com Read timed out` 一次性网络失败，**重试后 RC=0**（非代码）。
