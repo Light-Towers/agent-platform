@@ -254,7 +254,7 @@
 **9/10 session 全绿**；root 的 7 failed 经逐条定位，**全部与本次改动无关**（本批未改这些文件，git status 对它们为空）：
 
 - 2 个 governance 门禁（`test_p8_current_tree_has_zero_violations` / `test_p15_current_tree_is_clean_and_really_judged`）：违规点在 `applications/agent_server/api/health_router.py:112`（异常回显）与 `scripts/reimport_kb_to_milvus.py`（P15 登记为必检签发位但文件无签发符号）——均为既有隔离债/门禁与树漂移，非本批引入。
-- 5 个 `tests/skill_live_check/*`：live HTTP 测试，`ConnectTimeout` 到内网 `192.168.100.9:80`（无该服务），环境依赖失败，非本批引入。
+- 5 个 `tests/skill_live_check/*`：live HTTP 测试，`ConnectTimeout` 到内网 `<internal-ip>:80`（无该服务），环境依赖失败，非本批引入。
 
 **结论**：本批 KB 改动自身零回归（KS 531 / agent_server 264 / 前端全门禁绿）；root 失败为既有债与环境限制，按"不修越界、不拿旧债当已验"纪律如实登记，不在本批处理。
 

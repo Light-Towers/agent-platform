@@ -21,7 +21,7 @@
 
 ## 1. 病根（实取）
 
-- `node_md_img.py:306-310`：`base_url = f"{protocol}://{minio_config.endpoint}/{bucket}"`，`endpoint=minio:9000`（`minio_config.py:20`，生产实取）。MinIO 是 ClusterIP（`10.100.236.129:9000`，无 NodePort/Ingress），`minio` 主机名只集群内可解析。
+- `node_md_img.py:306-310`：`base_url = f"{protocol}://{minio_config.endpoint}/{bucket}"`，`endpoint=minio:9000`（`minio_config.py:20`，生产实取）。MinIO 是 ClusterIP（`<internal-ip>:9000`，无 NodePort/Ingress），`minio` 主机名只集群内可解析。
 - `minio_config.endpoint` **同时用于 MinIO 客户端连接**（`minio_utils.py:15`）和图片 URL 拼接——不能直接改成对外地址，必须拆分为"连接 endpoint（内）+ 对外 base URL（public）"。
 - 桶默认私有（`MINIO_PUBLIC_READ=false`，`minio_utils.py:31`），匿名访问拿不到图。
 - ② 的 adapter 白名单 `RICH_IMAGE_ALLOWED_HOSTS=minio`（生产），若对外 host 变化须同步，否则 `rich_answer_adapter.py:81` 拒。

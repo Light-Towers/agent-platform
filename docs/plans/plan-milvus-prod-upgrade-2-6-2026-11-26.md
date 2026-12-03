@@ -13,10 +13,10 @@
 | 依赖 | 外部 etcd `etcd:2379`、MinIO `minio:9000`，非内嵌 | env `ETCD_ENDPOINTS` / `MINIO_ADDRESS` |
 | 依赖版本 | etcd `quay.io/coreos/etcd:v3.5.18`；MinIO `RELEASE.2024-01-16T16-07-38Z` | `kubectl get deploy ks-etcd/ks-minio -o yaml` |
 | MQ | `MQ_TYPE=default`（在 2.5 中等价 RocksMQ） | Deployment env；2.6 配置 `mq.type` 默认已改为 Woodpecker |
-| 调度 | `nodeSelector kubernetes.io/hostname=ambari03`（126）+ control-plane toleration | 同上 |
+| 调度 | `nodeSelector kubernetes.io/hostname=<internal-host>`（126）+ control-plane toleration | 同上 |
 | 数据 | hostPath `/data/k8s-demo/knowledge-service/milvus`，`du -sh` = **246M** | `du -sh` on 126 |
 | Pod 状态 | `ks-milvus-...qd444` Running，重启 **67 次**（21 分钟前）；另一个副本 `...fj92l` `ContainerStatusUnknown` 33 次 | `kubectl get pods -n agent-platform -o wide` |
-| Service | `milvus` ClusterIP `10.111.204.66:19530,9091` | `kubectl get svc -n agent-platform` |
+| Service | `milvus` ClusterIP `<internal-ip>:19530,9091` | `kubectl get svc -n agent-platform` |
 | CRI 镜像 | 126 的 CRI 只有 `milvusdb/milvus:v2.5.10`（1.73GB），**没有 2.6.x**；241 没有 | `crictl images` |
 | 清单来源 | 有 `kubectl.kubernetes.io/last-applied-configuration` 注解，但**仓库 `deploy/` 与全仓 `*.yaml` 中找不到 ks-milvus 清单** | `grep -r "name: ks-milvus"` 零命中 |
 | 现有集合 | `platform_doc_v3_bge_m3`（由 `applications/agent_server/config.py:105` 引用）与 KS 侧集合共用同一实例 | `config.py:101-105` 注释 |
@@ -91,7 +91,7 @@
 | Deployment | revision 5；container + initContainer 均 `milvusdb/milvus:v2.6.3`；`MQ_TYPE=rocksmq`；`imagePullPolicy=IfNotPresent` 与其余字段不变 |
 | Pod | `ks-milvus-7d94d8944b-r4qks` 1/1 Running，**RESTARTS=0** |
 | MQ 日志 | `["try to init mq"] [standalone=true] [mqType=rocksmq]` |
-| healthz | ClusterIP `10.111.204.66:9091/healthz` = **200** |
+| healthz | ClusterIP `<internal-ip>:9091/healthz` = **200** |
 | 旧集合 | `list_collections()` = `['product_manual_v1_bge_m3', 'eval_rag_routes', 'platform_doc_v2_bge_m3', 'platform_doc_v3_bge_m3']` |
 | 真实数据 | `platform_doc_v3_bge_m3` row_count=83，抽样查询返回真实 chunk；`product_manual_v1_bge_m3` row_count=87，抽样查询返回真实 chunk |
 | 近期错误 | `kubectl logs --since=5m | grep -iE 'panic|ERROR'` 无输出 |

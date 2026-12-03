@@ -23,7 +23,7 @@ PG Pod 11-26 04:33 重建（nl2sql Pod 11-25 10:54 创建，比 PG 早 18h）
 | `/ready` | `503 {"pools":{"meta":"TooManyRequests","dw":"TooManyRequests"}}` |
 | 池快照（故障时） | `meta/dw: pool_size=0, pool_available=0, requests_waiting=40/20, connections_errors=20, requests_errors=14899→18209(持续增长)` |
 | PG 侧 nl2sql 两库连接数 | 0 行（池里一个连接都没有）；慢查询 0 |
-| 直连 DSN | 两份都 OK（库/角色在、密码对、DNS `postgres→10.104.165.121:5432`） |
+| 直连 DSN | 两份都 OK（库/角色在、密码对、DNS `postgres→<internal-ip>:5432`） |
 | Pod 重启史 | nl2sql restarts=0（从没重启，坏状态永不自愈） |
 
 **排除项**：不是网络不通（DNS/直连正常）、不是 PG 挂了（直连 OK）、不是慢查询占满（PG 侧 0 连接）、

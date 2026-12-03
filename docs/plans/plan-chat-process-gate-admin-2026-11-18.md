@@ -28,5 +28,5 @@
 - ✅ 真浏览器（独立 Chrome CDP，不碰用户 9222 agent、不碰数据库）：
   - **viewer**（真实 viewer 账号登录）：`hasInspectToggle=false` / `hasInspector=false` / `hasLegend=false` / `noInspectorGrid=true`；截图确认对话页只有会话列表+答案区+输入框，无过程入口。[PASS-VIEWER]
   - **admin**：未展开时 toggle 出现、inspector/legend 不渲染、grid 两列；点击后 toggle 变「收起」、依据列表/事件时间线/图例全出现、grid 三列。[PASS-ADMIN]
-- ✅ 漂移门禁 `verify_basis_drift.py --ssh-host 192.168.100.126` rc=0（台账更新到 07583c9d + 新 digest）。
+- ✅ 漂移门禁 `verify_basis_drift.py --ssh-host <internal-ip>` rc=0（台账更新到 07583c9d + 新 digest）。
 - 测试账号取证期 admin、验后已降回 viewer。

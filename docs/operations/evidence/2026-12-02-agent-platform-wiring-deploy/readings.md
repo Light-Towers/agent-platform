@@ -18,7 +18,7 @@
 > 构建/部署脚本为一次性取证脚本，不入库；判据本体（rev / 镜像 / Pod / 读数）在本文件保留。
 
 - 同步：`git bundle create … e1acca81..HEAD` → scp 241 → `git fetch`/`git checkout`
-- 构建：`build_with_io_guard.sh <rev> 192.168.100.125 192.168.100.126`（`IMAGES=agent-platform:dev`，IO 守卫 80/6）
+- 构建：`build_with_io_guard.sh <rev> <internal-ip> <internal-ip>`（`IMAGES=agent-platform:dev`，IO 守卫 80/6）
 - 部署：`kubectl -n agent-platform rollout restart deploy/agent-platform`
 
 ## 3. 读数 + 分母（字段 3）
