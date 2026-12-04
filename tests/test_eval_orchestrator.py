@@ -56,6 +56,7 @@ class _Service:
 
     async def create_case(self, **fields):
         self.cases.append(fields)
+        return {"id": "internal-" + fields["dataset_item_id"]}
 
     async def record_score(self, **fields):
         self.scores.append(fields)
@@ -104,6 +105,7 @@ def test_orchestrator_runs_full_chain():
     assert len(service.cases) == 6
     assert len(service.scores) == 1
     assert service.scores[0]["score_id"] == "run-1-route_accuracy"
+    assert service.scores[0]["case_id"] == "internal-0"
     assert service.gates[0]["decision"] == PASS
     assert len(provider.evaluations) == 6
     assert service.runs[0]["dataset_sha256"] == result["dataset_sha256"]
