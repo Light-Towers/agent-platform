@@ -136,6 +136,8 @@ RUN pip install --no-cache-dir --no-deps --force-reinstall \
 
 # 业务代码层：覆盖骨架，仅重装根包本体（--no-deps 不重新解析依赖，秒级）。
 COPY applications/agent_server ./applications/agent_server
+# 评估真值与初始门禁策略（git 单源，镜像内随代码一起走）
+COPY eval ./eval
 RUN pip install --no-cache-dir --no-deps --force-reinstall .
 
 # 前端产物落点 = /srv/agent-platform/web/dist。这条对不是约定，是被机器钉住的契约：

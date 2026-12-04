@@ -7,10 +7,24 @@ SKIP/WARN 与退出码语义留在 eval/run_eval.py。
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
-_DEFAULT_GOLDEN = Path(__file__).resolve().parents[3] / "eval" / "golden.jsonl"
+
+def _default_golden() -> Path:
+    """镜像里从 WORKDIR 读；本地开发从 CWD 读。不用 parents[（镜像里会数到解释器目录）。"""
+    configured = os.environ.get("EVAL_GOLDEN_PATH")
+    if configured:
+        return Path(configured)
+    candidates = (
+        Path("/srv/agent-platform/eval/golden.jsonl"),
+        Path.cwd() / "eval" / "golden.jsonl",
+    )
+    return next((path for path in candidates if path.exists()), candidates[0])
+
+
+_DEFAULT_GOLDEN = _default_golden()
 
 
 def load_golden(path: Path | None = None) -> list[dict]:
