@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from agent_server.config import get_settings
 from agent_server.main import app
 from fastapi.testclient import TestClient
 
@@ -122,6 +123,12 @@ def test_cache_key_uses_original_query_when_wiring_off(cache, monkeypatch):
     """层次2 默认关：缓存键 intent="" / rewritten_query=原文（零回归）。"""
     fake = cache["install"]()
     _patch_embed(monkeypatch, _ok_embed)
+    # 前置条件显式化：ambient .env 已把 intent/rewrite 默认打开，本用例要守的是零回归原文键。
+    base = get_settings()
+    monkeypatch.setattr(
+        "agent_server.api.query_router.get_settings",
+        lambda: base.model_copy(update={"intent_enabled": False, "rewrite_enabled": False}),
+    )
 
     with TestClient(app) as client:
         client.post("/query", json={"query": "介绍一下这个项目"})

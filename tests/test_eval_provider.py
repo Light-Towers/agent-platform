@@ -36,8 +36,10 @@ def test_mock_provider_handles_experiment_scores_and_trace_url():
     assert len(scores) == 1
     assert scores[0].metadata == payload
     assert provider.get_trace_url(trace_id="trace-1") == "http://mock/traces/trace-1"
-    found = provider.find_scores_by_metadata(
-        run_id="run-1", name="route_accuracy", since=ts
+    found = asyncio.run(
+        provider.find_scores_by_metadata(
+            run_id="run-1", name="route_accuracy", since=ts, expected_count=1
+        )
     )
     assert len(found) == 1
     assert found[0].metadata == payload
@@ -127,8 +129,10 @@ def test_langfuse_adapter_delegates_with_required_fields():
     assert scores[0].metadata == {"evaluation_run_id": "run-1"}
     assert provider.get_trace_url(trace_id="trace-1") == "http://lf/traces/trace-1"
 
-    found = provider.find_scores_by_metadata(
-        run_id="run-1", name="route_accuracy", since=ts
+    found = asyncio.run(
+        provider.find_scores_by_metadata(
+            run_id="run-1", name="route_accuracy", since=ts, expected_count=1, timeout_seconds=0
+        )
     )
     assert client.scores_api.kwargs["fields"] == "details"
     assert client.scores_api.kwargs["trace_id"] == "trace-1"

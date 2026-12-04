@@ -194,9 +194,14 @@ class EvaluationOrchestrator:
 
         linked_scores = 0
         linked_traces = 0
-        for external_score in self._provider.find_scores_by_metadata(
-            run_id=spec.run_id, name="route_accuracy", since=run_started_at
-        ):
+        external_scores = await self._provider.find_scores_by_metadata(
+            run_id=spec.run_id,
+            name="route_accuracy",
+            since=run_started_at,
+            expected_count=len(cases),
+            timeout_seconds=30.0,
+        )
+        for external_score in external_scores:
             external_case_id = str(external_score.metadata.get("evaluation_case_id", ""))
             internal_case_id = case_ids.get(external_case_id) or (
                 case_ids.get(cases[0]["case_id"]) if cases else None
