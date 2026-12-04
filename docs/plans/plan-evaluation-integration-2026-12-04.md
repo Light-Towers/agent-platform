@@ -459,7 +459,7 @@ Langfuse 单 project（`agent-platform-126`）、单密钥对；G5 实测确认 
 5. `query_router.py` 成本治理改用请求级 `request_usage["pre"] + request_usage["main"]`，消除对 `planner_runtime.last_trajectory`（deterministic planner 恒空）的依赖。
 6. 回归测试覆盖：ID 分离、两阶段回查、外部 ID 分列写入。
 
-**E2E 覆盖层复核**：6 条样本 → `route_accuracy=1.0`、门禁 PASS；回查落库 **3 条 score / 3 条 trace**。直接读 Langfuse API 确认每个 Run 只有 3 条带 score 的 trace（近 5 分钟 18 条 trace / 6 个 Run），所以漏关联不是平台映射 bug，而是 **Langfuse SDK 对 6 条本地样本只产出 3 条带评分的 trace**。该现象登记为待查债，不据此宣称"6/6 外部关联"。
+**E2E 覆盖层复核**：6 条样本 → `route_accuracy=1.0`、门禁 PASS；首轮回查只落 **3 条 score / 3 条 trace**。根因已定位：**Langfuse score 是异步摄入的**，编排器在 `run_experiment` 返回后立刻查询，部分 score 尚未到齐。隔离实验（6 条本地样本 + 同一 evaluator 包装）在等待 30 秒后查到 **6/6 score**，且每条 trace 都能按 trace_id 查回。治本修复：`EvaluationProvider.find_scores_by_metadata` 改为异步有界轮询（`expected_count=len(cases)`、`timeout_seconds=30`、每 2 秒重试），外部 ID 只从回查到的真实记录写入；超时仍按实得数量落库并记录 `linked_langfuse_scores/traces` 读数，不伪造 6/6。
 
 **登记为债（本轮未修，非 D0）**：
 
