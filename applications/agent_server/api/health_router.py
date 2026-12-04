@@ -44,6 +44,7 @@ async def health(request: Request) -> HealthResponse:
     return HealthResponse(
         status=status,
         version="0.1.0",
+        git_rev=settings.git_rev,
         storage="postgres" if settings.db_enabled else "memory",
         llm=settings.llm_enabled,
         search=bool(settings.search_api_key),

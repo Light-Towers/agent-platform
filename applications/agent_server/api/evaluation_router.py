@@ -21,14 +21,14 @@ from agent_server.evaluation.orchestrator import EvaluationOrchestrator, RunSpec
 from agent_server.evaluation.scoring import load_golden
 from agent_server.schemas import EvaluationCreateRequest
 
-router = APIRouter(prefix="/evaluations", tags=["evaluation"])
+router = APIRouter(tags=["evaluation"])
 
 
 def _tenant() -> str:
     return server_tenant_id(get_settings().default_tenant_id)
 
 
-@router.get("")
+@router.get("/evaluations")
 async def list_evaluations(
     limit: int = 50,
     offset: int = 0,
@@ -43,7 +43,7 @@ async def list_evaluations(
     return {"items": rows, "total": len(rows), "page": offset // max(limit, 1) + 1, "limit": limit}
 
 
-@router.post("", status_code=202)
+@router.post("/evaluations", status_code=202)
 async def create_evaluation(
     req: EvaluationCreateRequest,
     _auth=Depends(verify_api_key),
@@ -70,7 +70,7 @@ async def create_evaluation(
             spec=RunSpec(
                 run_id=req.run_id or uuid.uuid4().hex,
                 tenant_id=_tenant(),
-                git_commit=req.git_commit,
+                git_commit=settings.git_rev or req.git_commit,
                 config_fingerprint=req.config_fingerprint,
                 dataset_path="eval/golden.jsonl",
                 policy_path="eval/gate_policy.json",
@@ -80,7 +80,7 @@ async def create_evaluation(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.get("/{run_id}")
+@router.get("/evaluations/{run_id}")
 async def get_evaluation(
     run_id: str,
     _auth=Depends(verify_api_key),
@@ -92,7 +92,7 @@ async def get_evaluation(
     return row
 
 
-@router.get("/{run_id}/cases")
+@router.get("/evaluations/{run_id}/cases")
 async def get_cases(
     run_id: str,
     _auth=Depends(verify_api_key),
@@ -121,7 +121,7 @@ async def get_cases(
     return {"items": items}
 
 
-@router.get("/{run_id}/scores")
+@router.get("/evaluations/{run_id}/scores")
 async def get_scores(
     run_id: str,
     _auth=Depends(verify_api_key),
@@ -130,7 +130,7 @@ async def get_scores(
     return {"items": await service.get_scores(run_id)}
 
 
-@router.get("/{run_id}/gate")
+@router.get("/evaluations/{run_id}/gate")
 async def get_gate(
     run_id: str,
     _auth=Depends(verify_api_key),

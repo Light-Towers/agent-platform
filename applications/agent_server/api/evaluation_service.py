@@ -96,6 +96,14 @@ async def update_run_status(run_id: str, status: str, *, completed_at: datetime 
     )
 
 
+async def update_run_metadata(run_id: str, metadata_snapshot: dict[str, Any]) -> None:
+    await _pool().execute(
+        "UPDATE evaluation_runs SET metadata_snapshot=$2 WHERE id=$1",
+        run_id,
+        _dump(metadata_snapshot),
+    )
+
+
 async def create_case(**fields: Any) -> dict[str, Any]:
     values = {
         "id": fields.get("id") or new_id(),

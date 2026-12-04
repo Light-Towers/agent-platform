@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from collections.abc import AsyncIterator
@@ -53,11 +54,23 @@ async def _persist_trajectory(
     """
     if exec_ctx is None:
         return
-    # V3-9: 执行级版本指纹
+    # V3-9: 执行级版本指纹（2026-12-04 补齐 provider/policy/Capability 版本映射）
     _model = getattr(runtime.llm, "model", None) if runtime.llm else None
+    registry = getattr(runtime, "registry", None)
+    capability_versions = {
+        capability.name: capability.version
+        for capability in (registry.list() if registry is not None else [])
+        if capability.version
+    }
+    agent_metadata = getattr(agent_ctx, "metadata", None)
     forensic_ctx = ForensicContext(
         model=_model,
+        provider=getattr(runtime.llm, "provider", None),
         planner_version=plan.planner_name or None,
+        policy_version=(agent_metadata or {}).get("policy_version"),
+        external_inputs={
+            "capability_versions": json.dumps(capability_versions, sort_keys=True),
+        } if capability_versions else {},
     )
     # V3-3: 序列化 plan 时把 ExecutionGraph 转 dict（供 resume 重建）
     plan_dict = plan.model_dump()

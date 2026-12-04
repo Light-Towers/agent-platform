@@ -14,7 +14,7 @@ export interface LampRow {
 
 /** 分组 key 并集必须 == 派生 /health 字段全集（不写死分组数/字段数）。 */
 export const HEALTH_LAMP_GROUPS: Record<string, string[]> = {
-  '平台基座':     ['status', 'version', 'storage', 'planner', 'auth_enabled', 'identity_mode'],
+  '平台基座':     ['status', 'version', 'git_rev', 'storage', 'planner', 'auth_enabled', 'identity_mode'],
   '检索与缓存':   ['llm', 'search', 'embedding_backend', 'embedding_real', 'cache_backend', 'cache_ready', 'cache_degraded_reason', 'cache_stats'],
   '执行平台':     ['admission', 'coordination', 'revert', 'scheduler', 'control_plane', 'cost_governance', 'forensic'],
   '观测':         ['otel', 'otel_status', 'langfuse_enabled', 'langfuse_ready', 'langfuse_ui_url'],
@@ -27,6 +27,7 @@ export const HEALTH_LAMP_GROUPS: Record<string, string[]> = {
 export const HEALTH_LAMP_WHY: Record<string, string> = {
   status: '服务整体健康状态',
   version: '服务版本',
+  git_rev: '部署镜像对应的完整 git 提交',
   storage: '平台库后端',
   planner: '当前 Planner 策略',
   auth_enabled: '是否启用入站鉴权（只接受登录令牌）',
