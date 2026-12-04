@@ -1,7 +1,7 @@
 # Agent Platform 本地/CI 工程门禁
 # 统一任务入口，避免各脚本分散调用；所有目标零业务副作用。
 
-.PHONY: install lint format mutation-cache mutation type test test-cache-contract valkey-up valkey-down bench-cache eval eval-llm-required eval-llm-memory eval-rag eval-rag-routes eval-rag-retrieval eval-rag-e2e eval-rag-gate eval-rag-baseline eval-rag-meta-ui ci ci-web compose-smoke
+.PHONY: install lint format mutation-cache mutation type test test-cache-contract valkey-up valkey-down bench-cache eval eval-probe eval-probe-langfuse eval-probe-db eval-probe-entry eval-probe-cluster eval-llm-required eval-llm-memory eval-rag eval-rag-routes eval-rag-retrieval eval-rag-e2e eval-rag-gate eval-rag-baseline eval-rag-meta-ui ci ci-web compose-smoke
 
 install:
 	uv sync --all-packages --extra dev
@@ -90,6 +90,17 @@ bench-cache:
 # CI 完整 LLM 评测用 `make eval-llm-required`（环境不可达时 SKIP 退出码 2，不假装通过）。
 eval:
 	uv run python eval/run_eval.py --fail-below 0.8
+
+# 评测集成契约探针：外部依赖/SDK/DB 行形状先验证，再决定是否需要构建镜像。
+eval-probe: eval-probe-langfuse eval-probe-db eval-probe-entry
+eval-probe-langfuse:
+	uv run python eval/probes/probe_langfuse.py
+eval-probe-db:
+	uv run python eval/probes/probe_db_row_factory.py
+eval-probe-entry:
+	uv run python eval/probes/probe_execution_entry.py
+eval-probe-cluster:
+	bash eval/probes/probe_cluster.sh
 
 eval-llm-required:
 	uv run python eval/run_eval.py --require-llm --fail-below 0.8
