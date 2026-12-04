@@ -11,6 +11,7 @@ from agent_server.api.chat_router import router as chat_router
 from agent_server.api.console_router import router as console_router
 from agent_server.api.control import router as control_router
 from agent_server.api.datasources_router import router as datasources_router
+from agent_server.api.evaluation_router import router as evaluation_router
 from agent_server.api.health_router import router as health_router
 from agent_server.api.human_task import router as human_task_router
 from agent_server.api.image_router import router as image_router
@@ -29,6 +30,7 @@ router.include_router(query_router)
 router.include_router(import_router)
 router.include_router(kb_router)
 router.include_router(datasources_router)
+router.include_router(evaluation_router)
 router.include_router(sql_router)
 router.include_router(session_router)
 router.include_router(sessions_router)

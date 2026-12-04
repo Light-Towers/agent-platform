@@ -1,0 +1,106 @@
+import asyncio
+
+from agent_server.evaluation.execution import ExecutionResult
+from agent_server.evaluation.gate import PASS
+from agent_server.evaluation.orchestrator import EvaluationOrchestrator, RunSpec, snapshot
+from agent_server.evaluation.policy import GatePolicy
+from agent_server.evaluation.provider import ExperimentRef
+
+
+class _Provider:
+    def __init__(self):
+        self.evaluations = []
+
+    async def run_experiment(self, *, data, task, evaluators, **kwargs):
+        for entry in data:
+            output = await task(item=entry["input"])
+            for evaluator in evaluators:
+                self.evaluations.append(
+                    evaluator(
+                        input=entry["input"],
+                        output=output,
+                        expected_output=entry["expected_output"],
+                        metadata=entry["metadata"],
+                    )
+                )
+        return ExperimentRef(experiment_id="exp-1")
+
+
+class _Execution:
+    async def execute(self, *, question, context):
+        return ExecutionResult(
+            status="success",
+            output={"answer": "ok"},
+            route="rag",
+            trace_id="trace-" + context.case_id,
+            metrics={"latency_ms": 1.0},
+        )
+
+
+class _Service:
+    def __init__(self):
+        self.runs = []
+        self.cases = []
+        self.scores = []
+        self.gates = []
+        self.statuses = []
+
+    async def create_run(self, **fields):
+        self.runs.append(fields)
+
+    async def update_run_status(self, run_id, status, **kwargs):
+        self.statuses.append((run_id, status))
+
+    async def create_case(self, **fields):
+        self.cases.append(fields)
+
+    async def record_score(self, **fields):
+        self.scores.append(fields)
+
+    async def save_gate_result(self, **fields):
+        self.gates.append(fields)
+
+
+def _items(n=6):
+    return [
+        {"id": str(i), "question": f"q{i}", "expected_capability": "rag"} for i in range(n)
+    ]
+
+
+def test_snapshot_is_content_based_and_order_sensitive():
+    assert snapshot(_items()) == snapshot(_items())
+    assert snapshot(_items())["dataset_sha256"] != snapshot(_items(5))["dataset_sha256"]
+
+
+def test_orchestrator_runs_full_chain():
+    provider = _Provider()
+    service = _Service()
+    orchestrator = EvaluationOrchestrator(
+        provider=provider,
+        execution_adapter=_Execution(),
+        policy_loader=lambda _: (GatePolicy(name="gate", version="1"), "hash1"),
+        service=service,
+    )
+    result = asyncio.run(
+        orchestrator.run(
+            items=_items(),
+            spec=RunSpec(
+                run_id="run-1",
+                tenant_id="admin",
+                git_commit="abc",
+                config_fingerprint="cfg",
+                dataset_path="eval/golden.jsonl",
+                policy_path="eval/gate_policy.json",
+            ),
+        )
+    )
+
+    assert result["experiment_id"] == "exp-1"
+    assert result["scores"]["route_accuracy"] == 1.0
+    assert result["decision"] == PASS
+    assert len(service.cases) == 6
+    assert len(service.scores) == 1
+    assert service.scores[0]["score_id"] == "run-1-route_accuracy"
+    assert service.gates[0]["decision"] == PASS
+    assert len(provider.evaluations) == 6
+    assert service.runs[0]["dataset_sha256"] == result["dataset_sha256"]

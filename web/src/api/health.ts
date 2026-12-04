@@ -17,7 +17,7 @@ export const HEALTH_LAMP_GROUPS: Record<string, string[]> = {
   '平台基座':     ['status', 'version', 'storage', 'planner', 'auth_enabled', 'identity_mode'],
   '检索与缓存':   ['llm', 'search', 'embedding_backend', 'embedding_real', 'cache_backend', 'cache_ready', 'cache_degraded_reason', 'cache_stats'],
   '执行平台':     ['admission', 'coordination', 'revert', 'scheduler', 'control_plane', 'cost_governance', 'forensic'],
-  '观测':         ['otel', 'otel_status', 'langfuse_enabled', 'langfuse_ready'],
+  '观测':         ['otel', 'otel_status', 'langfuse_enabled', 'langfuse_ready', 'langfuse_ui_url'],
   // sql_backend 保留登记只为满足门禁双向比对（后端 schema 仍用它给 nl2sql-service 上报）。
   // 平台侧它恒 null=退役假灯（ADR-0011），HealthView 对它渲染成中性点、并另展示真值面板。
   '数据面与工具': ['sql_backend', 'nl2sql', 'mcp', 'guard_enabled', 'dependencies'],
@@ -50,6 +50,7 @@ export const HEALTH_LAMP_WHY: Record<string, string> = {
   otel_status: '观测内核状态机真值',
   langfuse_enabled: 'Langfuse 已装配',
   langfuse_ready: 'Langfuse 后端可达',
+  langfuse_ui_url: 'Langfuse UI 地址（评估 Trace 跳转用）',
   sql_backend: '问数方言（平台侧已退役，真值见下方「问数数据面」）',
   nl2sql: '问数服务已注册',
   mcp: 'MCP 工具启用',

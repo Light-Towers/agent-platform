@@ -31,6 +31,7 @@ from agent_runtime.capabilities.middleware import (
 )
 from agent_runtime.capabilities.registry import CapabilityRegistry
 from agent_runtime.circuit_breaker import CircuitBreaker
+from agent_runtime.effect_contract import EffectContract
 from agent_runtime.identity import IdentityError, sign_internal_header
 from agent_runtime.mcp_client import MCPClientManager
 from agent_runtime.workspace_registry import (
@@ -221,6 +222,7 @@ def build_registry(graph: Any | None = None) -> CapabilityRegistry:
             "联网搜索（Tavily）：返回证据字符串列表",
             search_web,
             input_schema=_QUERY_SCHEMA,
+            effect_contract=EffectContract.read_only("search"),
         )
     )
     registry.register(
@@ -229,6 +231,7 @@ def build_registry(graph: Any | None = None) -> CapabilityRegistry:
             "知识库混合检索：按 workspace/knowledge_id 过滤，返回证据字符串列表",
             rag_query,
             input_schema=_RAG_SCHEMA,
+            effect_contract=EffectContract.read_only("rag"),
         )
     )
     registry.register(
@@ -237,6 +240,7 @@ def build_registry(graph: Any | None = None) -> CapabilityRegistry:
             "SQL 查询：text-to-SQL 管线，返回证据字符串列表",
             sql_query,
             input_schema=_QUERY_SCHEMA,
+            effect_contract=EffectContract.read_only("sql"),
         )
     )
     registry.register(

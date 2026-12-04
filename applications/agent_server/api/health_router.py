@@ -72,6 +72,7 @@ async def health(request: Request) -> HealthResponse:
         # enabled=意愿（三键非空），ready=运行态（回调真挂上了）；两者的差值就是故障信号。
         langfuse_enabled=bool(getattr(state, "langfuse_enabled", False)),
         langfuse_ready=bool(getattr(state, "langfuse_ready", False)),
+        langfuse_ui_url=settings.langfuse_host if settings.langfuse_enabled else None,
         cache_backend=cache_health.backend,
         cache_ready=cache_health.ready,
         cache_degraded_reason=cache_health.degraded_reason,

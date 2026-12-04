@@ -11,31 +11,26 @@ CI / 门禁分层约定（见 docs/architecture/architecture-improvement-plan.md
   SKIP（退出码 2），不假装通过，也不阻塞 push。结果存 artifact 供趋势查看。
 - --llm：本地调试用，启用 LLM 结构化路由评测；key 缺失回退启发式并 WARN。
 
-用法：
-    python -m eval.run_eval
-    python -m eval.run_eval --llm --fail-below 0.8
-    python -m eval.run_eval --require-llm   # CI 要求 LLM 但未配 key 时 SKIP(2)
+用法（勿用 ``python -m``：根 eval 与 knowledge-service/eval 同名包会解析错，见 run_planner_eval.py 头注）：
+    python eval/run_eval.py
+    python eval/run_eval.py --llm --fail-below 0.8
+    python eval/run_eval.py --require-llm   # CI 要求 LLM 但未配 key 时 SKIP(2)
 """
 
 import argparse
 import asyncio
-import json
 import os
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from agent_server.agent.router import decide_route, heuristic_route
+from scoring import compute_route_accuracy, load_golden, score_route_case
 
 # 退出码约定：0=通过，1=未达门禁阈值，2=环境缺失导致 SKIP（LLM 评测被要求但 key 不可用）
 EXIT_SKIP = 2
-
-
-def load_golden() -> list[dict]:
-    path = Path(__file__).parent / "golden.jsonl"
-    with path.open(encoding="utf-8") as f:
-        return [json.loads(line) for line in f if line.strip()]
 
 
 async def run(use_llm: bool, require_llm: bool) -> tuple[list[dict], bool]:
@@ -64,16 +59,7 @@ async def run(use_llm: bool, require_llm: bool) -> tuple[list[dict], bool]:
         decision = (
             await decide_route(llm, item["question"]) if llm is not None else heuristic_route(item["question"])
         )
-        results.append(
-            {
-                "id": item["id"],
-                "question": item["question"],
-                "expected": item["expected_capability"],
-                "predicted": decision.capability,
-                "capability_ok": decision.capability == item["expected_capability"],
-                "reason": decision.reason,
-            }
-        )
+        results.append(score_route_case(item, decision))
     return results, ran_llm
 
 
@@ -99,9 +85,7 @@ def main() -> int:
         # run() 内部已打印 SKIP 原因，这里仅返回约定退出码
         return EXIT_SKIP
 
-    correct = sum(r["capability_ok"] for r in results)
-    total = len(results)
-    accuracy = correct / total if total else 0.0
+    correct, total, accuracy = compute_route_accuracy(results)
 
     mode = "LLM 路由" if ran_llm else "启发式路由"
     print(f"{'ID':>3} {'期望':<8} {'预测':<8} {'结果':<4} 问题")

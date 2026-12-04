@@ -13,6 +13,7 @@ import RoleGate from '../components/RoleGate.vue'
 import KnowledgeWorkspace from '../components/KnowledgeWorkspace.vue'
 import DatasourceConfig from '../components/DatasourceConfig.vue'
 import HealthView from '../components/HealthView.vue'
+import EvaluationView from '../components/EvaluationView.vue'
 import { useSessionStore } from '../stores/session.ts'
 
 const ROLE_FEATURES = ['kb.upload', 'datasource.manage', 'execution.control', 'human_task.decide']
@@ -27,6 +28,18 @@ export const router = createRouter({
     {
       path: '/datasource', name: 'datasource', component: DatasourceConfig,
       meta: { feature: 'datasource.manage' },
+    },
+    {
+      path: '/evaluations', name: 'evaluations', component: EvaluationView,
+      meta: { feature: 'evaluation.view' },
+    },
+    {
+      path: '/evaluations/compare/:a/:b', name: 'evaluation-compare', component: EvaluationView,
+      meta: { feature: 'evaluation.view' },
+    },
+    {
+      path: '/evaluations/:id', name: 'evaluation-detail', component: EvaluationView,
+      meta: { feature: 'evaluation.view' },
     },
     { path: '/health', name: 'health', component: HealthView },
   ],
