@@ -426,7 +426,7 @@ Langfuse 单 project（`agent-platform-126`）、单密钥对；G5 实测确认 
 | 执行失败根因 | 15/15 `EXECUTION_ERROR`，异常文本 `OpenAIAuthenticationError: 401 ... valid ModelScope token is supplied` ⇒ **现网 LLM 凭据失效**，不是评测代码问题 |
 | Trace | `trace_count=0`：Agent 执行在模型调用阶段即失败，尚未产生可关联的 execution/trace id；待凭据修复后复验 |
 | 调试期间依次修掉的真实代码缺陷 | 黄金集未进镜像 / dockerignore 排除 / psycopg vs asyncpg / `created_at` 与列数错位 / SDK item 形状 / Score 外键绑定 |
-| 当前部署 rev | `fd68eb97`（运行中）；待正式上线：`63d1bf60`（Score 外键）、`d87911d1`（异常文本） |
+| 当前部署 rev | `8c37e3b5`（2026-12-04 10:18 滚动完成；镜像 `sha256:fffe46fa...`） |
 
 ### 10.7 ModelScope 401 复核与 E2E PASS（2026-12-04）
 
@@ -444,7 +444,7 @@ Langfuse 单 project（`agent-platform-126`）、单密钥对；G5 实测确认 
 
 **E2E 复核（覆盖层，6 条样本）**：Run `e2e-5396aef8`，Experiment `6eed634ec82ed17b`，`route_accuracy=1.0`，6 条 case 有 execution_id，门禁 **PASS**，PG score 1 条。待查：PG 的 `execution_id` 与 Langfuse 侧 trace id 尚未建立映射（按 trace_id 查询 score 为 0），需在 Provider 侧按 score metadata 回查并落 `langfuse_trace_id`。
 
-**待上线提交**：`63d1bf60`、`d87911d1`、`5fb75301`（运行中的生产仍是 `fd68eb97`）。无新问题前只做一次正式构建分发，不再逐修复重建。
+**历史待上线提交** `63d1bf60`、`d87911d1`、`5fb75301` 等已于 2026-12-04 随最终 rev `8c37e3b5` 一次性上线。
 
 ### 10.8 跨系统 ID 全局审计与治本改造（2026-12-04）
 
@@ -471,6 +471,21 @@ Langfuse 单 project（`agent-platform-126`）、单密钥对；G5 实测确认 
 | `forensic.py:47-49` | `external_task_receipts` 等外部回执字段定义后未填 | [#175](https://github.com/Light-Towers/agent-platform/issues/175) |
 | `main.py:510 / execution_graph.py:84-88` | 启动期全局 hook 无条件注入，评估侧靠构造空列表规避，缺单一装配点 | [#177](https://github.com/Light-Towers/agent-platform/issues/177) |
 | `llm.py:271-274` | 观测 metadata 同步依赖 `setattr(get_settings(), ...)` 与全局单例，非显式配置 | [#178](https://github.com/Light-Towers/agent-platform/issues/178) |
+
+### 10.9 最终上线与验收（2026-12-04）
+
+| 项 | 读数 |
+|---|---|
+| 提交 | `8c37e3b50f84d570a45ea33cf14e5ad0e27257d9`（分支 `feat/evaluation-integration-2026-12-04`） |
+| 镜像 | `sha256:fffe46fad9de837041e7ef95efc1cadc1b5d156cfd7a7b779f1d76c785db626d`，registry 分发 125/126/241 全通过 |
+| Pod | `agent-platform-778b8686b-tvfvz` Running/Ready，节点 ambari02 |
+| E2E Run | `e2e-722731aa`，Experiment `f45782dfdb0506fb`，`route_accuracy=1.0`，门禁 **PASS** |
+| 外部关联 | `linked_langfuse_scores=6`、`linked_langfuse_traces=6`、`trace_count=6`；score metadata 含 `evaluation_run_id` / `evaluation_case_id`，trace URL 可读 |
+| 全量测试 | `1216 passed / 34 skipped / 5 failed`；5 个均为 `skill_live_check` 连 `192.168.100.9:80` 超时（服务不可达，按设计 fail） |
+| Spec | `docs/specs/spec-evaluation-integration-2026-12-04.md` 已存在并同步最终状态 |
+| 审计债 | 6 项已建 GitHub issue #173–#178，下次处理 |
+
+**结论**：方案内代码任务 T1–T10 与四项收尾（最终上线、Spec、3/6 根因、测试红项）全部关闭。剩余 5 个红项是外部服务不可达，按 live 测试语义应保持失败，不改测试造绿。代码未 push 到远端。
 
 ## 11. 后续任务（未开工，待开工批准后执行）
 

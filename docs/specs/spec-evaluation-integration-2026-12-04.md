@@ -1,7 +1,7 @@
 # Spec：Agent 评测集成层（Evaluation Integration）— 2026-12-04
 
 > 类型：Spec（做什么 / 为什么 / 验收），对应 Plan `docs/plans/plan-evaluation-integration-2026-12-04.md` 与 ADR-0018。
-> 状态：已实现并部署（2026-12-04，rev `a04c46f93` / 部署记录 `63b492d1`）。
+> 状态：已实现并部署（2026-12-04，最终 rev `8c37e3b5`，镜像 `sha256:fffe46fa...`；现网 E2E 6/6 关联、PASS）。
 
 ## 1. 问题
 
