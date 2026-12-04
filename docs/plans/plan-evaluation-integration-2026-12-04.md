@@ -323,7 +323,7 @@ Langfuse 单 project（`agent-platform-126`）、单密钥对；G5 实测确认 
 | D-F | Phase 1 只做代码评分器 | 同意 | 先打通执行、Trace、Score、门禁 |
 | D-G | 门禁命名 | 本期为 Evaluation Quality Decision | 不等于 Agent Release Gate |
 
-正式 Spec 与 ADR 在决策批准后补；D-A 已由 `docs/adr/0018-evaluation-infrastructure-langfuse.md` 记录（2026-12-04 落盘，本地未提交）。Tasks 已按 §11 拆出草案。**决策状态：七项全部批准；代码开工仍需单独批准。**
+正式 Spec 与 ADR 在决策批准后补；D-A 已由 `docs/adr/0018-evaluation-infrastructure-langfuse.md` 记录，随提交 `a04c46f93` 落库。Tasks 已按 §11 拆出并完成 T1–T10。**决策状态：七项全部批准，代码已实现并部署。**
 
 ## 9. 与在途方案的交接
 
@@ -395,7 +395,7 @@ Langfuse 单 project（`agent-platform-126`）、单密钥对；G5 实测确认 
 | 功能分界 | OSS 自托管包含 Datasets、Experiments via SDK/UI、Evaluation Scores、LLM-as-judge evaluators、Human Annotation、Alerts(v4+) 等本方案所需能力；Enterprise 才新增 Project-level RBAC、Audit Logs、Data retention policies、Instance/Admin APIs、SCIM | 官方自托管定价页 https://langfuse.com/pricing-self-host |
 | 影响 | 实验/评分/LLM judge 可继续使用；审计日志、按项目 RBAC、自动保留策略必须平台侧自建或人工管理，不能计入 Langfuse 现有能力 | — |
 
-**实施状态**：G1–G4 通过；G5 的"score metadata + 平台 PG 映射"已在 T1/T5 实现并有单测覆盖，端到端真实 Run 仍待 241 联调。保留期限、EE 边界、统计口径、跨 run 可比性与初始阈值均已确认。**§8 七项决策已批准，代码已开工，T1–T10 完成。** 剩余：HTTP 创建入口已接但 `evaluation_enabled` 默认关（接线不等于启用）；其他指标绝对阈值后置到有标注样本后定；全量测试 7 个红项仍挂账。
+**实施状态**：G1–G4 通过；G5 的"score metadata + 平台 PG 映射"已在 T1/T5 实现并有单测覆盖，端到端真实 Run 仍待 241 联调。保留期限、EE 边界、统计口径、跨 run 可比性与初始阈值均已确认。**§8 七项决策已批准，T1–T10 完成；用户已指示打开 `evaluation_enabled` 并于 2026-12-04 部署到现网（见 §10.5）。** 剩余：其他指标绝对阈值后置到有标注样本后定；全量测试 7 个红项仍挂账。
 
 ### 10.4 两项取证读数（2026-12-04）
 
@@ -403,6 +403,17 @@ Langfuse 单 project（`agent-platform-126`）、单密钥对；G5 实测确认 
 |---|---|---|---|
 | Capability 枚举 | 部署镜像内运行 `agent_server.capabilities.build_registry().list()` | 4 项：`mcp` / `rag` / `search` / `sql`，全部 `permissions=[]`、`effect_contract=None`、`version=None`；生产另注册 `general_qa`（传入 graph 时，`capabilities.py:249-260`）与 `sandbox`（`main.py:448-454`，`code_execution`） | 不能依赖现有声明；T4 必须补只读声明，`mcp` / `sandbox` 默认排除 |
 | Trace URL | SDK `get_trace_url(trace_id=...)`，再本机 `Invoke-WebRequest` | URL = `http://192.168.100.241:3000/project/proj-f1a85c07-f5bb-48df-9962-b5f375b9d75b/traces/5527f0466c6824c87876dcc5235a86e7`；本机 HTTP 200，最终路径未跳转 | 浏览器可达；未带登录态时是应用/登录页，实际查看需 admin 登录 |
+
+### 10.5 现网部署记录（2026-12-04）
+
+| 项 | 读数 |
+|---|---|
+| 提交 | `a04c46f937f7531d58f74f6387029282e06739e3`（分支 `feat/evaluation-integration-2026-12-04`，由 git bundle 从 241 旧 rev `59dc0ac4` 增量送入） |
+| 构建 | 241 上单镜像 `agent-platform:dev`，IO 守卫 80/6；磁盘 18G 可用、门禁通过；`build rc=0`；A1 探针 `A1 OK langfuse 5.3.0`；镜像内 GIT_REV 回读与提交一致 |
+| 分发 | registry `192.168.100.241:5000`，125 / 126 / 241 三节点均 pull 并打回本地 tag；`crictl` 中两个 ref 同为 `sha256:7a9e0df8b2c89...`，无双 ref 漂移 |
+| 滚动 | 控制面 126 上 `kubectl -n agent-platform rollout restart deploy/agent-platform`；新 Pod `agent-platform-54c5b7fd6b-76rlb` Running/Ready，节点 ambari02，imageID `sha256:7a9e0df8b2c89...` |
+| 验收 | Pod 内 `EVALUATION_ENABLED=True`、`GIT_REV=a04c46f9...`；`/health` = healthy、`langfuse_enabled/ready=true`、`langfuse_ui_url=http://192.168.100.241:3000`；`/evaluations` 与 `/evaluations/nonexistent` 均 401（路由已注册，未带凭据）；迁移四表 `evaluation_runs/cases/scores/gate_results` 全部存在 |
+| 未做 | 未 push 远端；未在现网用 admin 凭据发起真实 `POST /evaluations`（端到端 Run 仍待联调）；T9 删除动作仍需审批 |
 
 ## 11. 后续任务（未开工，待开工批准后执行）
 
