@@ -100,7 +100,11 @@ class EvaluationOrchestrator:
                     "error_code": result.error_code or "",
                     "trace_id": result.trace_id or "",
                     "latency_ms": result.metrics.get("latency_ms", 0.0),
-                    "output": {"answer": result.output.get("answer", ""), "route": result.route},
+                    "output": {
+                        "answer": result.output.get("answer", ""),
+                        "route": result.route,
+                        "error": result.output.get("error", ""),
+                    },
                     "forensic": result.forensic,
                 }
             )
