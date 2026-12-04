@@ -118,6 +118,15 @@ class EffectContract:
             "failure_recovery": self.failure_recovery.value,
         }
 
+    def is_read_only(self) -> bool:
+        """是否为只读契约（评估执行只接受此类 Capability）。"""
+        return (
+            self.delivery_semantics == DeliverySemantics.AT_MOST_ONCE
+            and self.retry_policy == RetryPolicy.SAFE
+            and self.idempotency_strategy == IdempotencyStrategy.NONE
+            and self.receipt_strategy == ReceiptStrategy.NONE
+        )
+
     @classmethod
     def read_only(cls, effect_key: str = "read") -> "EffectContract":
         """只读能力预设：无副作用，重试安全。"""

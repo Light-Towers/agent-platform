@@ -231,6 +231,10 @@ class Settings(BaseLLMSettings):
     scheduler_recovery_enabled: bool = False
     scheduler_recovery_max_retries: int = 3
 
+    # Evaluation Integration（opt-in，默认关）：接线不等于启用；打开后才暴露
+    # POST /evaluations 创建入口。数据集真值仍在 git，Langfuse 只做实验与评分存储。
+    evaluation_enabled: bool = True
+
     # V3-6 Layer B: 大 payload 外部化（opt-in，默认关）。开启后 checkpoint 的 completed 里
     # 超阈值的节点结果落到 blob store，JSONB 只留 reference（缺口 7）。
     # enabled=true 时必须同时给 dir，否则启动即 fail-fast（见 main._build_payload_externalizer）。

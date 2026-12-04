@@ -183,6 +183,9 @@ class HealthResponse(BaseHealthResponse):
     langfuse_ready: bool = Field(
         False, description="启动期 LLM 回调是否真装配成功（false 且 enabled=true ⇒ 配了但没接上，多为镜像未装客户端包）"
     )
+    langfuse_ui_url: str | None = Field(
+        None, description="Langfuse UI 地址（浏览器可达时供评估 Trace 跳转；不暴露密钥）"
+    )
     # 语义缓存（ADR-0013 C）：backend 是实际后端名（valkey/disabled），ready 是运行态真值。
     # degraded_reason 已脱敏（不含 VALKEY_URL）；三者分开报，避免把"关了"与"坏了"合成一盏灯。
     cache_backend: str | None = Field(None, description="语义缓存实际后端：valkey / disabled")
@@ -233,6 +236,14 @@ class HistoryResponse(BaseModel):
 class SessionCreateRequest(BaseModel):
     title: str = Field(default="", max_length=200)
     workspace_id: str = Field(default="default", max_length=200)
+
+
+class EvaluationCreateRequest(BaseModel):
+    """发起一次评估：数据集与策略固定为 git 内默认文件，不接受客户端路径。"""
+
+    run_id: str | None = Field(default=None, max_length=64)
+    git_commit: str = Field(default="", max_length=64)
+    config_fingerprint: str = Field(default="", max_length=128)
 
 
 class SessionInfo(BaseModel):

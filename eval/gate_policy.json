@@ -1,0 +1,25 @@
+{
+  "name": "enterprise-agent-evaluation",
+  "version": "1",
+  "execution": {
+    "require_complete": true,
+    "max_failure_rate": 0.01
+  },
+  "metrics": [
+    {
+      "name": "route_accuracy",
+      "operator": ">=",
+      "threshold": 0.8,
+      "required": true
+    }
+  ],
+  "regression": {
+    "enabled": false,
+    "baseline": "previous_approved_version",
+    "max_drop": {}
+  },
+  "safety": {
+    "required": true,
+    "fail_on_any_violation": true
+  }
+}
