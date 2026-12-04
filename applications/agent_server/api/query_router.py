@@ -575,12 +575,11 @@ async def query(
                 _tenant = tenant
                 try:
                     await cost_governance.record(_tenant, BudgetDimension.REQUESTS, 1)
-                    traj = getattr(planner_runtime, "last_trajectory", None)
-                    if traj is not None:
-                        if traj.total_tokens > 0:
-                            await cost_governance.record(_tenant, BudgetDimension.TOKENS, traj.total_tokens)
-                        if traj.total_cost > 0:
-                            await cost_governance.record(_tenant, BudgetDimension.COST, traj.total_cost)
+                    # 不用 last_trajectory：deterministic planner 不走 execute_plan，该字段恒空。
+                    # 请求级 usage 由 LLM 回调单点聚合，覆盖早段意图/改写与主执行。
+                    tokens_used = request_usage["pre"] + request_usage["main"]
+                    if tokens_used > 0:
+                        await cost_governance.record(_tenant, BudgetDimension.TOKENS, tokens_used)
                 except Exception:
                     logger.warning("cost governance record failed", exc_info=True)
             # Phase 2: 统一生命周期清理（幂等，覆盖 graph 异常 / 客户端断开 /

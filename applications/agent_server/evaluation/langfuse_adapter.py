@@ -110,5 +110,36 @@ class LangfuseProvider:
             for score in (response.data or [])
         ]
 
+    def find_scores_by_metadata(
+        self,
+        *,
+        run_id: str,
+        name: str,
+        since: datetime,
+    ) -> list[ScoreRecord]:
+        response = self._client.api.scores.get_many(
+            name=name,
+            from_timestamp=since,
+            fields="details",
+            limit=100,
+        )
+        records: list[ScoreRecord] = []
+        for score in response.data or []:
+            metadata = dict(getattr(score, "metadata", None) or {})
+            if metadata.get("evaluation_run_id") != run_id:
+                continue
+            dump = score.model_dump() if hasattr(score, "model_dump") else {}
+            external_trace_id = getattr(score, "trace_id", None) or dump.get("trace_id")
+            records.append(
+                ScoreRecord(
+                    id=str(score.id),
+                    name=str(score.name),
+                    value=float(score.value),
+                    trace_id=str(external_trace_id) if external_trace_id else None,
+                    metadata=metadata,
+                )
+            )
+        return records
+
     def get_trace_url(self, *, trace_id: str) -> str | None:
         return self._client.get_trace_url(trace_id=trace_id)

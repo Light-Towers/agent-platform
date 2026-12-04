@@ -4,7 +4,7 @@ from agent_server.evaluation.execution import ExecutionResult
 from agent_server.evaluation.gate import PASS
 from agent_server.evaluation.orchestrator import EvaluationOrchestrator, RunSpec, snapshot
 from agent_server.evaluation.policy import GatePolicy
-from agent_server.evaluation.provider import ExperimentRef
+from agent_server.evaluation.provider import ExperimentRef, ScoreRecord
 
 
 class _Provider:
@@ -23,7 +23,18 @@ class _Provider:
                         metadata=entry["metadata"],
                     )
                 )
-        return ExperimentRef(experiment_id="exp-1")
+        return ExperimentRef(experiment_id="exp-1", experiment_url="http://lf/exp/1")
+
+    def find_scores_by_metadata(self, *, run_id, name, since):
+        return [
+            ScoreRecord(
+                id="lf-score-1",
+                name=name,
+                value=1.0,
+                trace_id="lf-trace-1",
+                metadata={"evaluation_run_id": run_id, "evaluation_case_id": "0"},
+            )
+        ]
 
 
 class _Execution:
@@ -32,7 +43,7 @@ class _Execution:
             status="success",
             output={"answer": "ok"},
             route="rag",
-            trace_id="trace-" + context.case_id,
+            execution_id="exec-" + context.case_id,
             metrics={"latency_ms": 1.0},
         )
 
@@ -44,6 +55,7 @@ class _Service:
         self.scores = []
         self.gates = []
         self.statuses = []
+        self.links = []
 
     async def create_run(self, **fields):
         self.runs.append(fields)
@@ -53,6 +65,13 @@ class _Service:
 
     async def update_run_metadata(self, run_id, metadata_snapshot):
         self.runs[-1]["metadata_snapshot"] = metadata_snapshot
+
+    async def update_run_external_ids(self, run_id, *, experiment_id, experiment_url):
+        self.runs[-1]["langfuse_experiment_id"] = experiment_id
+        self.runs[-1]["langfuse_experiment_url"] = experiment_url
+
+    async def link_langfuse_ids(self, *, run_id, case_id, trace_id, langfuse_score_id):
+        self.links.append((run_id, case_id, trace_id, langfuse_score_id))
 
     async def create_case(self, **fields):
         self.cases.append(fields)
@@ -109,3 +128,7 @@ def test_orchestrator_runs_full_chain():
     assert service.gates[0]["decision"] == PASS
     assert len(provider.evaluations) == 6
     assert service.runs[0]["dataset_sha256"] == result["dataset_sha256"]
+    assert service.runs[0]["langfuse_experiment_id"] == "exp-1"
+    assert service.links == [("run-1", "internal-0", "lf-trace-1", "lf-score-1")]
+    assert result["linked_langfuse_scores"] == 1
+    assert result["linked_langfuse_traces"] == 1

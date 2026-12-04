@@ -71,6 +71,7 @@ class EvaluationOrchestrator:
         snap = snapshot(items)
         policy, policy_hash = self._policy_loader(spec.policy_path)
         svc = self._svc()
+        run_started_at = datetime.now(timezone.utc)
 
         await svc.create_run(
             id=spec.run_id,
@@ -98,6 +99,7 @@ class EvaluationOrchestrator:
                     "case_id": case_id,
                     "case_status": "success" if result.status == "success" else "error",
                     "error_code": result.error_code or "",
+                    "execution_id": result.execution_id or "",
                     "trace_id": result.trace_id or "",
                     "latency_ms": result.metrics.get("latency_ms", 0.0),
                     "output": {
@@ -139,6 +141,11 @@ class EvaluationOrchestrator:
             metadata={"evaluation_run_id": spec.run_id, "tenant_id": spec.tenant_id},
             max_concurrency=1,
         )
+        await svc.update_run_external_ids(
+            spec.run_id,
+            experiment_id=experiment.experiment_id,
+            experiment_url=experiment.experiment_url or "",
+        )
 
         await svc.update_run_status(spec.run_id, "COMPLETED", completed_at=datetime.now(timezone.utc))
         forensic = next((case["forensic"] for case in reversed(cases) if case.get("forensic")), {})
@@ -156,6 +163,7 @@ class EvaluationOrchestrator:
                 run_id=spec.run_id,
                 tenant_id=spec.tenant_id,
                 dataset_item_id=case["case_id"],
+                execution_id=case["execution_id"],
                 trace_id=case["trace_id"],
                 case_status=case["case_status"],
                 error_code=case["error_code"],
@@ -184,6 +192,27 @@ class EvaluationOrchestrator:
                 metadata={"evaluation_run_id": spec.run_id},
             )
 
+        linked_scores = 0
+        linked_traces = 0
+        for external_score in self._provider.find_scores_by_metadata(
+            run_id=spec.run_id, name="route_accuracy", since=run_started_at
+        ):
+            external_case_id = str(external_score.metadata.get("evaluation_case_id", ""))
+            internal_case_id = case_ids.get(external_case_id) or (
+                case_ids.get(cases[0]["case_id"]) if cases else None
+            )
+            if internal_case_id is None:
+                continue
+            await svc.link_langfuse_ids(
+                run_id=spec.run_id,
+                case_id=internal_case_id,
+                trace_id=external_score.trace_id or "",
+                langfuse_score_id=external_score.id,
+            )
+            linked_scores += 1
+            if external_score.trace_id:
+                linked_traces += 1
+
         decision = decide(
             policy=policy,
             run_status="COMPLETED",
@@ -202,6 +231,8 @@ class EvaluationOrchestrator:
             "experiment_id": experiment.experiment_id,
             "dataset_sha256": snap["dataset_sha256"],
             "scores": scores,
+            "linked_langfuse_scores": linked_scores,
+            "linked_langfuse_traces": linked_traces,
             "decision": decision.decision,
         }
 
