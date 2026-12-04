@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Mapping
 
 from agent_core.logging import get_logger
@@ -98,9 +98,10 @@ async def create_run(**fields: Any) -> dict[str, Any]:
         fields.get("langfuse_experiment_url", ""),
         fields.get("run_status", "CREATED"),
         _dump(fields.get("metadata_snapshot")),
+        fields.get("created_at") or datetime.now(timezone.utc),
         fields.get("completed_at"),
     )
-    columns = ", ".join(_RUN_FIELDS[:-1])  # created_at 由 DB 默认值填充
+    columns = ", ".join(_RUN_FIELDS)  # created_at 由服务端显式给值，不依赖 DB 默认
     placeholders = ", ".join(["%s"] * len(values))
     row = await _fetchone(f"INSERT INTO evaluation_runs ({columns}) VALUES ({placeholders}) RETURNING *", values)
     return _row(row, _RUN_FIELDS) or {"id": values[0], "run_status": values[16]}
@@ -133,8 +134,9 @@ async def create_case(**fields: Any) -> dict[str, Any]:
         float(fields.get("latency_ms", 0)),
         int(fields.get("attempt", 1)),
         _dump(fields.get("output")),
+        fields.get("created_at") or datetime.now(timezone.utc),
     )
-    columns = ", ".join(_CASE_FIELDS[:-1])
+    columns = ", ".join(_CASE_FIELDS)
     placeholders = ", ".join(["%s"] * len(values))
     row = await _fetchone(f"INSERT INTO evaluation_cases ({columns}) VALUES ({placeholders}) RETURNING *", values)
     return _row(row, _CASE_FIELDS) or {"id": values[0]}
@@ -178,11 +180,12 @@ async def save_gate_result(**fields: Any) -> dict[str, Any]:
         fields.get("policy_version", ""),
         fields["decision"],
         _dump(fields.get("result_detail")),
+        fields.get("created_at") or datetime.now(timezone.utc),
     )
     row = await _fetchone(
         """
-        INSERT INTO evaluation_gate_results (id, tenant_id, run_id, policy_version, decision, result_detail)
-        VALUES (%s,%s,%s,%s,%s,%s) RETURNING *
+        INSERT INTO evaluation_gate_results (id, tenant_id, run_id, policy_version, decision, result_detail, created_at)
+        VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING *
         """,
         values,
     )
