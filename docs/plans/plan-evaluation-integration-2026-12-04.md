@@ -428,7 +428,23 @@ Langfuse 单 project（`agent-platform-126`）、单密钥对；G5 实测确认 
 | 调试期间依次修掉的真实代码缺陷 | 黄金集未进镜像 / dockerignore 排除 / psycopg vs asyncpg / `created_at` 与列数错位 / SDK item 形状 / Score 外键绑定 |
 | 当前部署 rev | `fd68eb97`（运行中）；待正式上线：`63d1bf60`（Score 外键）、`d87911d1`（异常文本） |
 
-**结论**：评测编排、落库、门禁的代码链路已闭合；剩余阻塞是外部 LLM 凭据。修复 ModelScope token 后，用覆盖层复跑 E2E；全绿后只做一次正式构建分发，把 `63d1bf60` / `d87911d1` 上线。
+### 10.7 ModelScope 401 复核与 E2E PASS（2026-12-04）
+
+用户反馈平台仍显示约 300 次调用，因此对 401 做了复核：
+
+| 检查 | 读数 |
+|---|---|
+| Pod 内配置 | `LLM_BASE_URL=https://api-inference.modelscope.cn/v1`、`LLM_MODEL=deepseek-ai/DeepSeek-V4.1-Flash-1017`、`LLM_KEY_LEN=39`、`LLM_ENABLED=True` |
+| `/v1/models`（只读） | HTTP 200、40 个模型，目标模型与 fallback 均在列表 ⇒ **key 有效、模型可用** |
+| 裸 HTTP chat completions | HTTP 200 |
+| 应用内 `build_chat_model().invoke("ping")` | HTTP 200，返回 `pong` |
+| `router.decide_route` 的 function_calling 路径 | HTTP 200，`capability='rag'` |
+
+**定性**：08:48–09:03 E2E 期间的 401 未在 09:13 起的任何复核中复现，属外部/瞬时状态，不是本仓代码或凭据配置失效；用户看到的调用量是真实发生的。
+
+**E2E 复核（覆盖层，6 条样本）**：Run `e2e-5396aef8`，Experiment `6eed634ec82ed17b`，`route_accuracy=1.0`，6 条 case 有 execution_id，门禁 **PASS**，PG score 1 条。待查：PG 的 `execution_id` 与 Langfuse 侧 trace id 尚未建立映射（按 trace_id 查询 score 为 0），需在 Provider 侧按 score metadata 回查并落 `langfuse_trace_id`。
+
+**待上线提交**：`63d1bf60`、`d87911d1`、`5fb75301`（运行中的生产仍是 `fd68eb97`）。无新问题前只做一次正式构建分发，不再逐修复重建。
 
 ## 11. 后续任务（未开工，待开工批准后执行）
 
