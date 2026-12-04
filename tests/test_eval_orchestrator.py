@@ -13,7 +13,7 @@ class _Provider:
 
     async def run_experiment(self, *, data, task, evaluators, **kwargs):
         for entry in data:
-            output = await task(item=entry["input"])
+            output = await task(item=entry)  # 与 Langfuse SDK 一致：传整条 dataset item
             for evaluator in evaluators:
                 self.evaluations.append(
                     evaluator(
