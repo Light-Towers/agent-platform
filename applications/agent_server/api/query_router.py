@@ -10,6 +10,7 @@ from agent_core.runtime.lease import AsyncLease
 from agent_core.tracing import get_request_id, record_request_attributes, user_query_hash
 from agent_runtime.cache import get_cache
 from agent_runtime.db import get_pool
+from agent_runtime.planner.execution_policy import SESSION_WRITE, guard_effect
 from agent_runtime.planner.protocol import PlannerContext
 from agent_runtime.schemas import ADMISSION_ADMITTED, ADMISSION_QUEUED, ADMISSION_REJECTED
 from agent_runtime.workspace_registry import asserted_user_id, resolve_workspace, server_tenant_id
@@ -511,6 +512,8 @@ async def query(
             # Phase 3: 对话历史写回——Planner 协议中立（不持线程语义），由 app 层承担。
             # 与 graph 路径的 checkpoint 持久化行为等价，/history 与 revert 不回退。
             if final_answer and checkpointer is not None:
+                # P0-5：评测态下会话历史写入一律拒绝（Fail Closed）。
+                guard_effect(SESSION_WRITE)
                 await _thread_persist.append_thread(
                     checkpointer,
                     thread_id,
@@ -522,6 +525,7 @@ async def query(
             # 仅对服务端签发且归属匹配的会话生效（session_thread 非空）；
             # 仅当会话 title_source='default' 时写，且写带 CAS，绝不覆盖用户手改。
             if final_answer and session_thread is not None:
+                guard_effect(SESSION_WRITE)
                 await _sessions.maybe_auto_title(
                     pool, req.session_id,
                     org_id=tenant, user_id=asserted_user_id() or "",

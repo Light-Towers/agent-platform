@@ -36,6 +36,7 @@ from agent_core.memory._tenant_gate import _TENANT_UNSET, resolve_tenant
 from agent_runtime.capability_lifecycle import CapabilityLifecycle
 from agent_runtime.episodic_memory import Episode, EpisodeOutcome
 from agent_runtime.memory_recall import text_similarity
+from agent_runtime.planner.execution_policy import MEMORY_WRITE, guard_effect
 
 logger = logging.getLogger(__name__)
 
@@ -209,6 +210,7 @@ class ProceduralMemory:
         tenant_id: str = _TENANT_UNSET,
     ) -> ProceduralEntry:
         """持久化本租户 Capability 定义。"""
+        guard_effect(MEMORY_WRITE)
         tenant = resolve_tenant(tenant_id)
         entry = ProceduralEntry(
             name=name,
