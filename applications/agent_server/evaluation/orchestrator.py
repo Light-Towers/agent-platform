@@ -86,12 +86,12 @@ class EvaluationOrchestrator:
         cases: list[dict[str, Any]] = []
 
         async def task(*, item, **kwargs):
-            case_id = str(item["id"])
+            case_id = _case_id(item)
             context = EvaluationContext(
                 run_id=spec.run_id, case_id=case_id, tenant_id=spec.tenant_id
             )
             result = await self._execution.execute(
-                question=item["question"], context=context
+                question=_question(item), context=context
             )
             cases.append(
                 {
@@ -197,6 +197,30 @@ class EvaluationOrchestrator:
             "scores": scores,
             "decision": decision.decision,
         }
+
+
+def _case_id(item: Mapping[str, Any]) -> str:
+    """Langfuse SDK 把整条 dataset item 传给 task，id 在 input 内。"""
+    payload = item.get("input") if isinstance(item, Mapping) else None
+    if isinstance(payload, Mapping) and "id" in payload:
+        return str(payload["id"])
+    if isinstance(item, Mapping):
+        for key in ("id", "case_id"):
+            if key in item:
+                return str(item[key])
+        metadata = item.get("metadata")
+        if isinstance(metadata, Mapping) and "case_id" in metadata:
+            return str(metadata["case_id"])
+    return "unknown"
+
+
+def _question(item: Mapping[str, Any]) -> str:
+    payload = item.get("input") if isinstance(item, Mapping) else None
+    if isinstance(payload, Mapping) and "question" in payload:
+        return str(payload["question"])
+    if isinstance(item, Mapping) and "question" in item:
+        return str(item["question"])
+    return ""
 
 
 def _expected(items: list[Mapping[str, Any]], case_id: str) -> str:
