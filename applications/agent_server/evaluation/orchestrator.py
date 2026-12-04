@@ -146,8 +146,9 @@ class EvaluationOrchestrator:
                 "forensic": forensic,
             },
         )
+        case_ids: dict[str, str] = {}
         for case in cases:
-            await svc.create_case(
+            created = await svc.create_case(
                 run_id=spec.run_id,
                 tenant_id=spec.tenant_id,
                 dataset_item_id=case["case_id"],
@@ -157,6 +158,8 @@ class EvaluationOrchestrator:
                 latency_ms=case["latency_ms"],
                 output=case["output"],
             )
+            if created:
+                case_ids[case["case_id"]] = str(created["id"])
 
         successful = [case for case in cases if case["case_status"] == "success"]
         accuracy = (
@@ -168,7 +171,7 @@ class EvaluationOrchestrator:
         if cases:
             await svc.record_score(
                 run_id=spec.run_id,
-                case_id=cases[0]["case_id"],
+                case_id=case_ids.get(cases[0]["case_id"], cases[0]["case_id"]),
                 tenant_id=spec.tenant_id,
                 name="route_accuracy",
                 value=accuracy,
