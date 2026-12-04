@@ -24,6 +24,11 @@ from agent_runtime.planner.execution_graph import (
     execute_graph,
     execute_plan,
 )
+from agent_runtime.planner.execution_policy import (
+    EvaluationExecutionPolicy,
+    EvaluationPolicyError,
+    guard_effect,
+)
 from agent_runtime.planner.policy import PlanViolationError, PolicyValidator
 from agent_runtime.planner.protocol import (
     CapabilityCompositionError,
@@ -44,6 +49,8 @@ __all__ = [
     "ExecutionContext",
     "ExecutionGraph",
     "ExecutionState",
+    "EvaluationExecutionPolicy",
+    "EvaluationPolicyError",
     "GraphCycleError",
     "GraphNode",
     "Plan",
@@ -58,4 +65,5 @@ __all__ = [
     "TaskState",
     "execute_graph",
     "execute_plan",
+    "guard_effect",
 ]

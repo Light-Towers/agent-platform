@@ -36,6 +36,7 @@ from typing import Any
 from agent_core.memory._tenant_gate import _TENANT_UNSET, resolve_tenant
 
 from agent_runtime.memory_recall import text_similarity, three_factor_score
+from agent_runtime.planner.execution_policy import MEMORY_WRITE, guard_effect
 from agent_runtime.trajectory.models import TrajectoryRecord
 
 logger = logging.getLogger(__name__)
@@ -316,6 +317,7 @@ class EpisodicMemory:
         tenant 优先取显式传入，其次取 trajectory.tenant_id（_persist_trajectory 已填）。
         两者都缺 → resolve_tenant fail-fast（不落共享 default 桶）。
         """
+        guard_effect(MEMORY_WRITE)
         if not self._extractor.should_extract(trajectory):
             return None
         raw = tenant_id if tenant_id is not _TENANT_UNSET else trajectory.tenant_id

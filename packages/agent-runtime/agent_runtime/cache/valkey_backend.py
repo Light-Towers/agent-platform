@@ -34,6 +34,7 @@ from valkey.exceptions import ResponseError, ValkeyError
 
 from agent_runtime.cache.config import CacheConfig, CacheConfigError, redact_url
 from agent_runtime.circuit_breaker import CircuitBreaker
+from agent_runtime.planner.execution_policy import CACHE_READ, CACHE_WRITE, guard_effect
 
 logger = get_logger(__name__)
 
@@ -269,6 +270,8 @@ class ValkeySemanticCache:
         gray_pct: float = 0.0,
         embedding: Sequence[float] | None = None,
     ) -> CacheHit | None:
+        # P0-5：评测态下的缓存读取由 Policy 决定（router profile 默认禁用）。
+        guard_effect(CACHE_READ)
         if not tenant_id:
             self._runtime_counts["skipped_no_tenant"] += 1
             self._stats.record("miss")
@@ -325,6 +328,8 @@ class ValkeySemanticCache:
         embedding: Sequence[float] | None = None,
         ttl_seconds: int | None = None,
     ) -> None:
+        # P0-5：评测态下禁止写缓存（Fail Closed），生产态零开销放行。
+        guard_effect(CACHE_WRITE)
         if not tenant_id:
             self._runtime_counts["skipped_no_tenant"] += 1
             return
@@ -382,6 +387,7 @@ class ValkeySemanticCache:
         kb_versions: Mapping[str, str] | None = None,
         gray_pct: float = 0.0,
     ) -> None:
+        guard_effect(CACHE_WRITE)
         if not tenant_id:
             self._runtime_counts["skipped_no_tenant"] += 1
             return

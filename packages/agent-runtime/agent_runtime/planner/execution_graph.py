@@ -24,6 +24,7 @@ from agent_core.resilience import ErrorClass, classify_exception
 from agent_runtime.effect_contract import FailureAction, decide_failure_action
 from agent_runtime.forensic import ForensicContext
 from agent_runtime.planner.durability import Checkpoint, FencedWriteError
+from agent_runtime.planner.execution_policy import CHECKPOINT_WRITE, guard_effect
 from agent_runtime.planner.protocol import ExecutionSuspended, Plan, StreamEvent
 from agent_runtime.trajectory.models import TrajectoryRecord
 
@@ -94,6 +95,8 @@ async def _persist_trajectory(
     )
     store = runtime.trajectory_store
     if store is not None:
+        # P0-5：评测态下轨迹落库视为持久化写入，Fail Closed。
+        guard_effect(CHECKPOINT_WRITE)
         await store.save(record)
     runtime.last_trajectory = record
     for hook in runtime.post_execution_hooks:
@@ -416,6 +419,7 @@ async def _run_graph_in_place(
             except ExecutionSuspended as exc:
                 # V3-3: 执行挂起——保存 checkpoint（已完成节点，不含挂起节点）+ 产出 suspended 事件
                 if checkpoint_store is not None and execution_id is not None:
+                    guard_effect(CHECKPOINT_WRITE)
                     try:
                         await checkpoint_store.save(
                             Checkpoint(
@@ -480,6 +484,7 @@ async def _run_graph_in_place(
                     # 捕获并协作式中止，保持 single-active-owner，不降级覆盖新 owner 的
                     # checkpoint。
                     if checkpoint_store is not None and execution_id is not None:
+                        guard_effect(CHECKPOINT_WRITE)
                         try:
                             await checkpoint_store.save(
                                 Checkpoint(

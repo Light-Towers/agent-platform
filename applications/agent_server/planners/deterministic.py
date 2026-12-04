@@ -14,6 +14,7 @@ from typing import Any
 
 from agent_core.guardrails.input_guard import guard_input
 from agent_runtime.planner.context_manager import render_snapshot_prompt
+from agent_runtime.planner.execution_policy import MEMORY_WRITE, guard_effect
 from agent_runtime.planner.protocol import (
     ExecutionContext,
     Plan,
@@ -304,6 +305,8 @@ class DeterministicPlanner(Planner):
                 vl_llm=vl_llm,
             )
             if settings.memory_enabled and runtime.pool is not None:
+                # P0-5：记忆沉淀是写效果；评测态下即使误注入 pool 也必须 Fail Closed。
+                guard_effect(MEMORY_WRITE)
                 facts = None
                 if settings.memory_extraction_enabled and runtime.llm is not None:
                     facts = await extract_memory_facts(runtime.llm, question, answer)

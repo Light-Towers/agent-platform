@@ -17,6 +17,8 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
+from agent_runtime.planner.execution_policy import MEMORY_WRITE, guard_effect
+
 logger = logging.getLogger(__name__)
 
 
@@ -147,6 +149,7 @@ class SemanticMemory:
         metadata: dict[str, Any] | None = None,
     ) -> None:
         """沉淀用户事实（仅 UserSemantic）。"""
+        guard_effect(MEMORY_WRITE)
         if self._user is None:
             return
         await self._user.remember(user_id, content, importance, metadata)

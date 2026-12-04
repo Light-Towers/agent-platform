@@ -28,6 +28,7 @@ from agent_runtime.planner.durability import (
     IdempotencyStore,
     SideEffectStore,
 )
+from agent_runtime.planner.execution_policy import CHECKPOINT_WRITE, guard_effect
 
 logger = logging.getLogger(__name__)
 
@@ -125,6 +126,7 @@ class PgCheckpointStore(CheckpointStore):
         )
 
     async def save(self, checkpoint: Checkpoint) -> None:
+        guard_effect(CHECKPOINT_WRITE)
         # §HA（C3 stale-writer fencing）：version = 已完成节点数，单调递增。
         # ON CONFLICT 下仅当 EXCLUDED.version > 现有 version 才覆盖——旧 owner
         # （completed 较少）的写入被原子拒绝，防止 zombie writer 降级覆盖新 owner 的

@@ -28,6 +28,7 @@ from typing import Any
 from agent_core.memory._tenant_gate import _TENANT_UNSET, resolve_tenant
 
 from agent_runtime.episodic_memory import EpisodicMemory
+from agent_runtime.planner.execution_policy import MEMORY_WRITE, guard_effect
 from agent_runtime.procedural_memory import (
     CandidateCapability,
     ProceduralEntry,
@@ -50,6 +51,8 @@ class EpisodicSink:
         self._ep = episodic_memory
 
     async def __call__(self, trajectory: TrajectoryRecord, runtime: Any) -> None:
+        # P0-5：评测态下记忆沉淀写入一律拒绝（Fail Closed）。
+        guard_effect(MEMORY_WRITE)
         episode = await self._ep.remember(trajectory)
         if episode is not None:
             logger.info(
@@ -81,6 +84,8 @@ class ProceduralSink:
         self._count = 0
 
     async def __call__(self, trajectory: TrajectoryRecord, runtime: Any) -> None:
+        # P0-5：评测态下过程记忆挖掘/写入一律拒绝（Fail Closed）。
+        guard_effect(MEMORY_WRITE)
         self._count += 1
         if self._count < self._interval:
             return
