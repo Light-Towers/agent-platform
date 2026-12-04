@@ -31,7 +31,8 @@ class ExecutionResult:
     status: str
     output: dict[str, Any] = field(default_factory=dict)
     route: str = ""
-    trace_id: str | None = None
+    execution_id: str | None = None
+    trace_id: str | None = None  # 仅外部观测系统的真实 trace id；不拿 execution_id 冒充
     metrics: dict[str, float] = field(default_factory=dict)
     error_code: str | None = None
     forensic: dict[str, Any] = field(default_factory=dict)
@@ -157,7 +158,8 @@ class AgentExecutionAdapter:
                 status="success",
                 output={"answer": answer},
                 route=route,
-                trace_id=execution_id or getattr(trajectory, "execution_id", None),
+                execution_id=execution_id or getattr(trajectory, "execution_id", None),
+                trace_id=None,
                 forensic=getattr(trajectory, "forensic", None) or {},
                 metrics={
                     "latency_ms": round((time.perf_counter() - started) * 1000, 3),

@@ -121,6 +121,41 @@ async def update_run_metadata(run_id: str, metadata_snapshot: dict[str, Any]) ->
     )
 
 
+async def update_run_external_ids(
+    run_id: str,
+    *,
+    experiment_id: str,
+    experiment_url: str,
+) -> None:
+    await _execute(
+        "UPDATE evaluation_runs SET langfuse_experiment_id=%s, langfuse_experiment_url=%s WHERE id=%s",
+        (experiment_id, experiment_url, run_id),
+    )
+
+
+async def link_langfuse_ids(
+    *,
+    run_id: str,
+    case_id: str,
+    trace_id: str,
+    langfuse_score_id: str,
+) -> None:
+    """外部系统的 trace/score id 只由回查到的真实记录写入，不用平台 id 冒充。"""
+    if trace_id:
+        await _execute(
+            "UPDATE evaluation_cases SET trace_id=%s WHERE id=%s",
+            (trace_id, case_id),
+        )
+    await _execute(
+        """
+        UPDATE evaluation_scores
+        SET langfuse_score_id=%s, persist_status='PERSISTED'
+        WHERE run_id=%s AND case_id=%s
+        """,
+        (langfuse_score_id, run_id, case_id),
+    )
+
+
 async def create_case(**fields: Any) -> dict[str, Any]:
     values = (
         fields.get("id") or new_id(),

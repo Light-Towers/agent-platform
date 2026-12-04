@@ -89,6 +89,27 @@ def test_record_score_uses_idempotent_key_and_metadata(monkeypatch):
     assert json.loads(args[-1]) == {"evaluation_run_id": "run-1"}
 
 
+def test_external_ids_are_written_to_their_own_columns(monkeypatch):
+    pool = _FakePool()
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+
+    asyncio.run(
+        service.update_run_external_ids("run-1", experiment_id="exp-1", experiment_url="http://lf/exp/1")
+    )
+    asyncio.run(
+        service.link_langfuse_ids(
+            run_id="run-1", case_id="internal-1", trace_id="lf-trace-1", langfuse_score_id="lf-score-1"
+        )
+    )
+
+    sqls = [sql for sql, _ in pool.calls]
+    assert any("langfuse_experiment_id" in sql and "evaluation_runs" in sql for sql in sqls)
+    assert any("evaluation_cases SET trace_id" in sql for sql in sqls)
+    assert any("langfuse_score_id" in sql and "evaluation_scores" in sql for sql in sqls)
+    assert any("lf-trace-1" in args for _, args in pool.calls)
+    assert any("lf-score-1" in args for _, args in pool.calls)
+
+
 def test_missing_pool_fails_closed(monkeypatch):
     monkeypatch.setattr(service, "get_pool", lambda: None)
     with pytest.raises(RuntimeError, match="连接池不可用"):

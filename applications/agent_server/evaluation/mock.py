@@ -52,5 +52,18 @@ class MockProvider:
             if s.trace_id == trace_id and (name is None or s.name == name)
         ]
 
+    def find_scores_by_metadata(
+        self,
+        *,
+        run_id: str,
+        name: str,
+        since: datetime,
+    ) -> list[ScoreRecord]:
+        return [
+            score
+            for score in self.scores
+            if score.name == name and score.metadata.get("evaluation_run_id") == run_id
+        ]
+
     def get_trace_url(self, *, trace_id: str) -> str | None:
         return f"http://mock/traces/{trace_id}"

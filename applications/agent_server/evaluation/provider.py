@@ -48,4 +48,14 @@ class EvaluationProvider(Protocol):
 
     def get_scores(self, *, trace_id: str, name: str | None = None) -> list[ScoreRecord]: ...
 
+    def find_scores_by_metadata(
+        self,
+        *,
+        run_id: str,
+        name: str,
+        since: datetime,
+    ) -> list[ScoreRecord]:
+        """按 score metadata 回查外部系统记录；trace_id/metadata 只有在拿到真实记录后才有意义。"""
+        ...
+
     def get_trace_url(self, *, trace_id: str) -> str | None: ...

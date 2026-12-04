@@ -81,7 +81,8 @@ def test_execution_adapter_uses_real_planner_shape_with_isolated_runtime():
     assert result.status == "success"
     assert result.output == {"answer": "ok"}
     assert result.route == "rag"
-    assert result.trace_id == "trace-1"
+    assert result.execution_id == "trace-1"
+    assert result.trace_id is None
     assert result.error_code is None
     assert result.metrics["input_tokens"] == 7.0
     assert runtime_kwargs["pool"] is None
@@ -109,4 +110,5 @@ def test_execution_id_is_captured_from_runtime_context():
     result = asyncio.run(
         adapter.execute(question="q", context=EvaluationContext(run_id="run-2", case_id="case-2"))
     )
-    assert result.trace_id == "exec-ctx"
+    assert result.execution_id == "exec-ctx"
+    assert result.trace_id is None
