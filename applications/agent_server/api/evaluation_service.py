@@ -252,7 +252,9 @@ async def list_runs(
         """,
         (tenant_id, status, status, keyword, keyword, keyword, min(max(limit, 1), 200), max(offset, 0)),
     )
-    return [_row(row, _RUN_FIELDS) or {} for row in rows]
+    # psycopg 在此部署返回 tuple：新加的 gate_decision 是第 21 列，必须显式纳入字段表。
+    fields = _RUN_FIELDS + ("gate_decision",)
+    return [_row(row, fields) or {} for row in rows]
 
 
 async def get_cases(run_id: str) -> list[dict[str, Any]]:
