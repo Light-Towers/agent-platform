@@ -121,7 +121,7 @@ class LangfuseProvider:
         # 取真实外部 trace id，再按 trace 回查 score metadata，禁止用平台 id 冒充。
         observations = self._client.api.observations.get_many(
             fields="io,usage",
-            limit=100,
+            limit=500,
             from_start_time=since,
         )
         trace_ids = {
