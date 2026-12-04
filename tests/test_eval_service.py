@@ -90,7 +90,9 @@ def test_record_score_uses_idempotent_key_and_metadata(monkeypatch):
 
 
 def test_list_runs_includes_gate_decision(monkeypatch):
-    pool = _FakePool(rows=[{"id": "run-1", "run_status": "COMPLETED", "gate_decision": "PASS"}])
+    # 现网 psycopg 返回 tuple；新列若不在字段表里会被 zip 截断，这里按真实形状守门。
+    tuple_row = tuple(f"v{i}" for i in range(len(service._RUN_FIELDS))) + ("PASS",)
+    pool = _FakePool(rows=[tuple_row])
     monkeypatch.setattr(service, "get_pool", lambda: pool)
 
     rows = asyncio.run(service.list_runs(tenant_id="admin"))

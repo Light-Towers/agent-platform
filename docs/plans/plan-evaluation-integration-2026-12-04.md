@@ -485,7 +485,7 @@ Langfuse 单 project（`agent-platform-126`）、单密钥对；G5 实测确认 
 | Spec | `docs/specs/spec-evaluation-integration-2026-12-04.md` 已存在并同步最终状态 |
 | 审计债 | 6 项已建 GitHub issue #173–#178，下次处理 |
 
-**上线后可用性修正（2026-12-04）**：截图发现列表把完整 git sha / dataset_sha256 直接铺出、且"门禁"列误显样本数，侧边栏也没有入口。已修：`App.vue` 增加 `evaluation.view` 控制的「评估记录」菜单；列表改为短 sha、数据集文件名 + 短摘要、中文状态、`gate_decision` 真实决策与开始时间；后端 `list_runs` 用子查询带出最新门禁决策。前端 lint/typecheck/三门禁与后端 lint/单测均绿。
+**上线后可用性修正（2026-12-04）**：截图发现列表把完整 git sha / dataset_sha256 直接铺出、且"门禁"列误显样本数，侧边栏也没有入口。已修：`App.vue` 增加 `evaluation.view` 控制的「评估记录」菜单；列表改为短 sha、数据集文件名 + 短摘要、中文状态、`gate_decision` 真实决策与开始时间；后端 `list_runs` 用子查询带出最新门禁决策；现网复查又发现 psycopg 返回 tuple 导致第 21 列 `gate_decision` 被 `_RUN_FIELDS` 的 zip 截断，已把字段表补成 `_RUN_FIELDS + ("gate_decision",)` 并用 tuple 形状回归测试守门。前端 lint/typecheck/三门禁与后端 lint/单测均绿。
 
 **结论**：方案内代码任务 T1–T10 与四项收尾（最终上线、Spec、3/6 根因、测试红项）全部关闭。剩余 5 个红项是外部服务不可达，按 live 测试语义应保持失败，不改测试造绿。
 
