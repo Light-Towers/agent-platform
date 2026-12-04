@@ -446,6 +446,32 @@ Langfuse 单 project（`agent-platform-126`）、单密钥对；G5 实测确认 
 
 **待上线提交**：`63d1bf60`、`d87911d1`、`5fb75301`（运行中的生产仍是 `fd68eb97`）。无新问题前只做一次正式构建分发，不再逐修复重建。
 
+### 10.8 跨系统 ID 全局审计与治本改造（2026-12-04）
+
+**同类问题定性**：平台内部 ID 与外部系统 ID 没有独立字段、且 metadata/span 属性被假设会自动跨系统传播。审计覆盖 evaluation、query_router、tracing、forensic、federation、observability，共 10 处相关命中。
+
+**本轮已修（治本）**：
+
+1. `ExecutionResult` 拆成 `execution_id`（平台）与 `trace_id`（外部观测），不再用前者冒充后者。
+2. `evaluation_cases` 写入真实 `execution_id`；外部 `trace_id` 只由回查到的真实记录写入。
+3. Provider 增加 `find_scores_by_metadata`；Langfuse Adapter 两阶段回查（先 observations 取真实 trace id，再按 trace 查 score metadata，需 `fields="details"`）。
+4. Orchestrator 落 `langfuse_experiment_id/url`、`langfuse_score_id`、`langfuse_trace_id`，并在返回值给出关联计数。
+5. `query_router.py` 成本治理改用请求级 `request_usage["pre"] + request_usage["main"]`，消除对 `planner_runtime.last_trajectory`（deterministic planner 恒空）的依赖。
+6. 回归测试覆盖：ID 分离、两阶段回查、外部 ID 分列写入。
+
+**E2E 覆盖层复核**：6 条样本 → `route_accuracy=1.0`、门禁 PASS；回查落库 **3 条 score / 3 条 trace**。直接读 Langfuse API 确认每个 Run 只有 3 条带 score 的 trace（近 5 分钟 18 条 trace / 6 个 Run），所以漏关联不是平台映射 bug，而是 **Langfuse SDK 对 6 条本地样本只产出 3 条带评分的 trace**。该现象登记为待查债，不据此宣称"6/6 外部关联"。
+
+**登记为债（本轮未修，非 D0）**：
+
+| 位置 | 债 |
+|---|---|
+| `query_router.py:373/378/556/561` | `request_id` 实为 session_id 命名，response header 与 body 重复但值不同 |
+| `tracing.py` + `llm.py` | LLM 回调 trace 未绑定 `tenant_id` / `evaluation_run_id`；未验证写回可读 |
+| `applications/agent_federation/api/langfuse_adapter.py` | Federator 自身 `get_trace_url` / `eval` 待实现 |
+| `forensic.py:47-49` | `external_task_receipts` 等外部回执字段定义后未填 |
+| `main.py:510 / execution_graph.py:84-88` | 启动期全局 hook 无条件注入，评估侧靠构造空列表规避，缺单一装配点 |
+| `llm.py:271-274` | 观测 metadata 同步依赖 `setattr(get_settings(), ...)` 与全局单例，非显式配置 |
+
 ## 11. 后续任务（未开工，待开工批准后执行）
 
 | # | 任务 | 交付 / 验收 | 依赖 |
