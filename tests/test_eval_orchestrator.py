@@ -25,7 +25,7 @@ class _Provider:
                 )
         return ExperimentRef(experiment_id="exp-1", experiment_url="http://lf/exp/1")
 
-    def find_scores_by_metadata(self, *, run_id, name, since):
+    async def find_scores_by_metadata(self, *, run_id, name, since, expected_count=0, timeout_seconds=30):
         return [
             ScoreRecord(
                 id="lf-score-1",

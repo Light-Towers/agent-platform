@@ -110,18 +110,14 @@ class LangfuseProvider:
             for score in (response.data or [])
         ]
 
-    def find_scores_by_metadata(
-        self,
-        *,
-        run_id: str,
-        name: str,
-        since: datetime,
+    def _query_scores_by_metadata(
+        self, *, run_id: str, name: str, since: datetime
     ) -> list[ScoreRecord]:
         # Score 对象不暴露 trace_id（实测 5.3.0 / 4.57.0），只能先从 observations
         # 取真实外部 trace id，再按 trace 回查 score metadata，禁止用平台 id 冒充。
         observations = self._client.api.observations.get_many(
             fields="io,usage",
-            limit=500,
+            limit=100,
             from_start_time=since,
         )
         trace_ids = {
@@ -151,6 +147,29 @@ class LangfuseProvider:
                     )
                 )
         return records
+
+    async def find_scores_by_metadata(
+        self,
+        *,
+        run_id: str,
+        name: str,
+        since: datetime,
+        expected_count: int = 0,
+        timeout_seconds: float = 30.0,
+    ) -> list[ScoreRecord]:
+        """外部 score 异步摄入：有界轮询到期望数量或超时，取到多少算多少。"""
+        deadline = asyncio.get_running_loop().time() + max(timeout_seconds, 0)
+        records: list[ScoreRecord] = []
+        while True:
+            records = await asyncio.to_thread(
+                self._query_scores_by_metadata,
+                run_id=run_id,
+                name=name,
+                since=since,
+            )
+            if len(records) >= expected_count or asyncio.get_running_loop().time() >= deadline:
+                return records
+            await asyncio.sleep(2)
 
     def get_trace_url(self, *, trace_id: str) -> str | None:
         return self._client.get_trace_url(trace_id=trace_id)

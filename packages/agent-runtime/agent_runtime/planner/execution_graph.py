@@ -57,10 +57,12 @@ async def _persist_trajectory(
     # V3-9: 执行级版本指纹（2026-12-04 补齐 provider/policy/Capability 版本映射）
     _model = getattr(runtime.llm, "model", None) if runtime.llm else None
     registry = getattr(runtime, "registry", None)
+    list_capabilities = getattr(registry, "list", None)
+    capabilities = list_capabilities() if callable(list_capabilities) else []
     capability_versions = {
         capability.name: capability.version
-        for capability in (registry.list() if registry is not None else [])
-        if capability.version
+        for capability in capabilities
+        if getattr(capability, "version", None)
     }
     agent_metadata = getattr(agent_ctx, "metadata", None)
     forensic_ctx = ForensicContext(

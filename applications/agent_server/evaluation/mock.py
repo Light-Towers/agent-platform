@@ -52,12 +52,14 @@ class MockProvider:
             if s.trace_id == trace_id and (name is None or s.name == name)
         ]
 
-    def find_scores_by_metadata(
+    async def find_scores_by_metadata(
         self,
         *,
         run_id: str,
         name: str,
         since: datetime,
+        expected_count: int = 0,
+        timeout_seconds: float = 30.0,
     ) -> list[ScoreRecord]:
         return [
             score

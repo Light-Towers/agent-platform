@@ -151,8 +151,17 @@ async def test_plan_uses_rewritten_query_for_route(monkeypatch):
         from agent_server.agent.router import RouteDecision
         return RouteDecision(capability="rag", sub_query=question, reason="test")
 
+    async def _no_l1_hint(_question):
+        return None
+
     monkeypatch.setattr(det_mod, "decide_route", fake_decide_route)
-    monkeypatch.setattr(det_mod, "get_settings", lambda: _settings_with())
+    # 前置条件显式化：L1 短路会吞掉这条指代追问，本用例只验改写文本进入 LLM 路由。
+    monkeypatch.setattr(det_mod, "l1_route_hint_async", _no_l1_hint)
+    monkeypatch.setattr(
+        det_mod,
+        "get_settings",
+        lambda: _settings_with(intent_enabled=True, rewrite_enabled=True),
+    )
 
     planner = DeterministicPlanner()
     plan = await planner.plan(PlannerContext(
