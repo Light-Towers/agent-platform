@@ -476,9 +476,9 @@ Langfuse 单 project（`agent-platform-126`）、单密钥对；G5 实测确认 
 
 | 项 | 读数 |
 |---|---|
-| 提交 | `8c37e3b50f84d570a45ea33cf14e5ad0e27257d9`（分支 `feat/evaluation-integration-2026-12-04`） |
-| 镜像 | `sha256:fffe46fad9de837041e7ef95efc1cadc1b5d156cfd7a7b779f1d76c785db626d`，registry 分发 125/126/241 全通过 |
-| Pod | `agent-platform-778b8686b-tvfvz` Running/Ready，节点 ambari02 |
+| 提交 | `590053737c2472769d7ddcf1766a57ad5b6fea66`（分支 `feat/evaluation-integration-2026-12-04`） |
+| 镜像 | `sha256:4c3f4348ccdda81593ff8053aa75934ebf0698d871e29e3357f6e146b80e5e96`，registry 分发 125/126/241 全通过 |
+| Pod | `agent-platform-f467b9667-zkczb` Running/Ready，节点 ambari02 |
 | E2E Run | `e2e-722731aa`，Experiment `f45782dfdb0506fb`，`route_accuracy=1.0`，门禁 **PASS** |
 | 外部关联 | `linked_langfuse_scores=6`、`linked_langfuse_traces=6`、`trace_count=6`；score metadata 含 `evaluation_run_id` / `evaluation_case_id`，trace URL 可读 |
 | 全量测试 | `1216 passed / 34 skipped / 5 failed`；5 个均为 `skill_live_check` 连 `192.168.100.9:80` 超时（服务不可达，按设计 fail） |
