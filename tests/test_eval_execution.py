@@ -1,4 +1,5 @@
 import asyncio
+import contextvars
 from types import SimpleNamespace
 
 from agent_runtime.capabilities.function import as_function_capability
@@ -87,3 +88,25 @@ def test_execution_adapter_uses_real_planner_shape_with_isolated_runtime():
     assert runtime_kwargs["post_execution_hooks"] == []
     assert [capability.name for capability in runtime_kwargs["registry"].list()] == ["search"]
     assert planner.context.tenant_id == "eval"
+
+
+def test_execution_id_is_captured_from_runtime_context():
+    good = as_function_capability(
+        "search",
+        "read-only search",
+        _noop,
+        effect_contract=EffectContract.read_only("search"),
+    )
+    ctx_var: contextvars.ContextVar = contextvars.ContextVar("eval_ctx", default=None)
+    ctx_var.set(SimpleNamespace(execution_id="exec-ctx"))
+    runtime = SimpleNamespace(last_trajectory=None, _ctx_var=ctx_var)
+    adapter = AgentExecutionAdapter(
+        planner_factory=_Planner,
+        registry_factory=lambda: _Registry([good]),
+        llm_factory=lambda: None,
+        runtime_factory=lambda **kwargs: runtime,
+    )
+    result = asyncio.run(
+        adapter.execute(question="q", context=EvaluationContext(run_id="run-2", case_id="case-2"))
+    )
+    assert result.trace_id == "exec-ctx"

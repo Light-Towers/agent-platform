@@ -128,7 +128,14 @@ class AgentExecutionAdapter:
                     tenant_id=context.tenant_id,
                 )
             )
-            events = [event async for event in planner.execute(plan, runtime)]
+            events: list[Any] = []
+            execution_id: str | None = None
+            async for event in planner.execute(plan, runtime):
+                if execution_id is None:
+                    ctx_var = getattr(runtime, "_ctx_var", None)
+                    ctx = ctx_var.get() if ctx_var is not None else None
+                    execution_id = getattr(ctx, "execution_id", None)
+                events.append(event)
             answer = next(
                 (
                     event.payload.get("text")
@@ -150,7 +157,7 @@ class AgentExecutionAdapter:
                 status="success",
                 output={"answer": answer},
                 route=route,
-                trace_id=getattr(trajectory, "execution_id", None),
+                trace_id=execution_id or getattr(trajectory, "execution_id", None),
                 forensic=getattr(trajectory, "forensic", None) or {},
                 metrics={
                     "latency_ms": round((time.perf_counter() - started) * 1000, 3),
