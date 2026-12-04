@@ -463,14 +463,14 @@ Langfuse 单 project（`agent-platform-126`）、单密钥对；G5 实测确认 
 
 **登记为债（本轮未修，非 D0）**：
 
-| 位置 | 债 |
-|---|---|
-| `query_router.py:373/378/556/561` | `request_id` 实为 session_id 命名，response header 与 body 重复但值不同 |
-| `tracing.py` + `llm.py` | LLM 回调 trace 未绑定 `tenant_id` / `evaluation_run_id`；未验证写回可读 |
-| `applications/agent_federation/api/langfuse_adapter.py` | Federator 自身 `get_trace_url` / `eval` 待实现 |
-| `forensic.py:47-49` | `external_task_receipts` 等外部回执字段定义后未填 |
-| `main.py:510 / execution_graph.py:84-88` | 启动期全局 hook 无条件注入，评估侧靠构造空列表规避，缺单一装配点 |
-| `llm.py:271-274` | 观测 metadata 同步依赖 `setattr(get_settings(), ...)` 与全局单例，非显式配置 |
+| 位置 | 债 | GitHub Issue |
+|---|---|---|
+| `query_router.py:373/378/556/561` | `request_id` 实为 session_id 命名，response header 与 body 重复但值不同 | [#173](https://github.com/Light-Towers/agent-platform/issues/173) |
+| `tracing.py` + `llm.py` | LLM 回调 trace 未绑定 `tenant_id` / `evaluation_run_id`；未验证写回可读 | [#176](https://github.com/Light-Towers/agent-platform/issues/176) |
+| `applications/agent_federation/api/langfuse_adapter.py` | Federator 自身 `get_trace_url` / `eval` 待实现 | [#174](https://github.com/Light-Towers/agent-platform/issues/174) |
+| `forensic.py:47-49` | `external_task_receipts` 等外部回执字段定义后未填 | [#175](https://github.com/Light-Towers/agent-platform/issues/175) |
+| `main.py:510 / execution_graph.py:84-88` | 启动期全局 hook 无条件注入，评估侧靠构造空列表规避，缺单一装配点 | [#177](https://github.com/Light-Towers/agent-platform/issues/177) |
+| `llm.py:271-274` | 观测 metadata 同步依赖 `setattr(get_settings(), ...)` 与全局单例，非显式配置 | [#178](https://github.com/Light-Towers/agent-platform/issues/178) |
 
 ## 11. 后续任务（未开工，待开工批准后执行）
 
