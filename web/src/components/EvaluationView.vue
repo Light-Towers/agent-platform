@@ -34,6 +34,28 @@ function pretty(raw?: string): string {
   try { return JSON.stringify(JSON.parse(raw || '{}'), null, 2) } catch { return raw || '' }
 }
 
+function short(value?: string, width = 8): string {
+  return value ? value.slice(0, width) : '-'
+}
+
+const STATUS_LABELS: Record<string, string> = {
+  CREATED: '已创建', PREPARING: '准备中', RUNNING: '运行中', SCORING: '评分中',
+  COMPLETED: '已完成', ERROR: '出错', TIMEOUT: '超时', CANCELLED: '已取消', INCOMPLETE: '未完成',
+}
+const GATE_LABELS: Record<string, string> = {
+  PASS: '通过', FAIL: '未通过', INCONCLUSIVE: '样本不足', ERROR: '出错', INCOMPLETE: '不完整',
+}
+function statusLabel(value?: string): string {
+  return value ? STATUS_LABELS[value] ?? value : '-'
+}
+function gateLabel(value?: string | null): string {
+  return value ? GATE_LABELS[value] ?? value : '待判定'
+}
+function datasetLabel(item: EvaluationRun): string {
+  const name = item.dataset_path?.split('/').pop()
+  return name ? `${name} · ${short(item.dataset_sha256)}` : short(item.dataset_sha256)
+}
+
 function toggle(id: string) {
   selected.value = selected.value.includes(id)
     ? selected.value.filter((item) => item !== id)
@@ -111,7 +133,7 @@ async function refresh() {
         对比选中的两次运行
       </button>
       <table class="ry-table">
-        <thead><tr><th>选</th><th>Run ID</th><th>Git</th><th>数据集摘要</th><th>状态</th><th>门禁</th></tr></thead>
+        <thead><tr><th>选</th><th>Run ID</th><th>代码版本</th><th>数据集</th><th>样本</th><th>状态</th><th>门禁</th><th>开始时间</th></tr></thead>
         <tbody>
           <tr
             v-for="item in runs"
@@ -127,10 +149,16 @@ async function refresh() {
               >
             </td>
             <td><router-link :to="`/evaluations/${item.id}`">{{ item.id }}</router-link></td>
-            <td>{{ item.git_commit }}</td>
-            <td>{{ item.dataset_sha256 }}</td>
-            <td>{{ item.run_status }}</td>
+            <td :title="item.git_commit">
+              {{ short(item.git_commit) }}
+            </td>
+            <td :title="item.dataset_sha256">
+              {{ datasetLabel(item) }}
+            </td>
             <td>{{ item.case_count ?? 0 }} 条</td>
+            <td>{{ statusLabel(item.run_status) }}</td>
+            <td>{{ gateLabel(item.gate_decision) }}</td>
+            <td>{{ item.created_at ? item.created_at.slice(0, 19) : '-' }}</td>
           </tr>
         </tbody>
       </table>

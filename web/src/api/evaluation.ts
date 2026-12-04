@@ -12,6 +12,7 @@ export interface EvaluationRun {
   dataset_sha256?: string
   case_count?: number
   run_status?: string
+  gate_decision?: string | null
   metadata_snapshot?: string
   created_at?: string
   completed_at?: string | null

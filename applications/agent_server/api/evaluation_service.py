@@ -241,10 +241,14 @@ async def list_runs(
 ) -> list[dict[str, Any]]:
     rows = await _fetchall(
         """
-        SELECT * FROM evaluation_runs
-        WHERE tenant_id=%s AND (%s::text IS NULL OR run_status=%s)
-          AND (%s::text IS NULL OR id ILIKE '%%' || %s || '%%' OR dataset_path ILIKE '%%' || %s || '%%')
-        ORDER BY created_at DESC LIMIT %s OFFSET %s
+        SELECT r.*, (
+            SELECT g.decision FROM evaluation_gate_results g
+            WHERE g.run_id = r.id ORDER BY g.created_at DESC LIMIT 1
+        ) AS gate_decision
+        FROM evaluation_runs r
+        WHERE r.tenant_id=%s AND (%s::text IS NULL OR r.run_status=%s)
+          AND (%s::text IS NULL OR r.id ILIKE '%%' || %s || '%%' OR r.dataset_path ILIKE '%%' || %s || '%%')
+        ORDER BY r.created_at DESC LIMIT %s OFFSET %s
         """,
         (tenant_id, status, status, keyword, keyword, keyword, min(max(limit, 1), 200), max(offset, 0)),
     )

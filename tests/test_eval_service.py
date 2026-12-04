@@ -89,6 +89,16 @@ def test_record_score_uses_idempotent_key_and_metadata(monkeypatch):
     assert json.loads(args[-1]) == {"evaluation_run_id": "run-1"}
 
 
+def test_list_runs_includes_gate_decision(monkeypatch):
+    pool = _FakePool(rows=[{"id": "run-1", "run_status": "COMPLETED", "gate_decision": "PASS"}])
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+
+    rows = asyncio.run(service.list_runs(tenant_id="admin"))
+
+    assert "gate_decision" in pool.calls[0][0]
+    assert rows[0]["gate_decision"] == "PASS"
+
+
 def test_external_ids_are_written_to_their_own_columns(monkeypatch):
     pool = _FakePool()
     monkeypatch.setattr(service, "get_pool", lambda: pool)
