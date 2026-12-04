@@ -1,14 +1,22 @@
 # -*- coding: utf-8 -*-
-"""评测运行记录服务（migration 023 的独占读写层）。
+"""评测运行记录服务（migration 023 + 024 的独占读写层）。
 
 只存平台侧归属与门禁判决；Experiment/Trace/Score 正文在 Langfuse。
 连接池与 agent_server 其余模块共用 psycopg AsyncConnectionPool（**不是 asyncpg**），
 无连接时显式报错，不静默返回空结果。
+
+P0-2 完整性纪律：
+
+* ``evaluation_scores`` 只写逐 Case Score；Run 汇总写 ``evaluation_run_metrics``。
+* NaN / Infinity / 缺失值一律拒绝，不落 0。
+* ``link_langfuse_ids`` 返回真实更新行数；错绑/重复/空关联按数据完整性错误处理。
+* 详情类接口全部要求显式 tenant_id——跨租户访问返回空/404，不靠调用方"记得传"。
 """
 
 from __future__ import annotations
 
 import json
+import math
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Mapping
@@ -23,17 +31,43 @@ _RUN_FIELDS = (
     "case_count", "case_order_hash", "schema_version", "parser_version", "config_version",
     "evaluator_config_version", "policy_version", "policy_hash", "langfuse_experiment_id",
     "langfuse_experiment_url", "run_status", "metadata_snapshot", "created_at", "completed_at",
+    "evidence_status",  # 024：ADD COLUMN 追加在末尾，SELECT * 的列序必须同步
 )
 _CASE_FIELDS = (
     "id", "tenant_id", "run_id", "dataset_item_id", "execution_id", "trace_id", "case_status",
     "error_code", "latency_ms", "attempt", "output", "created_at",
+    "forensic_snapshot",  # 024：同上，追加在末尾
 )
 _SCORE_FIELDS = (
     "id", "tenant_id", "run_id", "case_id", "name", "value", "metric_version",
     "evaluator_config_version", "langfuse_score_id", "score_id", "scored_at",
     "persist_status", "metadata",
 )
+_METRIC_FIELDS = (
+    "id", "tenant_id", "run_id", "name", "aggregate_value", "sample_count",
+    "metric_version", "evaluator_config_version", "statistics", "created_at",
+)
 _GATE_FIELDS = ("id", "tenant_id", "run_id", "policy_version", "decision", "result_detail", "created_at")
+
+EVIDENCE_PENDING = "PENDING"
+EVIDENCE_COMPLETE = "COMPLETE"
+EVIDENCE_PARTIAL = "PARTIAL"
+EVIDENCE_ERROR = "ERROR"
+_EVIDENCE_STATUSES = frozenset(
+    {EVIDENCE_PENDING, EVIDENCE_COMPLETE, EVIDENCE_PARTIAL, EVIDENCE_ERROR}
+)
+
+
+class DataIntegrityError(ValueError):
+    """外部 Score 关联/写入违反数据完整性（重复、错绑、空关联、非法数值）。"""
+
+
+class RunPage(list):
+    """保留 list 语义（len / 迭代）的同时携带真实 COUNT，避免 ``total=len(page)`` 假绿。"""
+
+    def __init__(self, items: list[dict[str, Any]], total: int) -> None:
+        super().__init__(items)
+        self.total = total
 
 
 def new_id() -> str:
@@ -61,6 +95,25 @@ def _dump(value: Any) -> str:
     return json.dumps(value or {}, ensure_ascii=False, sort_keys=True)
 
 
+def _finite(value: Any, label: str) -> float:
+    """拒绝 NaN / Infinity / 缺失 / 非数值；绝不静默写 0。"""
+    if value is None or isinstance(value, bool):
+        raise DataIntegrityError(f"{label} 缺失或非数值")
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as exc:
+        raise DataIntegrityError(f"{label} 非数值：{value!r}") from exc
+    if not math.isfinite(number):
+        raise DataIntegrityError(f"{label} 非有限值：{value!r}")
+    return number
+
+
+def _nonempty(value: Any, label: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise DataIntegrityError(f"{label} 不能为空")
+    return value
+
+
 async def _fetchone(sql: str, params: tuple[Any, ...]) -> Any:
     async with _pool().connection() as conn:
         cursor = await conn.execute(sql, params)
@@ -76,6 +129,12 @@ async def _fetchall(sql: str, params: tuple[Any, ...]) -> list[Any]:
 async def _execute(sql: str, params: tuple[Any, ...]) -> None:
     async with _pool().connection() as conn:
         await conn.execute(sql, params)
+
+
+async def _execute_rowcount(sql: str, params: tuple[Any, ...]) -> int:
+    async with _pool().connection() as conn:
+        cursor = await conn.execute(sql, params)
+        return int(cursor.rowcount or 0)
 
 
 async def create_run(**fields: Any) -> dict[str, Any]:
@@ -100,8 +159,9 @@ async def create_run(**fields: Any) -> dict[str, Any]:
         _dump(fields.get("metadata_snapshot")),
         fields.get("created_at") or datetime.now(timezone.utc),
         fields.get("completed_at"),
+        fields.get("evidence_status", EVIDENCE_PENDING),
     )
-    columns = ", ".join(_RUN_FIELDS)  # created_at 由服务端显式给值，不依赖 DB 默认
+    columns = ", ".join(_RUN_FIELDS)  # 列序与字段表必须逐项对齐（含 024 新增列）
     placeholders = ", ".join(["%s"] * len(values))
     row = await _fetchone(f"INSERT INTO evaluation_runs ({columns}) VALUES ({placeholders}) RETURNING *", values)
     return _row(row, _RUN_FIELDS) or {"id": values[0], "run_status": values[16]}
@@ -133,27 +193,78 @@ async def update_run_external_ids(
     )
 
 
+async def update_evidence_status(
+    *, run_id: str, status: str, tenant_id: str | None = None
+) -> int:
+    """独立更新证据完整性状态；返回实际更新行数（0 = run_id/tenant 不匹配）。"""
+    if status not in _EVIDENCE_STATUSES:
+        raise DataIntegrityError(f"未知 evidence_status：{status!r}")
+    sql = "UPDATE evaluation_runs SET evidence_status=%s WHERE id=%s"
+    params: tuple[Any, ...] = (status, run_id)
+    if tenant_id is not None:
+        sql += " AND tenant_id=%s"
+        params += (tenant_id,)
+    return await _execute_rowcount(sql, params)
+
+
 async def link_langfuse_ids(
     *,
     run_id: str,
     case_id: str,
+    tenant_id: str | None = None,
     trace_id: str,
     langfuse_score_id: str,
-) -> None:
-    """外部系统的 trace/score id 只由回查到的真实记录写入，不用平台 id 冒充。"""
+) -> int:
+    """外部 trace/score id 只由真实回查结果写入；返回实际更新的 Score 行数。
+
+    重复/错绑/空关联一律按数据完整性错误抛出，不返回"假绿"的 0。
+    """
+    _nonempty(run_id, "run_id")
+    _nonempty(case_id, "case_id")
+    _nonempty(langfuse_score_id, "langfuse_score_id")
+
+    owner_row = await _fetchone(
+        "SELECT case_id FROM evaluation_scores WHERE run_id=%s AND langfuse_score_id=%s",
+        (run_id, langfuse_score_id),
+    )
+    if owner_row is not None:
+        owner = owner_row[0] if not isinstance(owner_row, Mapping) else owner_row.get("case_id")
+        if str(owner) != str(case_id):
+            raise DataIntegrityError("langfuse_score_id 已关联到其他 Case（错绑）")
+
+    rows = await _fetchall(
+        """
+        SELECT case_id, langfuse_score_id FROM evaluation_scores
+        WHERE run_id=%s AND case_id=%s
+        """,
+        (run_id, case_id),
+    )
+    if len(rows) != 1:
+        raise DataIntegrityError(
+            f"预期的 Case×Metric Score 必须恰好 1 条，实际 {len(rows)} 条"
+        )
+    current = rows[0][1] if not isinstance(rows[0], Mapping) else rows[0].get("langfuse_score_id")
+    if current and str(current) != langfuse_score_id:
+        raise DataIntegrityError("该 Score 已关联其他 langfuse_score_id（重复关联）")
+
     if trace_id:
         await _execute(
-            "UPDATE evaluation_cases SET trace_id=%s WHERE id=%s",
-            (trace_id, case_id),
+            "UPDATE evaluation_cases SET trace_id=%s WHERE id=%s AND run_id=%s",
+            (trace_id, case_id, run_id),
         )
-    await _execute(
-        """
+    sql = """
         UPDATE evaluation_scores
         SET langfuse_score_id=%s, persist_status='PERSISTED'
         WHERE run_id=%s AND case_id=%s
-        """,
-        (langfuse_score_id, run_id, case_id),
-    )
+    """
+    params: tuple[Any, ...] = (langfuse_score_id, run_id, case_id)
+    if tenant_id is not None:
+        sql += " AND tenant_id=%s"
+        params += (tenant_id,)
+    updated = await _execute_rowcount(sql, params)
+    if updated != 1:
+        raise DataIntegrityError(f"外部 Score 关联实际更新 {updated} 行（预期 1）")
+    return updated
 
 
 async def create_case(**fields: Any) -> dict[str, Any]:
@@ -170,6 +281,7 @@ async def create_case(**fields: Any) -> dict[str, Any]:
         int(fields.get("attempt", 1)),
         _dump(fields.get("output")),
         fields.get("created_at") or datetime.now(timezone.utc),
+        _dump(fields.get("forensic_snapshot")),
     )
     columns = ", ".join(_CASE_FIELDS)
     placeholders = ", ".join(["%s"] * len(values))
@@ -178,14 +290,19 @@ async def create_case(**fields: Any) -> dict[str, Any]:
 
 
 async def record_score(**fields: Any) -> None:
+    """只写逐 Case Score；case_id 必填，缺失/NaN/Infinity 一律拒绝。"""
+    case_id = _nonempty(fields.get("case_id"), "case_id")
+    name = _nonempty(fields.get("name"), "name")
+    metric_version = fields.get("metric_version") or "v1"
+    _nonempty(metric_version, "metric_version")
     values = (
         fields.get("id") or new_id(),
-        fields["run_id"],
-        fields["case_id"],
+        _nonempty(fields.get("run_id"), "run_id"),
+        case_id,
         fields.get("tenant_id", ""),
-        fields["name"],
-        float(fields["value"]),
-        fields.get("metric_version", ""),
+        name,
+        _finite(fields.get("value"), "value"),
+        metric_version,
         fields.get("evaluator_config_version", ""),
         fields.get("langfuse_score_id", ""),
         fields.get("score_id") or new_id(),
@@ -199,12 +316,56 @@ async def record_score(**fields: Any) -> None:
             (id, run_id, case_id, tenant_id, name, value, metric_version, evaluator_config_version,
              langfuse_score_id, score_id, scored_at, persist_status, metadata)
         VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,COALESCE(%s, now()),%s,%s)
-        ON CONFLICT (run_id, case_id, name, score_id) DO UPDATE SET
+        ON CONFLICT (run_id, case_id, name, metric_version) DO UPDATE SET
             value=EXCLUDED.value, persist_status=EXCLUDED.persist_status,
-            metadata=EXCLUDED.metadata, langfuse_score_id=EXCLUDED.langfuse_score_id
+            metadata=EXCLUDED.metadata, langfuse_score_id=EXCLUDED.langfuse_score_id,
+            evaluator_config_version=EXCLUDED.evaluator_config_version
         """,
         values,
     )
+
+
+async def create_run_metric(**fields: Any) -> dict[str, Any]:
+    """写 Run 级汇总指标（无 case_id）；非法数值/负样本数/空名称一律拒绝。"""
+    name = _nonempty(fields.get("name"), "name")
+    metric_version = _nonempty(fields.get("metric_version") or "v1", "metric_version")
+    sample_count = fields.get("sample_count", 0)
+    if isinstance(sample_count, bool) or not isinstance(sample_count, int) or sample_count < 0:
+        raise DataIntegrityError(f"sample_count 必须为非负整数：{sample_count!r}")
+    values = (
+        fields.get("id") or new_id(),
+        fields.get("tenant_id", ""),
+        _nonempty(fields.get("run_id"), "run_id"),
+        name,
+        _finite(fields.get("aggregate_value"), "aggregate_value"),
+        sample_count,
+        metric_version,
+        fields.get("evaluator_config_version", ""),
+        _dump(fields.get("statistics")),
+        fields.get("created_at") or datetime.now(timezone.utc),
+    )
+    columns = ", ".join(_METRIC_FIELDS)
+    placeholders = ", ".join(["%s"] * len(values))
+    row = await _fetchone(
+        f"""
+        INSERT INTO evaluation_run_metrics ({columns}) VALUES ({placeholders})
+        ON CONFLICT (run_id, name, metric_version) DO UPDATE SET
+            aggregate_value=EXCLUDED.aggregate_value, sample_count=EXCLUDED.sample_count,
+            evaluator_config_version=EXCLUDED.evaluator_config_version,
+            statistics=EXCLUDED.statistics
+        RETURNING *
+        """,
+        values,
+    )
+    return _row(row, _METRIC_FIELDS) or {"id": values[0], "name": name}
+
+
+async def list_run_metrics(*, run_id: str, tenant_id: str) -> list[dict[str, Any]]:
+    rows = await _fetchall(
+        "SELECT * FROM evaluation_run_metrics WHERE run_id=%s AND tenant_id=%s ORDER BY name, metric_version",
+        (run_id, tenant_id),
+    )
+    return [_row(row, _METRIC_FIELDS) or {} for row in rows]
 
 
 async def save_gate_result(**fields: Any) -> dict[str, Any]:
@@ -227,8 +388,24 @@ async def save_gate_result(**fields: Any) -> dict[str, Any]:
     return _row(row, _GATE_FIELDS) or {"id": values[0], "decision": values[4]}
 
 
-async def get_run(run_id: str) -> dict[str, Any] | None:
-    return _row(await _fetchone("SELECT * FROM evaluation_runs WHERE id=%s", (run_id,)), _RUN_FIELDS)
+async def get_run(*, run_id: str, tenant_id: str) -> dict[str, Any] | None:
+    return _row(
+        await _fetchone(
+            "SELECT * FROM evaluation_runs WHERE id=%s AND tenant_id=%s", (run_id, tenant_id)
+        ),
+        _RUN_FIELDS,
+    )
+
+
+def _run_filters(
+    *, tenant_id: str, status: str | None, keyword: str | None
+) -> tuple[str, tuple[Any, ...]]:
+    where = """
+        WHERE r.tenant_id=%s AND (%s::text IS NULL OR r.run_status=%s)
+          AND (%s::text IS NULL OR r.id ILIKE '%%' || %s || '%%' OR r.dataset_path ILIKE '%%' || %s || '%%')
+    """
+    params: tuple[Any, ...] = (tenant_id, status, status, keyword, keyword, keyword)
+    return where, params
 
 
 async def list_runs(
@@ -238,40 +415,50 @@ async def list_runs(
     offset: int = 0,
     status: str | None = None,
     keyword: str | None = None,
-) -> list[dict[str, Any]]:
+) -> RunPage:
+    where, params = _run_filters(tenant_id=tenant_id, status=status, keyword=keyword)
     rows = await _fetchall(
-        """
+        f"""
         SELECT r.*, (
             SELECT g.decision FROM evaluation_gate_results g
             WHERE g.run_id = r.id ORDER BY g.created_at DESC LIMIT 1
         ) AS gate_decision
         FROM evaluation_runs r
-        WHERE r.tenant_id=%s AND (%s::text IS NULL OR r.run_status=%s)
-          AND (%s::text IS NULL OR r.id ILIKE '%%' || %s || '%%' OR r.dataset_path ILIKE '%%' || %s || '%%')
+        {where}
         ORDER BY r.created_at DESC LIMIT %s OFFSET %s
         """,
-        (tenant_id, status, status, keyword, keyword, keyword, min(max(limit, 1), 200), max(offset, 0)),
+        params + (min(max(limit, 1), 200), max(offset, 0)),
     )
     # psycopg 在此部署返回 tuple：新加的 gate_decision 是第 21 列，必须显式纳入字段表。
     fields = _RUN_FIELDS + ("gate_decision",)
-    return [_row(row, fields) or {} for row in rows]
+    total_row = await _fetchone(
+        f"SELECT COUNT(*) FROM evaluation_runs r {where}", params
+    )
+    total = int(total_row[0] if total_row is not None else 0)
+    return RunPage([_row(row, fields) or {} for row in rows], total)
 
 
-async def get_cases(run_id: str) -> list[dict[str, Any]]:
-    rows = await _fetchall("SELECT * FROM evaluation_cases WHERE run_id=%s ORDER BY created_at", (run_id,))
+async def get_cases(*, run_id: str, tenant_id: str) -> list[dict[str, Any]]:
+    rows = await _fetchall(
+        "SELECT * FROM evaluation_cases WHERE run_id=%s AND tenant_id=%s ORDER BY created_at",
+        (run_id, tenant_id),
+    )
     return [_row(row, _CASE_FIELDS) or {} for row in rows]
 
 
-async def get_scores(run_id: str) -> list[dict[str, Any]]:
-    rows = await _fetchall("SELECT * FROM evaluation_scores WHERE run_id=%s ORDER BY name", (run_id,))
+async def get_scores(*, run_id: str, tenant_id: str) -> list[dict[str, Any]]:
+    rows = await _fetchall(
+        "SELECT * FROM evaluation_scores WHERE run_id=%s AND tenant_id=%s ORDER BY name",
+        (run_id, tenant_id),
+    )
     return [_row(row, _SCORE_FIELDS) or {} for row in rows]
 
 
-async def get_gate(run_id: str) -> dict[str, Any] | None:
+async def get_gate(*, run_id: str, tenant_id: str) -> dict[str, Any] | None:
     return _row(
         await _fetchone(
-            "SELECT * FROM evaluation_gate_results WHERE run_id=%s ORDER BY created_at DESC LIMIT 1",
-            (run_id,),
+            "SELECT * FROM evaluation_gate_results WHERE run_id=%s AND tenant_id=%s ORDER BY created_at DESC LIMIT 1",
+            (run_id, tenant_id),
         ),
         _GATE_FIELDS,
     )

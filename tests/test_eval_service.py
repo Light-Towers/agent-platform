@@ -1,3 +1,5 @@
+"""P0-2：评测服务层的 Case Score / Run Metric 分写与数据完整性门禁。"""
+
 import asyncio
 import json
 from contextlib import asynccontextmanager
@@ -6,10 +8,25 @@ import agent_server.api.evaluation_service as service
 import pytest
 
 
+class _Cursor:
+    def __init__(self, row=None, rows=None, rowcount=1):
+        self._row = row
+        self._rows = rows if rows is not None else []
+        self.rowcount = rowcount
+
+    async def fetchone(self):
+        return self._row
+
+    async def fetchall(self):
+        return self._rows
+
+
 class _FakePool:
-    def __init__(self, *, row=None, rows=None):
+    def __init__(self, *, row=None, rows=None, rowcount=1, responses=None):
         self.row = row
-        self.rows = rows or []
+        self.rows = rows
+        self.rowcount = rowcount
+        self.responses = list(responses or [])
         self.calls: list[tuple[str, tuple]] = []
 
     @asynccontextmanager
@@ -18,19 +35,9 @@ class _FakePool:
 
     async def execute(self, sql, params):
         self.calls.append((sql, params))
-        return _Cursor(self.row, self.rows)
-
-
-class _Cursor:
-    def __init__(self, row, rows):
-        self._row = row
-        self._rows = rows
-
-    async def fetchone(self):
-        return self._row
-
-    async def fetchall(self):
-        return self._rows
+        if self.responses:
+            return self.responses.pop(0)
+        return _Cursor(self.row, self.rows, self.rowcount)
 
 
 def test_create_run_writes_snapshot_and_returns_row(monkeypatch):
@@ -66,9 +73,26 @@ def test_create_run_insert_column_count_matches_values(monkeypatch):
     sql, args = pool.calls[0]
     columns = sql.split("INSERT INTO evaluation_runs (", 1)[1].split(")", 1)[0].split(", ")
     assert len(columns) == sql.count("%s") == len(args)
+    assert "evidence_status" in columns
+    assert "PENDING" in args
 
 
-def test_record_score_uses_idempotent_key_and_metadata(monkeypatch):
+def test_create_case_includes_forensic_snapshot_column(monkeypatch):
+    pool = _FakePool()
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+    asyncio.run(
+        service.create_case(
+            tenant_id="admin", run_id="run-1", forensic_snapshot={"schema_version": "1"}
+        )
+    )
+    sql, args = pool.calls[0]
+    columns = sql.split("INSERT INTO evaluation_cases (", 1)[1].split(")", 1)[0].split(", ")
+    assert "forensic_snapshot" in columns
+    assert len(columns) == sql.count("%s") == len(args)
+    assert json.loads(args[-1])["schema_version"] == "1"
+
+
+def test_record_score_uses_case_metric_identity_and_rejects_nonfinite(monkeypatch):
     pool = _FakePool()
     monkeypatch.setattr(service, "get_pool", lambda: pool)
 
@@ -78,31 +102,181 @@ def test_record_score_uses_idempotent_key_and_metadata(monkeypatch):
             case_id="case-1",
             name="route_accuracy",
             value=1.0,
-            score_id="score-1",
+            metric_version="v1",
             metadata={"evaluation_run_id": "run-1"},
         )
     )
 
     sql, args = pool.calls[0]
-    assert "ON CONFLICT (run_id, case_id, name, score_id)" in sql
-    assert "score-1" in args
+    assert "ON CONFLICT (run_id, case_id, name, metric_version)" in sql
+    assert "v1" in args
     assert json.loads(args[-1]) == {"evaluation_run_id": "run-1"}
 
+    for bad in (float("nan"), float("inf"), None):
+        with pytest.raises(service.DataIntegrityError):
+            asyncio.run(
+                service.record_score(
+                    run_id="run-1", case_id="case-1", name="route_accuracy", value=bad
+                )
+            )
+    with pytest.raises(service.DataIntegrityError):
+        asyncio.run(
+            service.record_score(run_id="run-1", name="route_accuracy", value=1.0)
+        )
 
-def test_list_runs_includes_gate_decision(monkeypatch):
+
+def test_run_metric_write_rejects_bad_values_and_upserts(monkeypatch):
+    pool = _FakePool()
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+
+    created = asyncio.run(
+        service.create_run_metric(
+            tenant_id="admin",
+            run_id="run-1",
+            name="route_accuracy",
+            aggregate_value=0.8,
+            sample_count=6,
+            metric_version="v1",
+            statistics={"matched": 5},
+        )
+    )
+    assert created["name"] == "route_accuracy"
+    sql, args = pool.calls[0]
+    assert "ON CONFLICT (run_id, name, metric_version)" in sql
+    assert "evaluation_run_metrics" in sql
+    assert len(args) == len(service._METRIC_FIELDS)
+
+    for bad in (float("nan"), float("-inf"), None):
+        with pytest.raises(service.DataIntegrityError):
+            asyncio.run(
+                service.create_run_metric(
+                    run_id="run-1", name="route_accuracy", aggregate_value=bad, metric_version="v1"
+                )
+            )
+    with pytest.raises(service.DataIntegrityError):
+        asyncio.run(
+            service.create_run_metric(
+                run_id="run-1", name="route_accuracy", aggregate_value=1.0, sample_count=-1
+            )
+        )
+    with pytest.raises(service.DataIntegrityError):
+        asyncio.run(
+            service.create_run_metric(run_id="run-1", name="", aggregate_value=1.0)
+        )
+
+    asyncio.run(service.list_run_metrics(run_id="run-1", tenant_id="admin"))
+    assert "tenant_id=%s" in pool.calls[-1][0]
+
+
+def test_evidence_status_update_is_independent_and_validated(monkeypatch):
+    pool = _FakePool(rowcount=1)
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+    assert asyncio.run(
+        service.update_evidence_status(
+            run_id="run-1", status=service.EVIDENCE_PARTIAL, tenant_id="admin"
+        )
+    ) == 1
+    assert "evidence_status" in pool.calls[0][0]
+    with pytest.raises(service.DataIntegrityError):
+        asyncio.run(service.update_evidence_status(run_id="run-1", status="OK"))
+
+
+def test_link_langfuse_ids_returns_real_count_and_rejects_bad_binding(monkeypatch):
+    responses = [
+        _Cursor(row=None),                       # 无已绑定 owner
+        _Cursor(rows=[("internal-1", "")]),      # 恰好一条 Case Score
+        _Cursor(rowcount=1),                     # case trace 更新
+        _Cursor(rowcount=1),                     # score 更新
+    ]
+    pool = _FakePool(responses=responses)
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+    assert asyncio.run(
+        service.link_langfuse_ids(
+            run_id="run-1",
+            case_id="internal-1",
+            trace_id="lf-trace-1",
+            langfuse_score_id="lf-score-1",
+        )
+    ) == 1
+
+    # 空关联
+    with pytest.raises(service.DataIntegrityError):
+        asyncio.run(
+            service.link_langfuse_ids(
+                run_id="run-1", case_id="internal-1", trace_id="", langfuse_score_id=""
+            )
+        )
+
+    # 错绑：外部 id 已属于别的 Case
+    wrong = _FakePool(responses=[_Cursor(row=("other-case",))])
+    monkeypatch.setattr(service, "get_pool", lambda: wrong)
+    with pytest.raises(service.DataIntegrityError):
+        asyncio.run(
+            service.link_langfuse_ids(
+                run_id="run-1", case_id="internal-1", trace_id="", langfuse_score_id="lf-score-1"
+            )
+        )
+
+    # 重复：目标 Case 已绑另一个外部 id
+    dup = _FakePool(
+        responses=[_Cursor(row=None), _Cursor(rows=[("internal-1", "lf-score-old")])]
+    )
+    monkeypatch.setattr(service, "get_pool", lambda: dup)
+    with pytest.raises(service.DataIntegrityError):
+        asyncio.run(
+            service.link_langfuse_ids(
+                run_id="run-1", case_id="internal-1", trace_id="", langfuse_score_id="lf-score-1"
+            )
+        )
+
+    # 实际更新 0 行（错租户/错 run）不得假绿
+    zero = _FakePool(
+        responses=[
+            _Cursor(row=None),
+            _Cursor(rows=[("internal-1", "")]),
+            _Cursor(rowcount=0),
+        ]
+    )
+    monkeypatch.setattr(service, "get_pool", lambda: zero)
+    with pytest.raises(service.DataIntegrityError):
+        asyncio.run(
+            service.link_langfuse_ids(
+                run_id="run-1",
+                case_id="internal-1",
+                tenant_id="other-tenant",
+                trace_id="",
+                langfuse_score_id="lf-score-1",
+            )
+        )
+
+
+def test_list_runs_includes_gate_decision_and_real_count(monkeypatch):
     # 现网 psycopg 返回 tuple；新列若不在字段表里会被 zip 截断，这里按真实形状守门。
     tuple_row = tuple(f"v{i}" for i in range(len(service._RUN_FIELDS))) + ("PASS",)
-    pool = _FakePool(rows=[tuple_row])
+    pool = _FakePool(
+        responses=[_Cursor(rows=[tuple_row]), _Cursor(row=(17,))]
+    )
     monkeypatch.setattr(service, "get_pool", lambda: pool)
 
     rows = asyncio.run(service.list_runs(tenant_id="admin"))
 
     assert "gate_decision" in pool.calls[0][0]
     assert rows[0]["gate_decision"] == "PASS"
+    assert len(rows) == 1
+    assert rows.total == 17
+    assert "COUNT(*)" in pool.calls[1][0]
 
 
 def test_external_ids_are_written_to_their_own_columns(monkeypatch):
-    pool = _FakePool()
+    pool = _FakePool(
+        responses=[
+            _Cursor(rowcount=1),  # update_run_external_ids
+            _Cursor(row=None),
+            _Cursor(rows=[("internal-1", "")]),
+            _Cursor(rowcount=1),
+            _Cursor(rowcount=1),
+        ]
+    )
     monkeypatch.setattr(service, "get_pool", lambda: pool)
 
     asyncio.run(
@@ -122,7 +296,24 @@ def test_external_ids_are_written_to_their_own_columns(monkeypatch):
     assert any("lf-score-1" in args for _, args in pool.calls)
 
 
+@pytest.mark.parametrize(
+    "fn",
+    [
+        lambda: service.get_run(run_id="run-1", tenant_id="admin"),
+        lambda: service.get_cases(run_id="run-1", tenant_id="admin"),
+        lambda: service.get_scores(run_id="run-1", tenant_id="admin"),
+        lambda: service.get_gate(run_id="run-1", tenant_id="admin"),
+    ],
+)
+def test_detail_queries_require_and_apply_tenant_filter(monkeypatch, fn):
+    pool = _FakePool()
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+    asyncio.run(fn())
+    assert "tenant_id=%s" in pool.calls[0][0]
+    assert "admin" in pool.calls[0][1]
+
+
 def test_missing_pool_fails_closed(monkeypatch):
     monkeypatch.setattr(service, "get_pool", lambda: None)
     with pytest.raises(RuntimeError, match="连接池不可用"):
-        asyncio.run(service.get_run("run-1"))
+        asyncio.run(service.get_run(run_id="run-1", tenant_id="admin"))
