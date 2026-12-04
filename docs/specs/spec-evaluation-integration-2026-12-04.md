@@ -2,6 +2,7 @@
 
 > 类型：Spec（做什么 / 为什么 / 验收），对应 Plan `docs/plans/plan-evaluation-integration-2026-12-04.md` 与 ADR-0018。
 > 状态：已实现并部署（2026-12-04，最终 rev `8c37e3b5`，镜像 `sha256:fffe46fa...`；现网 E2E 6/6 关联、PASS）。
+> P0 增强：本 Spec 的「结果可信性」由 `docs/plans/plan-evaluation-integrity-p0-2026-12-04.md`（v2）补齐；§6 记录已冻结的 P0-0 决策与本 Spec 的对齐关系。
 
 ## 1. 问题
 
@@ -27,13 +28,14 @@
 6. **平台可见**：admin 能在页面看到任务列表、详情、失败样本、Trace 跳转与两次实验对比。
 7. **CI 不受影响**：`make eval` 不依赖 Langfuse，退出码语义不变；CLI 与实验共用同一评分函数。
 8. **保留期**：评估数据保留 3 个月，由平台侧清理；Langfuse OSS 无自动保留策略。
-9. **启用受控**：`evaluation_enabled` 默认关，打开后才暴露 `POST /evaluations`。
+9. **启用受控**：`POST /evaluations` 仅在 `evaluation_enabled=True` 时暴露。当前部署态为 **`evaluation_enabled=True`（用户明确要求打开，非默认回退值）**；如需恢复默认关，是一行配置反转（见 `config.py` 注释与部署清单）。"默认关"是配置项初始设计值，不等于当前生产部署态。
 
 ## 4. 明确不做
 
 - Agent 版本管理与发布审批；自动阻断发布。
 - 平台内 Dataset CRUD 与 LLM 标注后台（Dataset 真值在 git，标注在 Langfuse）。
-- LLM-as-a-Judge、Hosted Dataset、多 run 趋势图、跨租户评估、trace 级租户属性（实测不可行）。
+- LLM-as-a-Judge、Hosted Dataset、多 run 趋势图、trace 级租户属性（实测不可行）。
+- 跨租户**联合**评估（一次 Run 跨多个租户取样）；租户隔离本身是 P0 必做项（见 §6），详情/样本/分数/门禁接口必须按 tenant 过滤。
 - 自动删除超期数据（先人工 SOP，删除需审批）。
 
 ## 5. 验收证据
@@ -43,3 +45,20 @@
 - lint：全仓 ruff 与架构门禁绿；前端 lint / typecheck / tokens / UI / 事件门禁绿。
 - 现网：`EVALUATION_ENABLED=True`、镜像 GIT_REV 一致、`/health` 正常、四表存在、`/evaluations` 路由已注册（401）。
 - 全量测试：1209 passed / 34 skipped / 7 red；红项为 5 个外网超时与 2 个既有环境期望冲突，未消除、不宣称全绿。
+
+## 6. P0-0 决策冻结对齐（由 Plan §1 同步）
+
+> 来源：`docs/plans/plan-evaluation-integrity-p0-2026-12-04.md` §1，已冻结。本节只做 Spec 对齐，不引入新语义。
+
+| 冻结决策 | 对 Spec 的影响 |
+|---|---|
+| Quality Profile：默认 `router_quality_profile`，Safety 不在此 Profile 必需指标内 | 评测默认语义为 **Router Quality PASS**，不得对外称完整 Agent 质量通过；完整 `full_agent_profile` 可要求 Safety 但本轮不实现评测器 |
+| Safety Evaluator：本轮不建完整评测器；只定义 `safety_status` 接口与 Profile 开关 | `safety_status` = `PASS/FAIL/NOT_RUN/ERROR`；不得默认 `PASS`；router profile 中 `NOT_RUN` 不阻塞，`full_agent_profile` 中 `NOT_RUN` → INCONCLUSIVE |
+| Run Status 与 Gate Status 分离 | Run 只反映 Agent 执行（COMPLETED/INCOMPLETE/ERROR）；外部 score 超时不改 Run，只让 `evidence_status=PARTIAL`、Gate=INCONCLUSIVE |
+| Score Completeness：按 `Case × Metric` 精确关联校验 | 非仅数量比较；缺项 → INCONCLUSIVE，重复/错绑 → 数据完整性 ERROR |
+| Metric 唯一键 `(run_id, case_id, name, metric_version)`；外部 `langfuse_score_id` 在 run 内唯一；Run Metric 独立表 | `evaluation_scores` 只存 Case Score（`case_id` 非空）；`evaluation_run_metrics` 只存 Run Metric（无 `case_id`） |
+| ExecutionPolicy：缺失/不可验证时 Fail Closed，评测失败，不允许降级为生产模式 | 评测模式零 Memory/Cache/Session/Checkpoint 写入；Policy 丢失时评测 Run 进 ERROR，不静默降级 |
+| Tenant Isolation：`run_id` 全局唯一 + `UNIQUE(tenant_id, id)`；所有子表 `(tenant_id, run_id)` 复合外键 | 详情/样本/分数/门禁接口统一 tenant 过滤；跨租户访问 404/统一拒绝 |
+| Fingerprint：Run / Evaluator / Case 三层；规范化 JSON；禁止密钥进入 hash 输入 | 服务端生成三层指纹，忽略请求中的 `config_fingerprint`；metadata_snapshot 禁止含 API Key/Token/密码 |
+| `evaluation_enabled=True`（用户明确要求打开） | 与 §3.9 一致，当前为已打开的部署态，修正注释与部署说明即可 |
+| 分支：继续当前 `feat/evaluation-integration-2026-12-04` | 按提交粒度回滚，不另开分支 |
