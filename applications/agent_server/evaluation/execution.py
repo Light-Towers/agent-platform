@@ -34,6 +34,7 @@ class ExecutionResult:
     trace_id: str | None = None
     metrics: dict[str, float] = field(default_factory=dict)
     error_code: str | None = None
+    forensic: dict[str, Any] = field(default_factory=dict)
 
 
 def _default_planner() -> Any:
@@ -150,6 +151,7 @@ class AgentExecutionAdapter:
                 output={"answer": answer},
                 route=route,
                 trace_id=getattr(trajectory, "execution_id", None),
+                forensic=getattr(trajectory, "forensic", None) or {},
                 metrics={
                     "latency_ms": round((time.perf_counter() - started) * 1000, 3),
                     "input_tokens": float(getattr(trajectory, "total_tokens", 0) or 0),

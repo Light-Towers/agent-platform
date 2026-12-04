@@ -160,6 +160,7 @@ class HealthResponse(BaseHealthResponse):
     control_plane: bool = Field(False, description="ControlPlane 是否已装配（随 scheduler 一同）")
     cost_governance: bool = Field(False, description="CostGovernance 是否已装配")
     forensic: bool = Field(False, description="轨迹/取证存储（trajectory_store）是否已装配")
+    git_rev: str = Field(default="", description="部署镜像对应的完整 git 提交（构建注入，非 /health 静态版本）")
     # 语义检索真值灯：backend 为实际类型名，real=False 即"退化成按字面比对"（MockEmbedder）。
     # 覆盖面必须写清：本灯描述的是 RAG/记忆检索这条 resolve_provider() 路径；
     # 意图路由（agent_core.intent.classifier）自己 `LocalEmbedder()` 直连，既不看

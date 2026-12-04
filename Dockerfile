@@ -152,6 +152,7 @@ COPY --from=web-builder /web/dist ./web/dist
 # 构建脚本传 --build-arg GIT_REV=$(git rev-parse HEAD)，写入 OCI label + 容器内文件，
 # 取证时可 docker run --rm <img> cat /srv/agent-platform/GIT_REV 回查镜像对应提交。
 ARG GIT_REV=unknown
+ENV GIT_REV=${GIT_REV}
 LABEL org.opencontainers.image.revision=${GIT_REV}
 RUN echo "${GIT_REV}" > /srv/agent-platform/GIT_REV
 

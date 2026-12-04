@@ -235,6 +235,10 @@ class Settings(BaseLLMSettings):
     # POST /evaluations 创建入口。数据集真值仍在 git，Langfuse 只做实验与评分存储。
     evaluation_enabled: bool = True
 
+    # 部署版本：Dockerfile 把 build-arg GIT_REV 同时写成 ENV 与容器内文件，
+    # 这里由 pydantic-settings 从 ENV 读取；未设置时为空，不伪造版本。
+    git_rev: str = ""
+
     # V3-6 Layer B: 大 payload 外部化（opt-in，默认关）。开启后 checkpoint 的 completed 里
     # 超阈值的节点结果落到 blob store，JSONB 只留 reference（缺口 7）。
     # enabled=true 时必须同时给 dir，否则启动即 fail-fast（见 main._build_payload_externalizer）。

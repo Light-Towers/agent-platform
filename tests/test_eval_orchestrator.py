@@ -51,6 +51,9 @@ class _Service:
     async def update_run_status(self, run_id, status, **kwargs):
         self.statuses.append((run_id, status))
 
+    async def update_run_metadata(self, run_id, metadata_snapshot):
+        self.runs[-1]["metadata_snapshot"] = metadata_snapshot
+
     async def create_case(self, **fields):
         self.cases.append(fields)
 

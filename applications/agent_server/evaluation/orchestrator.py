@@ -101,6 +101,7 @@ class EvaluationOrchestrator:
                     "trace_id": result.trace_id or "",
                     "latency_ms": result.metrics.get("latency_ms", 0.0),
                     "output": {"answer": result.output.get("answer", ""), "route": result.route},
+                    "forensic": result.forensic,
                 }
             )
             return {
@@ -136,6 +137,15 @@ class EvaluationOrchestrator:
         )
 
         await svc.update_run_status(spec.run_id, "COMPLETED", completed_at=datetime.now(timezone.utc))
+        forensic = next((case["forensic"] for case in reversed(cases) if case.get("forensic")), {})
+        await svc.update_run_metadata(
+            spec.run_id,
+            {
+                "git_commit": spec.git_commit,
+                "config_fingerprint": spec.config_fingerprint,
+                "forensic": forensic,
+            },
+        )
         for case in cases:
             await svc.create_case(
                 run_id=spec.run_id,
