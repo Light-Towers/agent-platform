@@ -61,6 +61,11 @@ class _FakeScores:
         )
 
 
+class _FakeObservations:
+    def get_many(self, **kwargs):
+        return SimpleNamespace(data=[SimpleNamespace(trace_id="trace-1")])
+
+
 class _FakeClient:
     def __init__(self) -> None:
         self.scores_api = _FakeScores()
@@ -70,7 +75,7 @@ class _FakeClient:
 
     @property
     def api(self):
-        return SimpleNamespace(scores=self.scores_api)
+        return SimpleNamespace(scores=self.scores_api, observations=_FakeObservations())
 
     def run_experiment(self, **kwargs):
         self.experiment_kwargs = kwargs
@@ -126,6 +131,7 @@ def test_langfuse_adapter_delegates_with_required_fields():
         run_id="run-1", name="route_accuracy", since=ts
     )
     assert client.scores_api.kwargs["fields"] == "details"
-    assert "from_timestamp" in client.scores_api.kwargs
+    assert client.scores_api.kwargs["trace_id"] == "trace-1"
     assert len(found) == 1
+    assert found[0].trace_id == "trace-1"
     assert found[0].metadata == {"evaluation_run_id": "run-1"}

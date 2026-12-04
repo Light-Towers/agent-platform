@@ -117,28 +117,39 @@ class LangfuseProvider:
         name: str,
         since: datetime,
     ) -> list[ScoreRecord]:
-        response = self._client.api.scores.get_many(
-            name=name,
-            from_timestamp=since,
-            fields="details",
+        # Score 对象不暴露 trace_id（实测 5.3.0 / 4.57.0），只能先从 observations
+        # 取真实外部 trace id，再按 trace 回查 score metadata，禁止用平台 id 冒充。
+        observations = self._client.api.observations.get_many(
+            fields="io,usage",
             limit=100,
+            from_start_time=since,
         )
+        trace_ids = {
+            str(observation.trace_id)
+            for observation in (observations.data or [])
+            if getattr(observation, "trace_id", None)
+        }
         records: list[ScoreRecord] = []
-        for score in response.data or []:
-            metadata = dict(getattr(score, "metadata", None) or {})
-            if metadata.get("evaluation_run_id") != run_id:
-                continue
-            dump = score.model_dump() if hasattr(score, "model_dump") else {}
-            external_trace_id = getattr(score, "trace_id", None) or dump.get("trace_id")
-            records.append(
-                ScoreRecord(
-                    id=str(score.id),
-                    name=str(score.name),
-                    value=float(score.value),
-                    trace_id=str(external_trace_id) if external_trace_id else None,
-                    metadata=metadata,
-                )
+        for trace_id in trace_ids:
+            response = self._client.api.scores.get_many(
+                trace_id=trace_id,
+                name=name,
+                fields="details",
+                limit=100,
             )
+            for score in response.data or []:
+                metadata = dict(getattr(score, "metadata", None) or {})
+                if metadata.get("evaluation_run_id") != run_id:
+                    continue
+                records.append(
+                    ScoreRecord(
+                        id=str(score.id),
+                        name=str(score.name),
+                        value=float(score.value),
+                        trace_id=trace_id,
+                        metadata=metadata,
+                    )
+                )
         return records
 
     def get_trace_url(self, *, trace_id: str) -> str | None:
