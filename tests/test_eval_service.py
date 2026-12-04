@@ -1,5 +1,6 @@
 import asyncio
 import json
+from contextlib import asynccontextmanager
 
 import agent_server.api.evaluation_service as service
 import pytest
@@ -11,20 +12,36 @@ class _FakePool:
         self.rows = rows or []
         self.calls: list[tuple[str, tuple]] = []
 
-    async def fetchrow(self, sql, *args):
-        self.calls.append((sql, args))
-        return self.row
+    @asynccontextmanager
+    async def connection(self):
+        yield self
 
-    async def fetch(self, sql, *args):
-        self.calls.append((sql, args))
-        return self.rows
+    async def execute(self, sql, params):
+        self.calls.append((sql, params))
+        return _Cursor(self.row, self.rows)
 
-    async def execute(self, sql, *args):
-        self.calls.append((sql, args))
+
+class _Cursor:
+    def __init__(self, row, rows):
+        self._row = row
+        self._rows = rows
+
+    async def fetchone(self):
+        return self._row
+
+    async def fetchall(self):
+        return self._rows
 
 
 def test_create_run_writes_snapshot_and_returns_row(monkeypatch):
-    pool = _FakePool()
+    snapshot = {"capabilities": {"rag": "v1"}}
+    pool = _FakePool(
+        row={
+            "id": "run-1",
+            "run_status": "CREATED",
+            "metadata_snapshot": json.dumps(snapshot, ensure_ascii=False, sort_keys=True),
+        }
+    )
     monkeypatch.setattr(service, "get_pool", lambda: pool)
 
     result = asyncio.run(
@@ -32,7 +49,7 @@ def test_create_run_writes_snapshot_and_returns_row(monkeypatch):
             tenant_id="admin",
             git_commit="abc123",
             dataset_sha256="sha",
-            metadata_snapshot={"capabilities": {"rag": "v1"}},
+            metadata_snapshot=snapshot,
         )
     )
 
@@ -60,7 +77,7 @@ def test_record_score_uses_idempotent_key_and_metadata(monkeypatch):
     sql, args = pool.calls[0]
     assert "ON CONFLICT (run_id, case_id, name, score_id)" in sql
     assert "score-1" in args
-    assert json.loads(args[-2]) == {"evaluation_run_id": "run-1"}
+    assert json.loads(args[-1]) == {"evaluation_run_id": "run-1"}
 
 
 def test_missing_pool_fails_closed(monkeypatch):
