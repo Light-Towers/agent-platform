@@ -100,7 +100,7 @@ async def create_run(**fields: Any) -> dict[str, Any]:
         _dump(fields.get("metadata_snapshot")),
         fields.get("completed_at"),
     )
-    columns = ", ".join(_RUN_FIELDS)
+    columns = ", ".join(_RUN_FIELDS[:-1])  # created_at 由 DB 默认值填充
     placeholders = ", ".join(["%s"] * len(values))
     row = await _fetchone(f"INSERT INTO evaluation_runs ({columns}) VALUES ({placeholders}) RETURNING *", values)
     return _row(row, _RUN_FIELDS) or {"id": values[0], "run_status": values[16]}

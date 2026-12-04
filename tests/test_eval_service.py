@@ -59,6 +59,15 @@ def test_create_run_writes_snapshot_and_returns_row(monkeypatch):
     assert json.loads(result["metadata_snapshot"])["capabilities"] == {"rag": "v1"}
 
 
+def test_create_run_insert_column_count_matches_values(monkeypatch):
+    pool = _FakePool()
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+    asyncio.run(service.create_run(tenant_id="admin"))
+    sql, args = pool.calls[0]
+    columns = sql.split("INSERT INTO evaluation_runs (", 1)[1].split(")", 1)[0].split(", ")
+    assert len(columns) == sql.count("%s") == len(args)
+
+
 def test_record_score_uses_idempotent_key_and_metadata(monkeypatch):
     pool = _FakePool()
     monkeypatch.setattr(service, "get_pool", lambda: pool)
