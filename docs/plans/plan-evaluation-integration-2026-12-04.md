@@ -415,6 +415,21 @@ Langfuse 单 project（`agent-platform-126`）、单密钥对；G5 实测确认 
 | 验收 | Pod 内 `EVALUATION_ENABLED=True`、`GIT_REV=a04c46f9...`；`/health` = healthy、`langfuse_enabled/ready=true`、`langfuse_ui_url=http://192.168.100.241:3000`；`/evaluations` 与 `/evaluations/nonexistent` 均 401（路由已注册，未带凭据）；迁移四表 `evaluation_runs/cases/scores/gate_results` 全部存在 |
 | 未做 | 未 push 远端；未在现网用 admin 凭据发起真实 `POST /evaluations`（端到端 Run 仍待联调）；T9 删除动作仍需审批 |
 
+### 10.6 端到端 Run 取证（2026-12-04，覆盖层调试）
+
+为避免每个代码修复都触发一轮镜像构建，改用**调试覆盖层**：把最新 Python 文件临时放到 Pod 的 `/tmp`，E2E 脚本按路径加载，不碰已安装代码；验证通过后再做一次正式构建分发。前端按用户建议走本地 dev server，不进镜像循环。
+
+| 项 | 读数 |
+|---|---|
+| 结构化链路 | 真实 Run `e2e-dce49807`：Experiment `0fddaab5e842c1c4`；15 条 case 落库、1 条 `route_accuracy` score 落库、gate 落库 |
+| 门禁行为 | `INCOMPLETE`，原因「存在未成功执行的样本」（15/15 error），**没有假绿** |
+| 执行失败根因 | 15/15 `EXECUTION_ERROR`，异常文本 `OpenAIAuthenticationError: 401 ... valid ModelScope token is supplied` ⇒ **现网 LLM 凭据失效**，不是评测代码问题 |
+| Trace | `trace_count=0`：Agent 执行在模型调用阶段即失败，尚未产生可关联的 execution/trace id；待凭据修复后复验 |
+| 调试期间依次修掉的真实代码缺陷 | 黄金集未进镜像 / dockerignore 排除 / psycopg vs asyncpg / `created_at` 与列数错位 / SDK item 形状 / Score 外键绑定 |
+| 当前部署 rev | `fd68eb97`（运行中）；待正式上线：`63d1bf60`（Score 外键）、`d87911d1`（异常文本） |
+
+**结论**：评测编排、落库、门禁的代码链路已闭合；剩余阻塞是外部 LLM 凭据。修复 ModelScope token 后，用覆盖层复跑 E2E；全绿后只做一次正式构建分发，把 `63d1bf60` / `d87911d1` 上线。
+
 ## 11. 后续任务（未开工，待开工批准后执行）
 
 | # | 任务 | 交付 / 验收 | 依赖 |
