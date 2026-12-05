@@ -146,6 +146,12 @@ class GraphPlanner(Planner):
             tenant_id=plan.tenant_id,
             llm=runtime.llm,
             last_snapshot=plan.last_snapshot,
+            # P0-5：re-plan 复用当前执行的副作用策略，避免评测态在重规划时丢失。
+            execution_policy=(
+                ctx.execution_policy
+                if ctx is not None
+                else getattr(runtime, "execution_policy", None)
+            ),
         )
         # 执行期重规划：PolicyValidator 拒绝（非法图）时，有限次重新规划而非无限 loop
         for attempt in range(self._max_execution_replans + 1):
