@@ -122,6 +122,16 @@ class EvaluationExecutionPolicy:
             raise EvaluationPolicyError("allowed_effects 必须是 frozenset")
         self.__post_init__()
 
+    def validate_evaluation(self) -> None:
+        """评测入口专用校验：生产策略不得冒充评测策略。
+
+        ``allows()`` 对非评测模式一律放行是生产语义；一旦评测 scope 已激活，
+        传入 production policy 就等于绕过写隔离。此处在入口处直接拒绝。
+        """
+        self.validate()
+        if not self.evaluation_mode:
+            raise EvaluationPolicyError("评测执行不接受 evaluation_mode=False 的生产策略")
+
     def allows(self, effect: str) -> bool:
         if not self.evaluation_mode:
             return True
@@ -186,7 +196,8 @@ def evaluation_scope(
         yield
         return
     if policy is not None:
-        policy.validate()
+        # 评测 scope 一旦标记，就只能持有评测策略；production policy 注入即 Fail Closed。
+        policy.validate_evaluation()
     active_token = _evaluation_active.set(True)
     policy_token = _policy_var.set(policy)
     try:
@@ -204,6 +215,16 @@ async def evaluation_async_scope(
         yield
 
 
+def require_evaluation_policy(
+    policy: EvaluationExecutionPolicy | None,
+) -> EvaluationExecutionPolicy:
+    """评测入口取策略的唯一合法形状：None / 生产策略都 Fail Closed。"""
+    if policy is None:
+        raise EvaluationPolicyError("评测执行缺少 ExecutionPolicy（Fail Closed）")
+    policy.validate_evaluation()
+    return policy
+
+
 def guard_effect(
     effect: str, *, policy: EvaluationExecutionPolicy | None = None
 ) -> None:
@@ -215,9 +236,10 @@ def guard_effect(
     if not _evaluation_active.get():
         return
     effective = policy if policy is not None else _policy_var.get()
-    if effective is None or not effective.allows(effect):
+    # 评测态下 production policy 不是"默认放行"，而是越权：直接 Fail Closed。
+    if effective is None or not effective.evaluation_mode or not effective.allows(effect):
         raise EvaluationPolicyError(
-            f"评测执行拒绝副作用 {effect!r}：Policy 缺失或未放行（Fail Closed）"
+            f"评测执行拒绝副作用 {effect!r}：Policy 缺失/生产策略/未放行（Fail Closed）"
         )
 
 
@@ -234,6 +256,7 @@ __all__ = [
     "EvaluationPolicyError",
     "bind_policy",
     "current_policy",
+    "require_evaluation_policy",
     "evaluation_async_scope",
     "evaluation_scope",
     "guard_effect",

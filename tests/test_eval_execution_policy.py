@@ -168,7 +168,7 @@ def test_capability_guard_rejects_undeclared_capability_in_evaluation():
     asyncio.run(_run())
 
 
-def test_graph_planner_execution_policy_is_propagated_from_runtime():
+def test_runtime_execution_policy_is_propagated_to_execution_context():
     runtime = PlannerRuntime(registry=None, execution_policy=EvaluationExecutionPolicy.for_evaluation())
 
     async def _run():
@@ -183,6 +183,55 @@ def test_graph_planner_execution_policy_is_propagated_from_runtime():
         assert is_evaluation_active() is False
 
     asyncio.run(_run())
+
+
+def test_graph_planner_evaluation_mode_blocks_trajectory_and_memory_writes():
+    """真实 GraphPlanner 边界：评测模式下轨迹落库与 Memory hook 都被拒绝。"""
+    from agent_runtime.capabilities.function import as_function_capability
+    from agent_runtime.capabilities.registry import CapabilityRegistry
+    from agent_runtime.effect_contract import EffectContract
+    from agent_runtime.planner.protocol import PlannerContext
+    from agent_server.planners.graph import GraphPlanner
+
+    writes: list[str] = []
+
+    class _TrajectoryStore:
+        async def save(self, record):
+            writes.append("trajectory")
+
+    class _MemorySink:
+        async def __call__(self, record, runtime):
+            writes.append("memory")
+
+    async def _search(**kwargs):
+        return "ok"
+
+    registry = CapabilityRegistry()
+    registry.register(
+        as_function_capability(
+            "search", "web search", _search,
+            effect_contract=EffectContract.read_only("search"),
+        )
+    )
+    policy = EvaluationExecutionPolicy.for_evaluation()
+    planner = GraphPlanner(registry=registry)
+    runtime = PlannerRuntime(
+        registry=registry,
+        execution_policy=policy,
+        trajectory_store=_TrajectoryStore(),
+        post_execution_hooks=[_MemorySink()],
+    )
+    ctx = PlannerContext(question="搜索 web", execution_policy=policy)
+
+    async def _run():
+        plan = await planner.plan(ctx)
+        assert plan.graph is not None
+        async for _ in planner.execute(plan, runtime, ctx):
+            pass
+
+    with pytest.raises(EvaluationPolicyError):
+        asyncio.run(_run())
+    assert writes == []
 
 
 def test_adapter_builds_explicit_policy_and_passes_it_to_runtime_and_planner():
@@ -214,6 +263,37 @@ def test_adapter_builds_explicit_policy_and_passes_it_to_runtime_and_planner():
 
 async def _noop_execute(plan, runtime):
     yield SimpleNamespace(type="answer", payload={"text": "ok"})
+
+
+def test_production_policy_cannot_bypass_evaluation_guard():
+    """评测态注入生产策略（allows 全放行）必须 Fail Closed，而非绕过写隔离。"""
+    production = EvaluationExecutionPolicy.production()
+    with evaluation_scope(None, required=True):
+        with pytest.raises(EvaluationPolicyError):
+            guard_effect(MEMORY_WRITE, policy=production)
+    with pytest.raises(EvaluationPolicyError):
+        with evaluation_scope(production, required=True):
+            pass
+
+
+def test_adapter_rejects_injected_production_policy():
+    adapter = AgentExecutionAdapter(
+        planner_factory=lambda: (_ for _ in ()).throw(AssertionError("不得进入生产执行")),
+        registry_factory=lambda: SimpleNamespace(list=lambda: []),
+        llm_factory=lambda: None,
+        runtime_factory=lambda **_: SimpleNamespace(),
+    )
+    result = asyncio.run(
+        adapter.execute(
+            question="q",
+            context=EvaluationContext(
+                run_id="r", case_id="c",
+                execution_policy=EvaluationExecutionPolicy.production(),
+            ),
+        )
+    )
+    assert result.status == "error"
+    assert result.error_code == "EVALUATION_POLICY_ERROR"
 
 
 def test_adapter_fails_closed_on_invalid_policy():
