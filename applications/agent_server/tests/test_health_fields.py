@@ -23,7 +23,8 @@ NEW_FIELDS = (
     "embedding_backend", "embedding_real", "planner",
     "guard_enabled", "auth_enabled", "identity_mode",
     # Langfuse 两盏灯（方案 plan-langfuse-wiring §2.2）：enabled=配置意愿，ready=真装配。
-    "langfuse_enabled", "langfuse_ready",
+    # langfuse_ui_url 随评测集成加入（部署清单 §4.3 要求可见）；git_rev 是构建期固化版本。
+    "langfuse_enabled", "langfuse_ready", "langfuse_ui_url", "git_rev",
     # 语义缓存（ADR-0013 C）：backend=实际后端，ready=连得上，reason=降级原因（已脱敏）。
     # stats=命中率与分账计数（Stage 4 判据「命中率可在 health 读到」；契约模型固定形状，
     # 取数是纯内存读，不在探针路径发命令）。
