@@ -94,6 +94,8 @@ make eval-probe
 - [ ] `/evaluations` 路由已注册（未带凭据 401，不是 404）
 - [ ] 迁移 023 四表存在：`evaluation_runs/cases/scores/gate_results`
 - [ ] 迁移 024 对象存在：`evaluation_runs.evidence_status`、`evaluation_cases.forensic_snapshot`、`evaluation_run_metrics` 表；`evaluation_scores` 唯一键为 `(run_id, case_id, name, metric_version)`，外部 Score ID 在 run 内非空唯一
+- [ ] 024 up 前置检查（新唯一键比 023 严）：执行前只读查询确认存量没有重复 `(run_id, case_id, name, metric_version='')`；若有重复需先人工清理，不要靠改迁移绕过
+- [ ] `eval/gate_policy.json` 的 `safety.required=false`：默认 `router_quality_profile` 不要求 Safety；`full_agent_profile` 由 Gate 的 `SAFETY_REQUIRED_PROFILES` 强制要求，与配置文件无关
 - [ ] `list_runs.total` 来自独立 COUNT；详情/样本/分数/门禁端点带 tenant 过滤
 - [ ] admin 侧边栏有「评估记录」入口；非 admin 不可见
 - [ ] 列表列：短版本、数据集名+短摘要、中文状态、真实门禁决策、开始时间
