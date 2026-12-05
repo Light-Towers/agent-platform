@@ -268,6 +268,12 @@ class DeterministicPlanner(Planner):
                             images=images,
                             intent=plan.intent,              # P3-9: re-plan 继承意图/改写，观测连续
                             rewritten_query=plan.rewritten_query,
+                            # P0-5：re-plan 不得丢副作用策略（评测态降级成生产态即 Fail Closed 失效）
+                            execution_policy=(
+                                ctx.execution_policy
+                                if ctx is not None
+                                else getattr(runtime, "execution_policy", None)
+                            ),
                         )
                     )
                     # re-plan 新建的 Plan 不携带原快照，回填避免丢失（WS-2）
