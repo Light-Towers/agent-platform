@@ -20,7 +20,12 @@ _TABLES = (
     "evaluation_cases",
     "evaluation_scores",
     "evaluation_gate_results",
+    "evaluation_run_metrics",  # 024
 )
+_EXPECTED_COLUMNS = {
+    ("evaluation_runs", "evidence_status"),
+    ("evaluation_cases", "forensic_snapshot"),
+}
 
 
 async def _probe() -> int:
@@ -52,7 +57,18 @@ async def _probe() -> int:
         found = [item[0] for item in await cursor.fetchall()]
         print("TABLES", found)
         if len(found) != len(_TABLES):
-            print("FAIL: 023 迁移表不完整")
+            print("FAIL: 023/024 迁移表不完整")
+            return 1
+
+        cursor = await conn.execute(
+            "SELECT table_name, column_name FROM information_schema.columns "
+            "WHERE table_schema='public' ORDER BY table_name, column_name"
+        )
+        columns = {(item[0], item[1]) for item in await cursor.fetchall()}
+        missing_columns = sorted(_EXPECTED_COLUMNS - columns)
+        print("COLUMNS_024", sorted(_EXPECTED_COLUMNS))
+        if missing_columns:
+            print(f"FAIL: 024 新增列缺失 {missing_columns}")
             return 1
 
     rows = await service.list_runs(tenant_id=settings.default_tenant_id, limit=1)

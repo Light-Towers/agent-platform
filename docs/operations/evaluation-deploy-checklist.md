@@ -93,6 +93,8 @@ make eval-probe
 - [ ] `/health`：`langfuse_enabled/ready=true`、`langfuse_ui_url` 可见
 - [ ] `/evaluations` 路由已注册（未带凭据 401，不是 404）
 - [ ] 迁移 023 四表存在：`evaluation_runs/cases/scores/gate_results`
+- [ ] 迁移 024 对象存在：`evaluation_runs.evidence_status`、`evaluation_cases.forensic_snapshot`、`evaluation_run_metrics` 表；`evaluation_scores` 唯一键为 `(run_id, case_id, name, metric_version)`，外部 Score ID 在 run 内非空唯一
+- [ ] `list_runs.total` 来自独立 COUNT；详情/样本/分数/门禁端点带 tenant 过滤
 - [ ] admin 侧边栏有「评估记录」入口；非 admin 不可见
 - [ ] 列表列：短版本、数据集名+短摘要、中文状态、真实门禁决策、开始时间
 - [ ] 详情/对比页能打开；样本 Trace 链接可点
@@ -101,7 +103,9 @@ make eval-probe
 
 - [ ] 真实 Run 跑完（不只用 mock）
 - [ ] `linked_langfuse_scores` / `linked_langfuse_traces` 与 case 数一致（异步摄入用有界轮询，不伪造）
-- [ ] 门禁决策符合预期；失败样本有可读异常文本
+- [ ] 门禁决策符合预期；任何 PASS 都有完整证据链：`evidence_status=COMPLETE`、逐 Case×Metric Score 无缺失/重复/错绑、三层指纹可复现且不含密钥
+- [ ] Safety=NOT_RUN 只在 `router_quality_profile` 下不阻塞；对外表述为「Router Quality PASS」
+- [ ] 失败样本有可读异常文本
 - [ ] 评分 metadata 含 `evaluation_run_id` / `evaluation_case_id`，`fields="details"` 可读回
 
 ## 5. 证据留档
