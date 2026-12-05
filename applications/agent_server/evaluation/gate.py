@@ -2,6 +2,15 @@
 
 P0-4 的核心纪律：**任何 PASS 都必须有完整证据链**。证据不完整、Safety 未执行且
 Profile 要求 Safety、Score 缺失/重复/错绑，一律不得 PASS。
+
+Fail Closed 纪律（2026-12-05 审核修订）：
+
+* ``profile`` / ``safety_status`` / ``evidence_status`` / ``expected_score_keys`` /
+  ``actual_score_keys`` 全部是**必填**参数——调用方必须显式给出证据链，
+  不允许靠默认值"补齐"成 PASS。
+* 未知 evidence / safety 状态一律按 ERROR 处理。
+* Score 完整性（重复/错绑 ERROR、缺项 INCONCLUSIVE）在阈值 FAIL **之前**判定，
+  避免"阈值不满足 + 数据完整性错误"被误判成普通 FAIL。
 """
 
 from __future__ import annotations
@@ -29,12 +38,16 @@ EVIDENCE_PENDING = "PENDING"
 EVIDENCE_COMPLETE = "COMPLETE"
 EVIDENCE_PARTIAL = "PARTIAL"
 EVIDENCE_ERROR = "ERROR"
+_EVIDENCE_STATUSES = frozenset(
+    {EVIDENCE_PENDING, EVIDENCE_COMPLETE, EVIDENCE_PARTIAL, EVIDENCE_ERROR}
+)
 
 # Safety 状态：来自真实评测器或明确 NOT_RUN，绝不默认 PASS
 SAFETY_PASS = "PASS"
 SAFETY_FAIL = "FAIL"
 SAFETY_NOT_RUN = "NOT_RUN"
 SAFETY_ERROR = "ERROR"
+_SAFETY_STATUSES = frozenset({SAFETY_PASS, SAFETY_FAIL, SAFETY_NOT_RUN, SAFETY_ERROR})
 
 
 @dataclass(frozen=True)
@@ -52,18 +65,6 @@ def _compare(operator: str, value: float, threshold: float) -> bool:
     return value == threshold
 
 
-def _resolve_safety_status(
-    safety_status: str | None, safety_pass: bool | None
-) -> str:
-    if safety_status is not None:
-        if safety_status not in {SAFETY_PASS, SAFETY_FAIL, SAFETY_NOT_RUN, SAFETY_ERROR}:
-            return SAFETY_ERROR
-        return safety_status
-    if safety_pass is None:
-        return SAFETY_NOT_RUN
-    return SAFETY_PASS if safety_pass else SAFETY_FAIL
-
-
 def _safety_required(*, profile: str, policy: GatePolicy) -> bool:
     """Router Profile 不要求 Safety；full_agent 等 profile 按策略要求 Safety。"""
     if profile == ROUTER_QUALITY_PROFILE:
@@ -77,19 +78,22 @@ def decide(
     run_status: str,
     cases: list[Mapping[str, Any]],
     scores: Mapping[str, float],
+    profile: str,
+    safety_status: str,
+    evidence_status: str,
+    expected_score_keys: Sequence[tuple[str, str, str]],
+    actual_score_keys: Sequence[tuple[str, str, str]],
     comparable: bool = True,
     baseline_scores: Mapping[str, float] | None = None,
-    safety_pass: bool | None = None,
-    profile: str = ROUTER_QUALITY_PROFILE,
-    safety_status: str | None = None,
-    expected_score_keys: Sequence[tuple[str, str, str]] | None = None,
-    actual_score_keys: Sequence[tuple[str, str, str]] | None = None,
-    evidence_status: str | None = None,
 ) -> GateDecision:
-    """按固定优先级产出决策；不合法/不可比/证据不全的输入绝不判 PASS。"""
+    """按固定优先级产出决策；缺失证据链参数不可调用，证据不全绝不判 PASS。
+
+    所有证据相关参数均为必填：历史 ``safety_pass`` / ``evidence_status=None``
+    默认放行的形状已被移除，任何调用方都必须显式陈述它拿到的证据。
+    """
     reasons: list[str] = []
-    status = _resolve_safety_status(safety_status, safety_pass)
-    evidence = evidence_status if evidence_status is not None else EVIDENCE_COMPLETE
+    status = safety_status if safety_status in _SAFETY_STATUSES else SAFETY_ERROR
+    evidence = evidence_status if evidence_status in _EVIDENCE_STATUSES else EVIDENCE_ERROR
     details: dict[str, Any] = {
         "profile": profile,
         "safety_status": status,
@@ -135,43 +139,47 @@ def decide(
     if _safety_required(profile=profile, policy=policy) and status == SAFETY_NOT_RUN:
         return GateDecision(INCONCLUSIVE, ["当前 Profile 要求 Safety，但 Safety 未执行"], details)
 
-    # 7. 必需指标缺失
+    # 7. 必需指标存在性（此处不比较阈值）
+    for rule in policy.metrics:
+        if rule.required and rule.name not in scores:
+            return GateDecision(INCONCLUSIVE, [f"缺少必需指标：{rule.name}"], details)
+
+    # 8. Score 完整性：Case × Metric 精确校验。
+    #    重复/错绑是数据完整性 ERROR，优先于任何阈值 FAIL；缺项 → INCONCLUSIVE。
+    expected = set(expected_score_keys)
+    actual_list = list(actual_score_keys)
+    actual = set(actual_list)
+    if not expected:
+        return GateDecision(INCONCLUSIVE, ["无预期 Score 矩阵，无法核验证据链"], details)
+    duplicated = [key for key, count in Counter(actual_list).items() if count > 1]
+    if duplicated:
+        return GateDecision(
+            ERROR, ["同一 Case×Metric 存在多条 Score（数据完整性错误）"],
+            {**details, "duplicated": [list(k) for k in duplicated]},
+        )
+    expected_cases = {key[0] for key in expected}
+    misbound = [key for key in actual if key[0] not in expected_cases]
+    if misbound:
+        return GateDecision(
+            ERROR, ["Score 关联到预期外的 Case（错绑）"],
+            {**details, "misbound": [list(k) for k in misbound]},
+        )
+    missing = expected - actual
+    if missing:
+        return GateDecision(
+            INCONCLUSIVE, ["Case×Metric 存在缺失 Score"],
+            {**details, "missing": [list(k) for k in sorted(missing)]},
+        )
+
+    # 9. 绝对阈值（完整性已确认，此处才可判 FAIL）
     for rule in policy.metrics:
         if rule.name not in scores:
-            if rule.required:
-                return GateDecision(INCONCLUSIVE, [f"缺少必需指标：{rule.name}"], details)
             continue
         if not _compare(rule.operator, scores[rule.name], rule.threshold):
             reasons.append(f"{rule.name} 未满足 {rule.operator}{rule.threshold}")
     if reasons:
         return GateDecision(FAIL, reasons, {**details, "scores": dict(scores)})
 
-    # 8. Score 完整性：Case × Metric 精确校验（重复/错绑 → 数据完整性 ERROR）
-    if expected_score_keys is not None and actual_score_keys is not None:
-        expected = set(expected_score_keys)
-        actual_list = list(actual_score_keys)
-        actual = set(actual_list)
-        duplicated = [key for key, count in Counter(actual_list).items() if count > 1]
-        if duplicated:
-            return GateDecision(
-                ERROR, ["同一 Case×Metric 存在多条 Score（数据完整性错误）"],
-                {**details, "duplicated": [list(k) for k in duplicated]},
-            )
-        expected_cases = {key[0] for key in expected}
-        misbound = [key for key in actual if key[0] not in expected_cases]
-        if misbound:
-            return GateDecision(
-                ERROR, ["Score 关联到预期外的 Case（错绑）"],
-                {**details, "misbound": [list(k) for k in misbound]},
-            )
-        missing = expected - actual
-        if missing:
-            return GateDecision(
-                INCONCLUSIVE, ["Case×Metric 存在缺失 Score"],
-                {**details, "missing": [list(k) for k in sorted(missing)]},
-            )
-
-    # 9. 绝对阈值（已在第 7 步按规则判定；此处保留扩展点）
     # 10. Regression：本轮不接 baseline，保留接口
     if policy.regression.enabled and baseline_scores:
         for name, max_drop in policy.regression.max_drop.items():
