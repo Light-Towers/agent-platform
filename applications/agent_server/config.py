@@ -231,8 +231,9 @@ class Settings(BaseLLMSettings):
     scheduler_recovery_enabled: bool = False
     scheduler_recovery_max_retries: int = 3
 
-    # Evaluation Integration（opt-in，默认关）：接线不等于启用；打开后才暴露
-    # POST /evaluations 创建入口。数据集真值仍在 git，Langfuse 只做实验与评分存储。
+    # Evaluation Integration：历史上按 opt-in 设计；当前值为 True，是用户明确
+    # 要求打开的部署态，不是"接线即启用"的静默回退。恢复默认关只需改回 False。
+    # 打开后才暴露 POST /evaluations；数据集真值在 git，Langfuse 只做实验与评分存储。
     evaluation_enabled: bool = True
 
     # 部署版本：Dockerfile 把 build-arg GIT_REV 同时写成 ENV 与容器内文件，

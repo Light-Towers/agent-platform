@@ -2,7 +2,8 @@
 """评测端点：创建 Run、列表、详情、样本、分数、门禁决策。
 
 租户取服务端断言；能力码 evaluation.view 仅 admin 拥有。创建入口受
-`evaluation_enabled` 开关控制（默认关），数据集与策略路径固定为 git 内文件。
+`evaluation_enabled` 开关控制；当前部署态为 True（用户明确要求打开），
+不是"默认关"的回退值——恢复默认关是一行配置反转。数据集与策略路径固定为 git 内文件。
 """
 
 from __future__ import annotations
@@ -40,7 +41,8 @@ async def list_evaluations(
     rows = await service.list_runs(
         tenant_id=_tenant(), limit=limit, offset=offset, status=status, keyword=keyword
     )
-    return {"items": rows, "total": len(rows), "page": offset // max(limit, 1) + 1, "limit": limit}
+    # rows.total 来自独立 COUNT(*)，不是当前页长度（P0-2/P0-6）
+    return {"items": rows, "total": rows.total, "page": offset // max(limit, 1) + 1, "limit": limit}
 
 
 @router.post("/evaluations", status_code=202)
@@ -71,6 +73,7 @@ async def create_evaluation(
                 run_id=req.run_id or uuid.uuid4().hex,
                 tenant_id=_tenant(),
                 git_commit=settings.git_rev or req.git_commit,
+                # 兼容旧请求字段；Orchestrator 忽略客户端值，三层指纹一律服务端生成。
                 config_fingerprint=req.config_fingerprint,
                 dataset_path="eval/golden.jsonl",
                 policy_path="eval/gate_policy.json",
@@ -86,7 +89,7 @@ async def get_evaluation(
     _auth=Depends(verify_api_key),
     _feature=Depends(require_feature("evaluation.view")),
 ):
-    row = await service.get_run(run_id)
+    row = await service.get_run(run_id=run_id, tenant_id=_tenant())
     if row is None:
         raise HTTPException(status_code=404, detail="evaluation run not found")
     return row
@@ -98,7 +101,7 @@ async def get_cases(
     _auth=Depends(verify_api_key),
     _feature=Depends(require_feature("evaluation.view")),
 ):
-    rows = await service.get_cases(run_id)
+    rows = await service.get_cases(run_id=run_id, tenant_id=_tenant())
     settings = get_settings()
     provider = None
     if settings.langfuse_enabled:
@@ -127,7 +130,7 @@ async def get_scores(
     _auth=Depends(verify_api_key),
     _feature=Depends(require_feature("evaluation.view")),
 ):
-    return {"items": await service.get_scores(run_id)}
+    return {"items": await service.get_scores(run_id=run_id, tenant_id=_tenant())}
 
 
 @router.get("/evaluations/{run_id}/gate")
@@ -136,7 +139,7 @@ async def get_gate(
     _auth=Depends(verify_api_key),
     _feature=Depends(require_feature("evaluation.view")),
 ):
-    row = await service.get_gate(run_id)
+    row = await service.get_gate(run_id=run_id, tenant_id=_tenant())
     if row is None:
         raise HTTPException(status_code=404, detail="gate decision not found")
     return row
