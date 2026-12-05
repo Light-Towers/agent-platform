@@ -246,6 +246,23 @@ def test_external_score_missing_does_not_change_run_status():
     assert result["decision"] == INCONCLUSIVE
 
 
+def test_provider_lookup_exception_closes_into_evidence_error_and_gate():
+    """Langfuse 回查异常：Run 不动、证据 ERROR、Gate 必须落库且判 ERROR。"""
+    service = _Service()
+    result = asyncio.run(
+        _orchestrator(provider=_Provider(fail=True), service=service).run(
+            items=_items(), spec=_spec()
+        )
+    )
+    assert result["run_status"] == "COMPLETED"  # 外部失败不改 Run
+    assert result["evidence_status"] == EVIDENCE_ERROR
+    assert result["decision"] == ERROR
+    assert service.evidence == [EVIDENCE_ERROR]
+    assert len(service.gates) == 1
+    assert service.gates[0]["decision"] == ERROR
+    assert any("回查异常" in a for a in service.gates[0]["result_detail"]["binding_anomalies"])
+
+
 def test_external_score_duplicate_and_misbind_yield_error():
     duplicate = _Provider(case_ids=["0"] * 6)
     dup_result = asyncio.run(_orchestrator(provider=duplicate).run(items=_items(), spec=_spec()))

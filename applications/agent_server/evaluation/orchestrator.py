@@ -440,13 +440,19 @@ class EvaluationOrchestrator:
         linked_scores = 0
         linked_traces = 0
         binding_anomalies: list[str] = []
-        external_scores = await self._provider.find_scores_by_metadata(
-            run_id=spec.run_id,
-            name="route_accuracy",
-            since=run_started_at,
-            expected_count=len(cases),
-            timeout_seconds=30.0,
-        )
+        # 回查异常必须闭环：Run 状态不动，证据转 ERROR，Gate 照常落库（ERROR）。
+        # 不捕获会让证据停在 PENDING、Gate 不落库、API 只认 ValueError → 500。
+        try:
+            external_scores = await self._provider.find_scores_by_metadata(
+                run_id=spec.run_id,
+                name="route_accuracy",
+                since=run_started_at,
+                expected_count=len(cases),
+                timeout_seconds=30.0,
+            )
+        except Exception as exc:  # noqa: BLE001 —— 外部系统异常一律转证据 ERROR
+            binding_anomalies.append(f"外部 Score 回查异常：{type(exc).__name__}: {exc}")
+            external_scores = []
         linked_case_ids: set[str] = set()
         for external_score in external_scores:
             external_case_id = str(external_score.metadata.get("evaluation_case_id", ""))
