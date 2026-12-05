@@ -17,6 +17,7 @@ from typing import Any, Callable
 from agent_runtime.planner.execution_policy import (
     EvaluationExecutionPolicy,
     evaluation_async_scope,
+    require_evaluation_policy,
 )
 
 from agent_server.evaluation.provider import EvaluationProvider
@@ -129,10 +130,11 @@ class AgentExecutionAdapter:
         def _latency() -> float:
             return round((time.perf_counter() - started) * 1000, 3)
 
-        # P0-5：Policy 缺失/不可验证 → Fail Closed，不进入生产执行路径。
+        # P0-5：Policy 缺失/不可验证/是生产策略 → Fail Closed，不进入生产执行路径。
         try:
-            policy = context.execution_policy or EvaluationExecutionPolicy.for_evaluation()
-            policy.validate()
+            policy = require_evaluation_policy(
+                context.execution_policy or EvaluationExecutionPolicy.for_evaluation()
+            )
         except Exception as exc:  # noqa: BLE001 —— 转成结构化错误，交由 Orchestrator 记 ERROR
             return ExecutionResult(
                 status="error",
