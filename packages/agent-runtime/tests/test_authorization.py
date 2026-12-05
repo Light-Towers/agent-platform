@@ -2,7 +2,7 @@
 
 无网络/无 DB。五格各钉一条会被"顺手改回去"的取舍：
 
-1. §4 矩阵**逐格**：9 个 feature × 3 角色的允许集与方案表一致（改表先改这里）；
+1. §4 矩阵**逐格**：10 个 feature × 3 角色的允许集与方案表一致（改表先改这里）；
 2. 集合关系 admin ⊃ editor ⊃ viewer（增量表是它成立的实现面，反向漂移即红）；
 3. 未知角色 / None → **空集 False**（fail-closed 不抛错；把未知码当 admin 即红）；
 4. D9 兜底**可聚合计数**：unknown/None 每次自增，WARNING 按 (tenant,user) 首次去重
@@ -47,6 +47,9 @@ _MATRIX = {
     "datasource.manage": (True, False, False),
     "execution.control": (True, False, False),
     "human_task.decide": (True, False, False),
+    # Evaluation Integration（2026-12-04）：评审计数据只读面，spec 明确"仅 admin 任务"，
+    # editor / viewer 均无此能力。原 9→10 后本表必须同步，否则枚举漂移测试会红。
+    "evaluation.view": (True, False, False),
 }
 
 
@@ -61,8 +64,8 @@ def test_matrix_matches_plan_table(code, expected):
     )
 
 
-def test_features_enum_is_exactly_nine():
-    """10→9（kb.config 随模板砍除移出）：多一个无消费点的 feature 或少一个都算漂移。"""
+def test_features_enum_is_exactly_ten():
+    """kb.config 移除后 10→9，evaluation.view 随评测集成补回 9→10：每个 feature 必须有消费点。"""
     assert FEATURES == frozenset(_MATRIX), FEATURES ^ frozenset(_MATRIX)
 
 
