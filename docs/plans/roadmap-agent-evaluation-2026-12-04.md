@@ -1,8 +1,8 @@
 # Roadmap：Agent Evaluation 演进路线 — 2026-12-04
 
 > 类型：Roadmap（阶段边界 / 依赖 / 进入条件），不是实施 Plan。
-> 当前状态：**P0 已有详细实施方案；P1/P2/P3 只有方向，尚未形成同等粒度 Plan。**
-> 关联：`docs/plans/plan-evaluation-integrity-p0-2026-12-04.md`。
+> 当前状态：**P0 已有详细实施方案并完成代码与隔离环境验证；P1 已有 Plan（范围已定、待评审冻结）；P2/P3 只有方向。**
+> 关联：`docs/plans/plan-evaluation-integrity-p0-2026-12-04.md`、`docs/plans/plan-evaluation-regression-p1-2026-12-06.md`。
 
 ## 0. 总原则
 
@@ -17,7 +17,7 @@
 | 阶段 | 名称 | 目标 | 当前状态 |
 |---|---|---|---|
 | P0 | 评测完整性与治理基础 | 评测结果可信，能证明一次评测是否真正完成 | **已有详细 Plan，待评审冻结后实施** |
-| P1 | 评测能力闭环与回归体系 | 能发现版本退化、定位问题、驱动改进 | 只有方向，待编制 Plan |
+| P1 | 评测能力闭环与回归体系 | 能发现版本退化、定位问题、驱动改进 | **已有 Plan（`plan-evaluation-regression-p1-2026-12-06.md`），待评审冻结；实施受 P0 放行硬约束** |
 | P2 | 质量治理与发布准入 | 接入 Agent 生命周期，形成发布准入和质量档案 | 只有方向，待编制 Plan |
 | P3 | 在线质量反馈与持续优化 | 离线评测与线上真实质量形成持续闭环 | 长期方向 |
 
@@ -70,8 +70,9 @@
 
 ### 进入条件
 
-- P0 验收通过。
+- P0 验收通过（当前未满足：P0 Plan §9.5 判定 P1 实施放行 = NO）。
 - 编制 `Plan · Evaluation Regression & Capability Closure（P1）`，明确数据模型、验收标准和实施范围。
+  **已编制**：`docs/plans/plan-evaluation-regression-p1-2026-12-06.md`（范围 = 前三项 + 真异步 + Profile 配置化；待评审冻结）。
 
 ### 不做
 
