@@ -24,7 +24,7 @@ bash eval/probes/probe_cluster.sh
 - `agent-platform` / `nl2sql-service` / `postgres` Running。
 - `ks-web`、`ks-milvus`、`ks-mongo`、`ks-neo4j`、valkey 全部 Ready。
 - `knowledge-service-web` 的 EndpointSlice 中 endpoint `ready=true`。
-- `skill_live_check` 依赖的主机（默认 `192.168.100.9:80`）可达；不可达时相关测试应保持失败，不 skip。
+- `skill_live_check` 依赖的主机（默认 `<internal-ip>:80`）可达；不可达时相关测试应保持失败，不 skip。
 
 任何依赖不健康：先记为**环境债**，不要把它算进评测代码问题。
 
