@@ -363,7 +363,7 @@ AgentExecutionAdapter
 | `probe_langfuse.py` = 1 | 无 Langfuse 配置，SDK 版本 / `scores.get_many(fields="details")` / metadata 回读未验证 | 高 |
 | 023 真存量兼容预检 | 仅用构造数据验证迁移防御性；生产存量无重复 / 无跨租户脏数据未证明 | 高 |
 
-**关于 5 个已登记外网超时**：本轮 `make test` 是 0 failed，那 5 个 `skill_live` 超时用例未在当前 HEAD 测试集中触发（`tests/` 与 `applications/` 的 `.py` 中 grep `skill_live|192.168.100.9` 零命中）。既不宣称"仅剩 5 个超时"，也不宣称"全绿无环境债"——34 skipped 是各模块既有 skip 条件。
+**关于 5 个已登记外网超时**：本轮 `make test` 是 0 failed，那 5 个 `skill_live` 超时用例未在当前 HEAD 测试集中触发（`tests/` 与 `applications/` 的 `.py` 中 grep `skill_live|<internal-ip>` 零命中）。既不宣称"仅剩 5 个超时"，也不宣称"全绿无环境债"——34 skipped 是各模块既有 skip 条件。
 
 ### 9.4 证据命令摘要
 
