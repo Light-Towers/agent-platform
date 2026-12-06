@@ -3,6 +3,7 @@
 > 类型：Spec（做什么 / 为什么 / 验收），对应 Plan `docs/plans/plan-evaluation-integration-2026-12-04.md` 与 ADR-0018。
 > 状态：已实现并部署（2026-12-04，最终 rev `8c37e3b5`，镜像 `sha256:fffe46fa...`；现网 E2E 6/6 关联、PASS）。
 > P0 增强：本 Spec 的「结果可信性」由 `docs/plans/plan-evaluation-integrity-p0-2026-12-04.md`（v2）补齐；§6 记录已冻结的 P0-0 决策与本 Spec 的对齐关系。
+> 当前 HEAD（2026-12-06）：`08e8afd84487d5ffb75fc8c145745e480db7cc96`（分支 `feat/evaluation-integration-2026-12-04`）。上面 `8c37e3b5` / 镜像 / 6-of-6 是 **2026-12-04 的历史上线证据**，不是当前 rev 的部署证据；当前 rev 的隔离环境验证见 P0 Plan §9，真实环境部署 / E2E 尚未执行。
 
 ## 1. 问题
 

@@ -353,7 +353,7 @@ Langfuse 单 project（`agent-platform-126`）、单密钥对；G5 实测确认 
 - 2026-12-04：**T10 完成**——新增 `evaluation/orchestrator.py`：固化黄金集内容摘要与顺序摘要、调用真实执行适配器、以 dict 评分结果经 Langfuse Adapter 转换、写 run/case/score/gate 四表并产出五态决策；Case 并发固定 `max_concurrency=1`，不自建调度。2 个单测绿。
 - 2026-12-04：**收尾**——评分实现迁到 `agent_server/evaluation/scoring.py`（`eval/scoring.py` 为兼容壳，消除同名包冲突）；`POST /evaluations` 已接入 Orchestrator，受 `evaluation_enabled` 开关控制（默认关）；Langfuse SDK 同步实验调用改 `asyncio.to_thread`，不阻塞事件循环。全仓 ruff/架构门禁绿，评测单测 20/20 绿，CLI 15/15。
 
-**整体验证**：全仓 `ruff check .` 绿；`scripts/lint_architecture.py` 绿；本轮新增单测 **18/18 绿**；`python eval/run_eval.py` 15/15、退出码 0；前端 lint/typecheck/视觉门禁绿。`pytest tests -q` 全量 **1209 passed / 34 skipped / 7 failed**：5 个 `skill_live_check` 因外网 `192.168.100.9:80` 连接超时；`test_cache_key_uses_original_query_when_wiring_off` 与 `test_plan_uses_rewritten_query_for_route` 单跑均通过、同进程内无法同时通过：前者要求 `intent_enabled/rewrite_enabled` 为默认关（缓存键 intent 必须为空），后者用 `Settings()` 读环境构造对象并期望 `decide_route` 被调用（需要开关打开）。两者对同一环境开关的期望相反，属既有测试设计冲突，不是本轮代码因果；按红线不改测试凑绿，**保留为待查红项**，不得据此宣称全量绿。
+**整体验证**：全仓 `ruff check .` 绿；`scripts/lint_architecture.py` 绿；本轮新增单测 **18/18 绿**；`python eval/run_eval.py` 15/15、退出码 0；前端 lint/typecheck/视觉门禁绿。`pytest tests -q` 全量 **1209 passed / 34 skipped / 7 failed**：5 个 `skill_live_check` 因外网 `<internal-ip>:80` 连接超时；`test_cache_key_uses_original_query_when_wiring_off` 与 `test_plan_uses_rewritten_query_for_route` 单跑均通过、同进程内无法同时通过：前者要求 `intent_enabled/rewrite_enabled` 为默认关（缓存键 intent 必须为空），后者用 `Settings()` 读环境构造对象并期望 `decide_route` 被调用（需要开关打开）。两者对同一环境开关的期望相反，属既有测试设计冲突，不是本轮代码因果；按红线不改测试凑绿，**保留为待查红项**，不得据此宣称全量绿。
 
 ### 10.1 Phase 0 在 241 的实测读数（2026-12-04）
 
@@ -402,7 +402,7 @@ Langfuse 单 project（`agent-platform-126`）、单密钥对；G5 实测确认 
 | 实验 | 方法 | 读数 | 结论 |
 |---|---|---|---|
 | Capability 枚举 | 部署镜像内运行 `agent_server.capabilities.build_registry().list()` | 4 项：`mcp` / `rag` / `search` / `sql`，全部 `permissions=[]`、`effect_contract=None`、`version=None`；生产另注册 `general_qa`（传入 graph 时，`capabilities.py:249-260`）与 `sandbox`（`main.py:448-454`，`code_execution`） | 不能依赖现有声明；T4 必须补只读声明，`mcp` / `sandbox` 默认排除 |
-| Trace URL | SDK `get_trace_url(trace_id=...)`，再本机 `Invoke-WebRequest` | URL = `http://192.168.100.241:3000/project/proj-f1a85c07-f5bb-48df-9962-b5f375b9d75b/traces/5527f0466c6824c87876dcc5235a86e7`；本机 HTTP 200，最终路径未跳转 | 浏览器可达；未带登录态时是应用/登录页，实际查看需 admin 登录 |
+| Trace URL | SDK `get_trace_url(trace_id=...)`，再本机 `Invoke-WebRequest` | URL = `http://<internal-ip>:3000/project/proj-f1a85c07-f5bb-48df-9962-b5f375b9d75b/traces/5527f0466c6824c87876dcc5235a86e7`；本机 HTTP 200，最终路径未跳转 | 浏览器可达；未带登录态时是应用/登录页，实际查看需 admin 登录 |
 
 ### 10.5 现网部署记录（2026-12-04）
 
@@ -410,9 +410,9 @@ Langfuse 单 project（`agent-platform-126`）、单密钥对；G5 实测确认 
 |---|---|
 | 提交 | `a04c46f937f7531d58f74f6387029282e06739e3`（分支 `feat/evaluation-integration-2026-12-04`，由 git bundle 从 241 旧 rev `59dc0ac4` 增量送入） |
 | 构建 | 241 上单镜像 `agent-platform:dev`，IO 守卫 80/6；磁盘 18G 可用、门禁通过；`build rc=0`；A1 探针 `A1 OK langfuse 5.3.0`；镜像内 GIT_REV 回读与提交一致 |
-| 分发 | registry `192.168.100.241:5000`，125 / 126 / 241 三节点均 pull 并打回本地 tag；`crictl` 中两个 ref 同为 `sha256:7a9e0df8b2c89...`，无双 ref 漂移 |
-| 滚动 | 控制面 126 上 `kubectl -n agent-platform rollout restart deploy/agent-platform`；新 Pod `agent-platform-54c5b7fd6b-76rlb` Running/Ready，节点 ambari02，imageID `sha256:7a9e0df8b2c89...` |
-| 验收 | Pod 内 `EVALUATION_ENABLED=True`、`GIT_REV=a04c46f9...`；`/health` = healthy、`langfuse_enabled/ready=true`、`langfuse_ui_url=http://192.168.100.241:3000`；`/evaluations` 与 `/evaluations/nonexistent` 均 401（路由已注册，未带凭据）；迁移四表 `evaluation_runs/cases/scores/gate_results` 全部存在 |
+| 分发 | registry `<internal-ip>:5000`，125 / 126 / 241 三节点均 pull 并打回本地 tag；`crictl` 中两个 ref 同为 `sha256:7a9e0df8b2c89...`，无双 ref 漂移 |
+| 滚动 | 控制面 126 上 `kubectl -n agent-platform rollout restart deploy/agent-platform`；新 Pod `agent-platform-54c5b7fd6b-76rlb` Running/Ready，节点 <internal-node-02>，imageID `sha256:7a9e0df8b2c89...` |
+| 验收 | Pod 内 `EVALUATION_ENABLED=True`、`GIT_REV=a04c46f9...`；`/health` = healthy、`langfuse_enabled/ready=true`、`langfuse_ui_url=http://<internal-ip>:3000`；`/evaluations` 与 `/evaluations/nonexistent` 均 401（路由已注册，未带凭据）；迁移四表 `evaluation_runs/cases/scores/gate_results` 全部存在 |
 | 未做 | 未 push 远端；未在现网用 admin 凭据发起真实 `POST /evaluations`（端到端 Run 仍待联调）；T9 删除动作仍需审批 |
 
 ### 10.6 端到端 Run 取证（2026-12-04，覆盖层调试）
@@ -478,10 +478,10 @@ Langfuse 单 project（`agent-platform-126`）、单密钥对；G5 实测确认 
 |---|---|
 | 提交 | `590053737c2472769d7ddcf1766a57ad5b6fea66`（分支 `feat/evaluation-integration-2026-12-04`） |
 | 镜像 | `sha256:4c3f4348ccdda81593ff8053aa75934ebf0698d871e29e3357f6e146b80e5e96`，registry 分发 125/126/241 全通过 |
-| Pod | `agent-platform-f467b9667-zkczb` Running/Ready，节点 ambari02 |
+| Pod | `agent-platform-f467b9667-zkczb` Running/Ready，节点 <internal-node-02> |
 | E2E Run | `e2e-722731aa`，Experiment `f45782dfdb0506fb`，`route_accuracy=1.0`，门禁 **PASS** |
 | 外部关联 | `linked_langfuse_scores=6`、`linked_langfuse_traces=6`、`trace_count=6`；score metadata 含 `evaluation_run_id` / `evaluation_case_id`，trace URL 可读 |
-| 全量测试 | `1216 passed / 34 skipped / 5 failed`；5 个均为 `skill_live_check` 连 `192.168.100.9:80` 超时（服务不可达，按设计 fail） |
+| 全量测试 | `1216 passed / 34 skipped / 5 failed`；5 个均为 `skill_live_check` 连 `<internal-ip>:80` 超时（服务不可达，按设计 fail） |
 | Spec | `docs/specs/spec-evaluation-integration-2026-12-04.md` 已存在并同步最终状态 |
 | 审计债 | 6 项已建 GitHub issue #173–#178，下次处理 |
 

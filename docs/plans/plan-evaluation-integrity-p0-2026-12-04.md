@@ -4,7 +4,8 @@
 > `docs/specs/spec-evaluation-integration-2026-12-04.md`。
 > 状态：**方案 v2，已并入第二轮架构评审；未开工、未改代码**。
 > 阶段定位：见 `docs/plans/roadmap-agent-evaluation-2026-12-04.md`（P0 详细方案，P1/P2/P3 仅方向）。
-> 基线分支：`feat/evaluation-integration-2026-12-04` @ `604bc1857119d673462e88a49d5c21c6c26c28e2`。
+> 基线分支：`feat/evaluation-integration-2026-12-04` @ `604bc1857119d673462e88a49d5c21c6c26c28e2`（方案冻结时的基线，保留历史）。
+> 当前 HEAD（2026-12-06）：`08e8afd84487d5ffb75fc8c145745e480db7cc96`。隔离环境验证结果见 §9；真实环境部署 / E2E 未执行，P1 实施放行 = NO。
 
 ## 0. 结论与边界
 
@@ -323,3 +324,64 @@ AgentExecutionAdapter
 - 线上问题转样本、标注平台、周期质量评估。
 - 完整 Safety Evaluator 建设。
 - 把知识服务/Milvus 现网依赖问题混进本专项。
+
+## 9. 环境验证证据（2026-12-06，虚拟环境取证）
+
+> 本节记录 **P0 代码在隔离虚拟环境的可验证部分**，不是上线证据。
+> 环境身份：新 Linux 虚拟容器（4c/8g 配额），**不是控制面 126**；无 kubeconfig、内网 125/126/241/9 全不可达。
+> 代码基线：`feat/evaluation-integration-2026-12-04` @ `08e8afd84487d5ffb75fc8c145745e480db7cc96`，工作区干净。
+
+### 9.1 已真实通过（不改业务代码 / 测试断言 / 迁移 SQL）
+
+| 项 | 读数 | 证据 |
+|---|---|---|
+| 前端门禁 | `lint` / `typecheck` / `check-tokens` / `check-events` / `check-ui-consistency` 全 0 | 仓库用 `pnpm-lock.yaml`；`pnpm install --frozen-lockfile` 装齐 pinia 4.1.0 + vue-router 5.5.1 后，此前 281 个 lint/TS2307 级联错误消失 |
+| 后端门禁 | `ruff check .` = 0；`lint_architecture` / `check_tokenizer_equivalence` / `lint_no_local_tokenizer` / `lint_migration_refs` / `lint_graph_state_boundary` 全 0 | 见 §9.4 命令摘要 |
+| 全量测试 | `make test` 10 session 全绿：**4385 passed / 34 skipped / 29 deselected / 0 failed** | 此前唯一失败 `test_history_real_checkpointer.py::TestQueryTenantAssertionT21::test_dev_mode_own_prefixed_thread_passes_gate` 在隔离 PG 起后转绿，该文件 21 passed |
+| DB 行形状探针 | `ROW_TYPE tuple`、`HAS_KEYS False`、`ROW_LEN 2`；非空库 `LIST_RUN_COUNT 1`、`LIST_RUN_KEYS` 22 字段含 `gate_decision`，exit 0 | 证实 psycopg tuple 行形状真实存在，`_RUN_FIELDS + ("gate_decision",)` 映射必要；空库会跳过 gate_decision 检查，故补插匹配 `default_tenant_id` 的临时 run 复验 |
+| 024 隔离库验证 | **28 passed / 0 failed** | schema v24；三对象/9 约束/5 复合外键目标 `(tenant_id,id)`；新唯一键 `(run_id,case_id,name,metric_version)`；`langfuse_score_id` 部分唯一索引空串不参与；023 风格数据可读；重复 identity 与非空重复 score id 被拒；**跨租户 case/score/gate_result/run_metric 四类全部 ForeignKeyViolation 拒绝**；024 down 删新增/保 023 四表/恢复单列外键与原唯一索引/存量可读。临时 `p0verify_` 数据已清理 |
+| Langfuse 后端 | 未验证 | 本地 `.env` 无 LANGFUSE 配置（`enabled=False`、key 长度 0），见 §9.3 |
+
+### 9.2 验证方法的自我修正（避免假通过 / 假失败）
+
+1. `gate_decision` 是 `service.list_runs` 派生字段，不是 `evaluation_runs` 物理列 → 改经 service 回读，而非查 `information_schema.columns`。
+2. 首轮跨租户 score/run_metric 被唯一键 / CHECK 约束先拦截，掩盖外键行为 → 改用独立 `name` + `metric_version`，让 FK 成为唯一失败点后，才测出真实 ForeignKeyViolation。
+3. `LIKE 'p0verify_%'` 的 `%` 被 psycopg 当占位符 → 改用 `starts_with()`。
+4. 空库 `LIST_RUN_COUNT 0` 会跳过 `gate_decision` 检查 → 补插匹配租户的临时 run 后复验。
+
+以上均为验证脚本自身缺陷，修复后重新取证；**未改业务代码、测试断言或迁移 SQL**。
+
+### 9.3 未通过 / 未完成项
+
+| 项 | 性质 | 阻断级别 |
+|---|---|---|
+| `lint_public_mirror.py` = 1（2 违规 + 1 WARN） | 文档携带内网标识未登记：`evaluation-deploy-checklist.md` L27、`plan-evaluation-integration-2026-12-04.md` L356/L405/L413/L415/L484；WARN 是 `docs/adr/0013-semantic-cache-single-track.md` 已脱敏后登记项零命中（设计内，勿删键） | 中（纯文档） |
+| 文档 rev 未同步 | spec L4 仍写 `8c37e3b5`/`fffe46fa`，本 Plan L7 基线 `604bc185`；均非当前 HEAD `08e8afd8` | 中（纯文档） |
+| `probe_cluster.sh` 集群基线 | 无 kubeconfig，内网 125/126/241/9 全不可达；Pod/EndpointSlice/deployment/知识库依赖健康状态无取证 | **P0 阻断** |
+| 构建 / 分发 / rollout | 无授权、无内网通道；rev/Pod/imageID/digest 无证据 | **P0 阻断** |
+| 完整 golden E2E | `eval/golden.jsonl` 确认 15 条、`gate_policy.safety.required=False`，但未跑真实 `POST /evaluations`；run_id / experiment_id / score_count / metadata 回读全缺 | **P0 阻断** |
+| `probe_langfuse.py` = 1 | 无 Langfuse 配置，SDK 版本 / `scores.get_many(fields="details")` / metadata 回读未验证 | 高 |
+| 023 真存量兼容预检 | 仅用构造数据验证迁移防御性；生产存量无重复 / 无跨租户脏数据未证明 | 高 |
+
+**关于 5 个已登记外网超时**：本轮 `make test` 是 0 failed，那 5 个 `skill_live` 超时用例未在当前 HEAD 测试集中触发（`tests/` 与 `applications/` 的 `.py` 中 grep `skill_live|192.168.100.9` 零命中）。既不宣称"仅剩 5 个超时"，也不宣称"全绿无环境债"——34 skipped 是各模块既有 skip 条件。
+
+### 9.4 证据命令摘要
+
+```bash
+git rev-parse HEAD                            # 08e8afd84487d5ffb75fc8c145745e480db7cc96
+pnpm install --frozen-lockfile                # exit 0；pinia 4.1.0 / vue-router 5.5.1
+cd web && npm run lint && npm run typecheck   # 全 exit 0
+node web/scripts/check-{tokens,events,ui-consistency}.mjs   # 全 exit 0
+uv run --with ruff ruff check .               # All checks passed
+uv run python scripts/lint_architecture.py    # exit 0
+make test                                     # 10 session 全绿，0 failed
+uv run python eval/probes/probe_db_row_factory.py   # 非空库 exit 0，gate_decision 在 22 字段中
+uv run python /tmp/p0_verify_024.py            # 28 passed / 0 failed（临时脚本，未入库）
+uv run python scripts/lint_public_mirror.py    # exit 1（2 违规 + 1 WARN，见 §9.3）
+```
+
+全程未打印密钥；`git status` 干净；隔离容器 `p0-pg` 与临时 `p0verify_` 数据仅为本轮取证，已清理业务数据。
+
+### 9.5 判定
+
+**代码可进入 P1 Plan 编制，但 P1 实施放行 = NO。** 代码质量证据（前端门禁、全量测试、024 up/down、跨租户 DB 拒绝）已坐实；真实环境证据（集群基线、构建分发 rollout、完整 golden E2E、真 023 存量预检）仍缺，且当前环境无法补足——障碍是环境身份而非资源规格。换环境时按"改 `.env` + 给 kubeconfig + 重取证"迁移，历史 E2E 证据不可复用。
