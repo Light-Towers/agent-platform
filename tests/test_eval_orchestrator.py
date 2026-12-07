@@ -188,6 +188,23 @@ def test_orchestrator_runs_full_chain_with_complete_evidence():
     assert service.gates[0]["result_detail"]["profile"] == ROUTER_QUALITY_PROFILE
 
 
+def test_unsupported_side_effect_samples_are_skipped_not_failed():
+    service = _Service()
+    items = _items() + [
+        {"id": "99", "question": "运行代码", "expected_capability": "code_execution"}
+    ]
+    result = asyncio.run(_orchestrator(service=service).run(items=items, spec=_spec()))
+
+    assert result["skipped_cases"] == 1
+    assert result["run_status"] == "COMPLETED"
+    assert result["decision"] == PASS
+    assert len(service.cases) == 7
+    assert len(service.scores) == 6  # skipped 样本不写 Score，也不进 Gate 分母
+    skipped = next(case for case in service.cases if case["dataset_item_id"] == "99")
+    assert skipped["case_status"] == "skipped"
+    assert skipped["error_code"] == "TOOL_FORBIDDEN"
+
+
 def test_server_generates_fingerprints_and_ignores_client_value():
     service = _Service()
     spec = _spec(config_fingerprint="api_key=sk-secret-token")
