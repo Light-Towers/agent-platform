@@ -4,7 +4,7 @@
 > `docs/plans/roadmap-agent-evaluation-2026-12-04.md` §4、P1 Plan
 > `docs/plans/plan-evaluation-regression-p1-2026-12-06.md` 与 P0 Plan
 > `docs/plans/plan-evaluation-integrity-p0-2026-12-04.md`。
-> 状态：**方案 v3 + P2 Final Audit Fix 完成本地审核与真环境复核；P2 可重新冻结**。
+> 状态：**方案 v3 + P2 Final Audit 2 完成本地审核；旧的 P2 冻结再次作废，待真环境复核后重新冻结**。
 > 当前基线：P0 与 P1 均已完成并部署验证；P2 Final Audit Fix rev `65435fcd` 已完成真环境复核并重新冻结。契约见 `docs/specs/spec-agent-quality-governance-2026-12-07.md`。
 
 ## 0. 结论与边界
@@ -357,6 +357,24 @@ P3 才回答：
 | Scorecard | `run_count=2`、`metric_sample_count=2`、`route_accuracy_mean≈0.833`、`pass_count=1`，按部署归属过滤 |
 | 本地审核 | Final Audit 专项 22/22；全量 `1320 passed / 34 skipped / 5 skill_live 外网超时（已忽略）`；迁移静态门禁 0 违规 |
 
-**结论：P2 重新冻结。** P3 仍需单独 Plan，不在本阶段开工。
+**阶段性结论：** 当时完成复核；后续 Final Audit 2 发现部署归属与 Scorecard 仍有数据一致性风险，故再次冻结作废。
+
+## 13. P2 Final Audit 2（2026-12-07）
+
+| 优先级 | 问题 | 修复 |
+|---|---|---|
+| P0 | 白名单不等于部署来源认证 | 新增服务端 `TRUSTED_DEPLOYMENT_REGISTRY`，按 deployment_id 精确校验 image_digest / config / environment；空 digest 直接 UNVERIFIED |
+| P0 | Scorecard 混入 UNVERIFIED Run | Scorecard SQL 强制 `d.provenance='VERIFIED'` |
+| P1 | Run 部署归属可被后续请求覆盖 | `evaluation_run_deployments` 改为 DO NOTHING；不一致时 409，不覆盖历史事实 |
+| P1 | Candidate Fingerprint 缺 environment / policy_hash | 幂等键纳入环境与策略 hash，环境变化不能复用旧 Gate |
+| P1 | Scorecard 唯一键缺部署身份 | 迁移 030 唯一键加入 deployment_id / image_digest / service_config_version |
+| P1 | Approval 并发风险 | `record_approval()` 使用事务 + `FOR UPDATE` 行锁 |
+| P1 | Environment Compare 丢分组 | API 返回 `groups`，每组独立判断，整体只要存在有效组即可比 |
+| P1 | Feature Matrix 漂移 | 权限矩阵补齐 `release_gate.approve` / `release_gate.accept_risk` |
+| P2 | 029 Down 真 PG 测试 | HA 真 PG 迁移测试新增 029 down/up 回归 |
+
+本地审核：专项 56/56；全量 `1326 passed / 35 skipped / 5 skill_live 外网超时（已忽略）`；迁移静态门禁 0 违规；ruff / 架构 / 前端门禁全绿。
+
+**下一步：** 重新部署 Final Audit 2，复核 029/030 真 PG up/down、可信部署注册表、Scorecard 过滤、审批并发与 Feature Matrix CI。通过后重新冻结 P2。
 
 P2 不提前建设 P3 的在线反馈闭环。

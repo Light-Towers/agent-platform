@@ -32,9 +32,17 @@ export interface GateApproval {
   created_at?: string
 }
 
+export interface EnvironmentComparisonGroup {
+  key: unknown[]
+  comparable: boolean
+  reason: string
+  items: Scorecard[]
+}
+
 export interface EnvironmentComparison {
   comparable: boolean
   reason: string
+  groups: EnvironmentComparisonGroup[]
   items: Scorecard[]
 }
 

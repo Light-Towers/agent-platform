@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import os
 import sys
+from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 import pytest
@@ -151,6 +152,39 @@ async def test_fresh_db_full_migration_chain(scratch_pool):
     applied_again = await run_migrations(scratch_pool)
     assert applied_again == []
     assert await get_current_version(scratch_pool) == max_version
+
+
+async def test_v29_down_up_is_idempotent_on_real_pg(scratch_pool):
+    """029 真 PG down/up 回归：不能只靠静态 SQL 字符串判断可逆性。"""
+    from agent_runtime.migrations import runner
+    from agent_runtime.migrations.base import discover
+
+    await runner.run_migrations(scratch_pool)
+    assert (discover() and True)
+
+    mig_dir = Path(runner.__file__).parent
+    down_sql = (mig_dir / "029_release_gate_final_audit.down.sql").read_text(encoding="utf-8")
+    up_sql = (mig_dir / "029_release_gate_final_audit.up.sql").read_text(encoding="utf-8")
+
+    async def _execute_script(sql: str) -> None:
+        async with scratch_pool.connection() as conn:
+            for statement in sql.split(";"):
+                if statement.strip():
+                    await conn.execute(statement)
+
+    await _execute_script(down_sql)
+    async with scratch_pool.connection() as conn:
+        row = await (await conn.execute(
+            "SELECT to_regclass('public.evaluation_run_deployments')"
+        )).fetchone()
+        assert row[0] is None
+
+    await _execute_script(up_sql)
+    async with scratch_pool.connection() as conn:
+        row = await (await conn.execute(
+            "SELECT to_regclass('public.evaluation_run_deployments')"
+        )).fetchone()
+        assert row[0] == "evaluation_run_deployments"
 
 
 async def test_checksum_detects_drift_on_real_pg(scratch_pool):

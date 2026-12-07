@@ -145,8 +145,10 @@ def _candidate_fingerprint(fields: dict[str, Any]) -> str:
             "candidate_run_id": fields.get("candidate_run_id", ""),
             "baseline_run_id": fields.get("baseline_run_id", ""),
             "compare_result_id": fields.get("compare_result_id", ""),
+            "environment": fields.get("environment", ""),
             "deployment_id": fields.get("deployment_id", ""),
             "service_config_version": fields.get("service_config_version", ""),
+            "policy_hash": fields.get("policy_hash", ""),
         }
     )
 
@@ -162,16 +164,30 @@ def deployment_provenance(*, fields: dict[str, Any]) -> tuple[str, list[str]]:
     config_version = str(fields.get("service_config_version") or "")
     image_digest = str(fields.get("image_digest") or "")
 
-    trusted_ids = _csv_values(settings.trusted_deployment_ids)
-    trusted_configs = _csv_values(settings.trusted_service_config_versions)
-    trusted_digests = _csv_values(settings.trusted_image_digests)
+    environment = str(fields.get("environment") or "")
     reasons: list[str] = []
-    if not deployment_id or deployment_id not in trusted_ids:
-        reasons.append("deployment_id 不在服务端可信白名单")
-    if not config_version or config_version not in trusted_configs:
-        reasons.append("service_config_version 不在服务端可信白名单")
-    if image_digest and image_digest not in trusted_digests:
-        reasons.append("image_digest 不在服务端可信白名单")
+    try:
+        registry = json.loads(settings.trusted_deployment_registry or "{}")
+    except (TypeError, ValueError):
+        registry = {}
+        reasons.append("服务端部署注册表 JSON 无效")
+    if not isinstance(registry, dict):
+        registry = {}
+        reasons.append("服务端部署注册表不是对象")
+
+    record = registry.get(deployment_id) if deployment_id else None
+    if not isinstance(record, dict):
+        reasons.append("deployment_id 不在服务端部署注册表")
+    else:
+        expected_image = str(record.get("image_digest") or "")
+        expected_config = str(record.get("service_config_version") or "")
+        expected_env = str(record.get("environment") or "")
+        if not image_digest or image_digest != expected_image:
+            reasons.append("image_digest 缺失或与部署注册表不一致")
+        if not config_version or config_version != expected_config:
+            reasons.append("service_config_version 与部署注册表不一致")
+        if not environment or environment != expected_env:
+            reasons.append("environment 与部署注册表不一致")
     return ("VERIFIED" if not reasons else "UNVERIFIED"), reasons
 
 
@@ -473,29 +489,33 @@ async def evaluate_release_gate(*, fields: dict[str, Any]) -> dict[str, Any]:
                         evidence_table="evaluation_gate_results", evidence_id=run_gate_id, conn=conn,
                     )
                 provenance, _ = deployment_provenance(fields=fields)
-                await _execute(
+                deployment_values = (
+                    str(fields.get("deployment_id") or ""),
+                    str(fields.get("environment") or ""),
+                    str(fields.get("image_digest") or ""),
+                    str(fields.get("service_config_version") or ""),
+                    provenance,
+                )
+                inserted = await _fetchone(
                     """
                     INSERT INTO evaluation_run_deployments
                         (id, tenant_id, run_id, deployment_id, environment, image_digest,
                          service_config_version, provenance)
                     VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
-                    ON CONFLICT (tenant_id, run_id) DO UPDATE SET
-                        deployment_id=EXCLUDED.deployment_id,
-                        environment=EXCLUDED.environment,
-                        image_digest=EXCLUDED.image_digest,
-                        service_config_version=EXCLUDED.service_config_version,
-                        provenance=EXCLUDED.provenance
+                    ON CONFLICT (tenant_id, run_id) DO NOTHING
+                    RETURNING id
                     """,
-                    (
-                        _new_id(), tenant, fields["candidate_run_id"],
-                        str(fields.get("deployment_id") or ""),
-                        str(fields.get("environment") or ""),
-                        str(fields.get("image_digest") or ""),
-                        str(fields.get("service_config_version") or ""),
-                        provenance,
-                    ),
+                    (_new_id(), tenant, fields["candidate_run_id"]) + deployment_values,
                     conn=conn,
                 )
+                if inserted is None:
+                    existing = await _fetchone(
+                        "SELECT deployment_id, environment, image_digest, service_config_version, provenance "
+                        "FROM evaluation_run_deployments WHERE tenant_id=%s AND run_id=%s",
+                        (tenant, fields["candidate_run_id"]), conn=conn,
+                    )
+                    if existing is None or tuple(str(value or "") for value in existing) != deployment_values:
+                        raise DataIntegrityError("同一 Run 的部署归属已存在且不一致，拒绝覆盖")
                 for metric_id in fields.get("metric_ids", []):
                     await add_evidence(
                         gate_id=gate["id"], tenant_id=tenant, evidence_type="METRIC",
@@ -537,35 +557,42 @@ async def record_approval(
 ) -> dict[str, Any]:
     if state not in APPROVAL_STATES:
         raise DataIntegrityError(f"未知审批状态：{state}")
-    gate = await get_release_gate(gate_id=gate_id, tenant_id=tenant_id)
-    if gate is None:
-        raise DataIntegrityError("release gate 不存在")
-    if state == "APPROVED" and gate["decision"] != "PASS":
-        raise DataIntegrityError("Gate 非 PASS，不得 APPROVED")
-    if state == "ACCEPTED_WITH_RISK" and gate["decision"] == "ERROR":
-        raise DataIntegrityError("ERROR 状态不得风险接受")
+    async with _pool().connection() as conn:
+        async with conn.transaction():
+            gate_row = await _fetchone(
+                "SELECT * FROM release_gates WHERE id=%s AND tenant_id=%s FOR UPDATE",
+                (gate_id, tenant_id), conn=conn,
+            )
+            gate = _row(gate_row, GATE_FIELDS)
+            if gate is None:
+                raise DataIntegrityError("release gate 不存在")
+            if state == "APPROVED" and gate["decision"] != "PASS":
+                raise DataIntegrityError("Gate 非 PASS，不得 APPROVED")
+            if state == "ACCEPTED_WITH_RISK" and gate["decision"] == "ERROR":
+                raise DataIntegrityError("ERROR 状态不得风险接受")
 
-    evidence_rows = await _fetchall(
-        "SELECT evidence_type, evidence_id, evidence_hash FROM release_gate_evidence "
-        "WHERE gate_id=%s AND tenant_id=%s ORDER BY evidence_type, evidence_id",
-        (gate_id, tenant_id),
-    )
-    created_at = datetime.now(timezone.utc)
-    audit_payload = {
-        "gate_id": gate_id, "decision": gate["decision"], "state": state, "actor": actor,
-        "reason": reason, "created_at": created_at,
-        "evidence": [list(row) for row in evidence_rows],
-    }
-    values = (
-        _new_id(), tenant_id, gate_id, actor, state, reason,
-        canonical_hash(audit_payload), created_at,
-    )
-    columns = ", ".join(APPROVAL_FIELDS)
-    placeholders = ", ".join(["%s"] * len(values))
-    row = await _fetchone(
-        f"INSERT INTO quality_approvals ({columns}) VALUES ({placeholders}) RETURNING *", values
-    )
-    return _row(row, APPROVAL_FIELDS) or {"id": values[0], "state": state}
+            evidence_rows = await _fetchall(
+                "SELECT evidence_type, evidence_id, evidence_hash FROM release_gate_evidence "
+                "WHERE gate_id=%s AND tenant_id=%s ORDER BY evidence_type, evidence_id",
+                (gate_id, tenant_id), conn=conn,
+            )
+            created_at = datetime.now(timezone.utc)
+            audit_payload = {
+                "gate_id": gate_id, "decision": gate["decision"], "state": state,
+                "actor": actor, "reason": reason, "created_at": created_at,
+                "evidence": [list(row) for row in evidence_rows],
+            }
+            values = (
+                _new_id(), tenant_id, gate_id, actor, state, reason,
+                canonical_hash(audit_payload), created_at,
+            )
+            columns = ", ".join(APPROVAL_FIELDS)
+            placeholders = ", ".join(["%s"] * len(values))
+            row = await _fetchone(
+                f"INSERT INTO quality_approvals ({columns}) VALUES ({placeholders}) RETURNING *",
+                values, conn=conn,
+            )
+            return _row(row, APPROVAL_FIELDS) or {"id": values[0], "state": state}
 
 
 async def build_scorecard(
@@ -590,6 +617,7 @@ async def build_scorecard(
               ON d.run_id=r.id AND d.tenant_id=r.tenant_id
             WHERE r.tenant_id=%s AND r.created_at>=%s AND r.created_at<=%s
               AND r.profile=%s AND r.run_status='COMPLETED' AND r.evidence_status='COMPLETE'
+              AND d.provenance='VERIFIED'
               AND (%s::text IS NULL OR d.environment=%s)
               AND (%s::text IS NULL OR d.deployment_id=%s)
               AND (%s::text IS NULL OR d.service_config_version=%s)
@@ -623,7 +651,10 @@ async def build_scorecard(
     row = await _fetchone(
         f"""
         INSERT INTO quality_scorecards ({columns}) VALUES ({placeholders})
-        ON CONFLICT (tenant_id, scope_key, environment, profile, window_start, window_end) DO UPDATE SET
+        ON CONFLICT (
+            tenant_id, scope_key, environment, profile,
+            window_start, window_end, deployment_id, image_digest, service_config_version
+        ) DO UPDATE SET
             snapshot=EXCLUDED.snapshot, source_run_ids=EXCLUDED.source_run_ids,
             computed_at=EXCLUDED.computed_at, image_digest=EXCLUDED.image_digest,
             deployment_id=EXCLUDED.deployment_id,
@@ -676,6 +707,6 @@ def compare_environment_scorecards(cards: list[dict[str, Any]]) -> dict[str, Any
             }
         )
 
-    overall = bool(result_groups) and all(group["comparable"] for group in result_groups)
-    reason = "" if overall else "存在不可比分组或环境快照不足"
+    overall = any(group["comparable"] for group in result_groups)
+    reason = "" if overall else "没有可比的环境分组"
     return {"comparable": overall, "reason": reason, "groups": result_groups, "items": cards}

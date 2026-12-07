@@ -243,6 +243,9 @@ class Settings(BaseLLMSettings):
     trusted_deployment_ids: str = ""
     trusted_service_config_versions: str = ""
     trusted_image_digests: str = ""
+    # 服务端部署注册表：JSON object，key=deployment_id，
+    # value={image_digest, service_config_version, environment}。
+    trusted_deployment_registry: str = ""
 
     # 部署版本：Dockerfile 把 build-arg GIT_REV 同时写成 ENV 与容器内文件，
     # 这里由 pydantic-settings 从 ENV 读取；未设置时为空，不伪造版本。

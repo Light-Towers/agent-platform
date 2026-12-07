@@ -50,6 +50,9 @@ _MATRIX = {
     # Evaluation Integration（2026-12-04）：评审计数据只读面，spec 明确"仅 admin 任务"，
     # editor / viewer 均无此能力。原 9→10 后本表必须同步，否则枚举漂移测试会红。
     "evaluation.view": (True, False, False),
+    # P2 Release Gate：查看质量数据与批准发布分离，审批 / 风险接受仅 admin。
+    "release_gate.approve": (True, False, False),
+    "release_gate.accept_risk": (True, False, False),
 }
 
 
@@ -64,8 +67,8 @@ def test_matrix_matches_plan_table(code, expected):
     )
 
 
-def test_features_enum_is_exactly_ten():
-    """kb.config 移除后 10→9，evaluation.view 随评测集成补回 9→10：每个 feature 必须有消费点。"""
+def test_features_enum_matches_matrix():
+    """每个 feature 必须在权限矩阵中有明确角色位，避免枚举与矩阵漂移。"""
     assert FEATURES == frozenset(_MATRIX), FEATURES ^ frozenset(_MATRIX)
 
 
