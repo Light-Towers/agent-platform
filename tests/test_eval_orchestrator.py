@@ -95,6 +95,7 @@ class _Service:
         self.fail_link = fail_link
         self.cancel_requested = False
         self.baseline = None
+        self.fingerprint_updates = []
 
     async def create_run(self, **fields):
         self.runs.append(fields)
@@ -102,12 +103,18 @@ class _Service:
     async def update_run_status(self, run_id, status, **kwargs):
         self.statuses.append((run_id, status))
 
+    async def update_run_fingerprints(self, **fields):
+        self.fingerprint_updates.append(fields)
+        return 1
+
     async def update_run_metadata(self, run_id, metadata_snapshot):
-        self.runs[-1]["metadata_snapshot"] = metadata_snapshot
+        if self.runs:
+            self.runs[-1]["metadata_snapshot"] = metadata_snapshot
 
     async def update_run_external_ids(self, run_id, *, experiment_id, experiment_url):
-        self.runs[-1]["langfuse_experiment_id"] = experiment_id
-        self.runs[-1]["langfuse_experiment_url"] = experiment_url
+        if self.runs:
+            self.runs[-1]["langfuse_experiment_id"] = experiment_id
+            self.runs[-1]["langfuse_experiment_url"] = experiment_url
 
     async def update_evidence_status(self, *, run_id, status, tenant_id=None):
         self.evidence.append(status)
@@ -221,6 +228,21 @@ def test_unsupported_side_effect_samples_are_skipped_not_failed():
     skipped = next(case for case in service.cases if case["dataset_item_id"] == "99")
     assert skipped["case_status"] == "skipped"
     assert skipped["error_code"] == "TOOL_FORBIDDEN"
+
+
+def test_async_path_backfills_server_fingerprints():
+    service = _Service()
+    result = asyncio.run(
+        _orchestrator(service=service).run(
+            items=_items(), spec=_spec(), create_record=False
+        )
+    )
+
+    assert service.runs == []  # 路由已先建 Run，Orchestrator 不重复 create
+    assert len(service.fingerprint_updates) == 1
+    update = service.fingerprint_updates[0]
+    assert update["config_fingerprint"] == result["fingerprints"]["run_fingerprint"]
+    assert update["evaluator_version"] == "route-exact-match.v1"
 
 
 def test_cancel_request_before_execution_stops_scores_and_marks_run_cancelled():

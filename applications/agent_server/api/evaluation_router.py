@@ -28,6 +28,7 @@ from agent_server.evaluation.orchestrator import (
     RunSpec,
     snapshot,
 )
+from agent_server.evaluation.policy import load_policy
 from agent_server.evaluation.scoring import load_golden
 from agent_server.schemas import EvaluationCreateRequest
 
@@ -94,7 +95,6 @@ async def list_evaluations(
     _feature=Depends(require_feature("evaluation.view")),
 ):
     tenant = _tenant()
-    await service.mark_orphan_runs(tenant_id=tenant)
     rows = await service.list_runs(
         tenant_id=tenant, limit=limit, offset=offset, status=status, keyword=keyword
     )
@@ -114,35 +114,55 @@ async def compare_evaluations(
     if base is None or cand is None:
         raise HTTPException(status_code=404, detail="baseline or candidate run not found")
 
+    policy, _ = load_policy("eval/gate_policy.json")
+    max_drop = policy.regression.max_drop.get("route_accuracy") if policy.regression.enabled else None
+
+    base_cases = await service.get_cases(run_id=baseline, tenant_id=tenant)
+    cand_cases = await service.get_cases(run_id=candidate, tenant_id=tenant)
+    base_case_ids = {str(row.get("dataset_item_id") or "") for row in base_cases}
+    cand_case_ids = {str(row.get("dataset_item_id") or "") for row in cand_cases}
+    base_rows = await service.list_case_scores(run_id=baseline, tenant_id=tenant)
+    cand_rows = await service.list_case_scores(run_id=candidate, tenant_id=tenant)
+    base_values = {str(row["case_id"]): float(row["value"]) for row in base_rows if row["name"] == "route_accuracy"}
+    cand_values = {str(row["case_id"]): float(row["value"]) for row in cand_rows if row["name"] == "route_accuracy"}
+    base_metric_versions = {(row["name"], row["metric_version"]) for row in base_rows}
+    cand_metric_versions = {(row["name"], row["metric_version"]) for row in cand_rows}
+
     comparable = (
         base.get("dataset_sha256") == cand.get("dataset_sha256")
         and base.get("evaluator_version") == cand.get("evaluator_version")
         and base.get("profile") == cand.get("profile")
+        and base.get("run_status") == "COMPLETED"
+        and cand.get("run_status") == "COMPLETED"
         and base.get("evidence_status") == "COMPLETE"
         and cand.get("evidence_status") == "COMPLETE"
+        and base_case_ids == cand_case_ids
+        and set(base_values) == set(cand_values)
+        and base_metric_versions == cand_metric_versions
+        and not any(row.get("case_status") == "error" for row in base_cases + cand_cases)
     )
     if not comparable:
         decision = INCONCLUSIVE
-        details = {"reason": "数据集/评分器/Profile 或证据状态不可比"}
+        details = {"reason": "Run 状态/证据/样本集合/指标版本不一致，不可比"}
+    elif max_drop is None:
+        decision = INCONCLUSIVE
+        details = {"reason": "回归判定未启用或缺少 route_accuracy max_drop"}
     else:
-        base_rows = await service.list_case_scores(run_id=baseline, tenant_id=tenant)
-        cand_rows = await service.list_case_scores(run_id=candidate, tenant_id=tenant)
-        base_values = {row["case_id"]: row["value"] for row in base_rows if row["name"] == "route_accuracy"}
-        cand_values = {row["case_id"]: row["value"] for row in cand_rows if row["name"] == "route_accuracy"}
-        case_ids = sorted(base_values.keys() & cand_values.keys())
+        case_ids = sorted(base_values.keys())
         decision_obj = paired_regression(
             candidate=[cand_values[case_id] for case_id in case_ids],
             baseline=[base_values[case_id] for case_id in case_ids],
-            max_drop=0.05,
+            max_drop=max_drop,
         )
         decision = decision_obj.decision
-        details = {**decision_obj.details, "reason": decision_obj.reasons}
+        details = {**decision_obj.details, "reason": decision_obj.reasons, "max_drop": max_drop}
 
     await service.save_gate_result(
         run_id=candidate,
         tenant_id=tenant,
         policy_version=str(cand.get("policy_version") or ""),
         decision=decision,
+        result_type=service.COMPARE_GATE,
         result_detail={
             "comparison": True,
             "baseline_run_id": baseline,
@@ -171,6 +191,8 @@ async def create_evaluation(
         raise HTTPException(status_code=404, detail="evaluation integration is disabled")
     if not settings.langfuse_enabled:
         raise HTTPException(status_code=503, detail="Langfuse is not configured")
+    if not settings.git_rev:
+        raise HTTPException(status_code=503, detail="server GIT_REV is unavailable")
     if req.profile not in _ALLOWED_PROFILES:
         raise HTTPException(status_code=400, detail=f"unknown profile: {req.profile}")
 
@@ -184,15 +206,15 @@ async def create_evaluation(
     spec = RunSpec(
         run_id=run_id,
         tenant_id=tenant,
-        git_commit=settings.git_rev or req.git_commit,
+        git_commit=settings.git_rev,
         config_fingerprint=req.config_fingerprint,
         dataset_path="eval/golden.jsonl",
         policy_path="eval/gate_policy.json",
         profile=req.profile,
         dataset_version=req.dataset_version,
         evaluator_version=EVALUATOR_VERSION,
-        agent_version=settings.git_rev or req.git_commit,
-        image_digest="",
+        agent_version=settings.git_rev,
+        image_digest=settings.image_digest,
         timeout_minutes=req.timeout_minutes,
     )
     await service.create_run(

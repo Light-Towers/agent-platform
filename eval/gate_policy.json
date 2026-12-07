@@ -14,9 +14,11 @@
     }
   ],
   "regression": {
-    "enabled": false,
-    "baseline": "previous_approved_version",
-    "max_drop": {}
+    "enabled": true,
+    "baseline": "active_platform_run",
+    "max_drop": {
+      "route_accuracy": 0.05
+    }
   },
   "safety": {
     "required": false,

@@ -113,11 +113,31 @@ const diffCases = computed(() => {
   })
 })
 
+function hasActiveRun(): boolean {
+  if (mode.value === 'list') {
+    return runs.value.some((item) => !TERMINAL_STATUSES.has(item.run_status || ''))
+  }
+  if (mode.value === 'detail') {
+    return !!run.value && !TERMINAL_STATUSES.has(run.value.run_status || '')
+  }
+  return false
+}
+
+function pollTick() {
+  const currentMode = mode.value
+  const id = String(route.params.id ?? '')
+  const task = currentMode === 'list'
+    ? loadList()
+    : currentMode === 'detail' && id
+      ? loadDetail(id)
+      : Promise.resolve()
+  void task.then(syncPolling).catch(() => undefined)
+}
+
 function syncPolling() {
-  const hasActive = runs.value.some((item) => !TERMINAL_STATUSES.has(item.run_status || ''))
-  if (hasActive && pollTimer === undefined) {
-    pollTimer = window.setInterval(() => { void loadList().catch(() => undefined) }, 3000)
-  } else if (!hasActive && pollTimer !== undefined) {
+  if (hasActiveRun() && pollTimer === undefined) {
+    pollTimer = window.setInterval(pollTick, 3000)
+  } else if (!hasActiveRun() && pollTimer !== undefined) {
     window.clearInterval(pollTimer)
     pollTimer = undefined
   }
@@ -159,8 +179,10 @@ async function refresh() {
     if (mode.value === 'list') {
       await loadList()
       syncPolling()
-    } else if (mode.value === 'detail') await loadDetail(String(route.params.id))
-    else await loadCompare(String(route.params.a), String(route.params.b))
+    } else if (mode.value === 'detail') {
+      await loadDetail(String(route.params.id))
+      syncPolling()
+    } else await loadCompare(String(route.params.a), String(route.params.b))
   } catch (exc) {
     error.value = exc instanceof Error ? exc.message : String(exc)
   }

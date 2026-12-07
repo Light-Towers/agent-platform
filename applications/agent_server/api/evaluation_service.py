@@ -57,7 +57,12 @@ _METRIC_FIELDS = (
     "id", "tenant_id", "run_id", "name", "aggregate_value", "sample_count",
     "metric_version", "evaluator_config_version", "statistics", "created_at",
 )
-_GATE_FIELDS = ("id", "tenant_id", "run_id", "policy_version", "decision", "result_detail", "created_at")
+_GATE_FIELDS = (
+    "id", "tenant_id", "run_id", "policy_version", "decision", "result_detail", "created_at",
+    "result_type",  # 026：ALTER TABLE 追加在末尾
+)
+RUN_GATE = "RUN_GATE"
+COMPARE_GATE = "COMPARE"
 
 EVIDENCE_PENDING = "PENDING"
 EVIDENCE_COMPLETE = "COMPLETE"
@@ -208,6 +213,36 @@ async def update_run_status(
     return await _execute_rowcount(sql, params)
 
 
+async def update_run_fingerprints(
+    *,
+    run_id: str,
+    tenant_id: str,
+    config_fingerprint: str,
+    policy_version: str,
+    policy_hash: str,
+    evaluator_config_version: str,
+    evaluator_version: str = "",
+    agent_version: str = "",
+    image_digest: str = "",
+) -> int:
+    """异步路径回填服务端指纹；字段与同步 create_run 路径保持一致。"""
+    return await _execute_rowcount(
+        """
+        UPDATE evaluation_runs
+        SET config_fingerprint=%s, policy_version=%s, policy_hash=%s,
+            evaluator_config_version=%s, evaluator_version=%s,
+            agent_version=CASE WHEN %s='' THEN agent_version ELSE %s END,
+            image_digest=CASE WHEN %s='' THEN image_digest ELSE %s END
+        WHERE id=%s AND tenant_id=%s
+        """,
+        (
+            config_fingerprint, policy_version, policy_hash, evaluator_config_version,
+            evaluator_version, agent_version, agent_version, image_digest, image_digest,
+            run_id, tenant_id,
+        ),
+    )
+
+
 async def request_cancel(*, run_id: str, tenant_id: str) -> int:
     sql = (
         "UPDATE evaluation_runs SET cancel_requested=true "
@@ -243,7 +278,7 @@ async def set_baseline(
     evaluator_version: str,
     profile: str,
 ) -> None:
-    """同一口径只保留一个 active baseline；evidence 不完整不允许标记。"""
+    """同一租户/口径只保留一个 active baseline；只允许完整且通过的 Run。"""
     async with _pool().connection() as conn:
         await conn.execute(
             "UPDATE evaluation_runs SET is_baseline=false "
@@ -252,12 +287,23 @@ async def set_baseline(
             (tenant_id, dataset_sha256, evaluator_version, profile),
         )
         cursor = await conn.execute(
-            "UPDATE evaluation_runs SET is_baseline=true "
-            "WHERE id=%s AND tenant_id=%s AND evidence_status='COMPLETE' RETURNING id",
-            (run_id, tenant_id),
+            """
+            UPDATE evaluation_runs r SET is_baseline=true
+            WHERE r.id=%s AND r.tenant_id=%s
+              AND r.run_status='COMPLETED'
+              AND r.evidence_status='COMPLETE'
+              AND (
+                SELECT g.decision FROM evaluation_gate_results g
+                WHERE g.run_id=r.id AND g.tenant_id=r.tenant_id
+                  AND g.result_type=%s
+                ORDER BY g.created_at DESC LIMIT 1
+              )='PASS'
+            RETURNING r.id
+            """,
+            (run_id, tenant_id, RUN_GATE),
         )
         if await cursor.fetchone() is None:
-            raise DataIntegrityError("baseline 证据不完整或 run 不存在")
+            raise DataIntegrityError("baseline 必须是已完成、证据完整且 Gate PASS 的 Run")
 
 
 async def get_baseline(
@@ -271,6 +317,7 @@ async def get_baseline(
         "SELECT * FROM evaluation_runs "
         "WHERE tenant_id=%s AND dataset_sha256=%s AND evaluator_version=%s "
         "AND profile=%s AND is_baseline=true AND evidence_status='COMPLETE' "
+        "AND run_status='COMPLETED' "
         "ORDER BY created_at DESC LIMIT 1",
         (tenant_id, dataset_sha256, evaluator_version, profile),
     )
@@ -498,12 +545,14 @@ async def save_gate_result(**fields: Any) -> dict[str, Any]:
         fields.get("policy_version", ""),
         fields["decision"],
         _dump(fields.get("result_detail")),
+        fields.get("result_type", RUN_GATE),
         fields.get("created_at") or datetime.now(timezone.utc),
     )
     row = await _fetchone(
         """
-        INSERT INTO evaluation_gate_results (id, tenant_id, run_id, policy_version, decision, result_detail, created_at)
-        VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING *
+        INSERT INTO evaluation_gate_results
+            (id, tenant_id, run_id, policy_version, decision, result_detail, result_type, created_at)
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *
         """,
         values,
     )
@@ -543,13 +592,14 @@ async def list_runs(
         f"""
         SELECT r.*, (
             SELECT g.decision FROM evaluation_gate_results g
-            WHERE g.run_id = r.id ORDER BY g.created_at DESC LIMIT 1
+            WHERE g.run_id = r.id AND g.result_type=%s
+            ORDER BY g.created_at DESC LIMIT 1
         ) AS gate_decision
         FROM evaluation_runs r
         {where}
         ORDER BY r.created_at DESC LIMIT %s OFFSET %s
         """,
-        params + (min(max(limit, 1), 200), max(offset, 0)),
+        params + (RUN_GATE, min(max(limit, 1), 200), max(offset, 0)),
     )
     # psycopg 在此部署返回 tuple：新加的 gate_decision 是第 21 列，必须显式纳入字段表。
     fields = _RUN_FIELDS + ("gate_decision",)
@@ -579,8 +629,10 @@ async def get_scores(*, run_id: str, tenant_id: str) -> list[dict[str, Any]]:
 async def get_gate(*, run_id: str, tenant_id: str) -> dict[str, Any] | None:
     return _row(
         await _fetchone(
-            "SELECT * FROM evaluation_gate_results WHERE run_id=%s AND tenant_id=%s ORDER BY created_at DESC LIMIT 1",
-            (run_id, tenant_id),
+            "SELECT * FROM evaluation_gate_results "
+            "WHERE run_id=%s AND tenant_id=%s AND result_type=%s "
+            "ORDER BY created_at DESC LIMIT 1",
+            (run_id, tenant_id, RUN_GATE),
         ),
         _GATE_FIELDS,
     )
