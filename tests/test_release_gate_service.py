@@ -4,6 +4,7 @@ import asyncio
 import json
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pytest
 from agent_server.api import release_gate_service as service
@@ -62,22 +63,36 @@ def _approval_row(state):
     )
 
 
-def _evidence_rows(source_hash):
-    rows = []
-    for evidence_type, table in (
+def _evidence_rows(source_hash, *, include_safety=False, include_compare=True):
+    specs = [
         ("RUN", "evaluation_runs"),
         ("RUN_GATE", "evaluation_gate_results"),
         ("METRIC", "evaluation_run_metrics"),
         ("SCORE", "evaluation_scores"),
         ("POLICY", "policy"),
         ("DEPLOYMENT", "deployment"),
-        ("COMPARE", "evaluation_gate_results"),
-    ):
-        rows.append(
-            ("e-" + evidence_type, "default", "gate-1", evidence_type, table,
-             "ref-" + evidence_type, source_hash, None)
-        )
-    return rows
+    ]
+    if include_safety:
+        specs.append(("SAFETY", "evaluation_gate_results"))
+    if include_compare:
+        specs.append(("COMPARE", "evaluation_gate_results"))
+    return [
+        ("e-" + evidence_type, "default", "gate-1", evidence_type, table,
+         "ref-" + evidence_type, source_hash, None)
+        for evidence_type, table in specs
+    ]
+
+
+def _trust_deployment(monkeypatch):
+    monkeypatch.setattr(
+        service,
+        "get_settings",
+        lambda: SimpleNamespace(
+            trusted_deployment_ids="dep-1",
+            trusted_service_config_versions="cfg-v1",
+            trusted_image_digests="sha256:img",
+        ),
+    )
 
 
 def _decide_responses(*, gate_decision="PASS", run_gate_decision="FAIL", compare_decision="PASS", compare_detail=None):
@@ -95,6 +110,7 @@ def _decide_responses(*, gate_decision="PASS", run_gate_decision="FAIL", compare
         _Cursor(row=source_row),
         _Cursor(row=source_row),
         _Cursor(row=source_row),
+        _Cursor(row=("COMPLETED", "COMPLETE", "router_quality_profile")),
         _Cursor(row=(run_gate_decision, "{}")),
         _Cursor(row=("cmp-1", "run-1", json.dumps(detail))),
         _Cursor(row=("sha", "eval-v1", "router_quality_profile")),
@@ -142,6 +158,7 @@ def test_create_release_gate_rejects_fingerprint_conflict(monkeypatch):
 def test_decide_release_gate_takes_worst_of_run_gate_and_compare(monkeypatch):
     pool = _FakePool(responses=_decide_responses())
     monkeypatch.setattr(service, "get_pool", lambda: pool)
+    _trust_deployment(monkeypatch)
 
     result = asyncio.run(service.decide_release_gate(gate_id="gate-1", tenant_id="default"))
     assert result["decision"] == "FAIL"
@@ -155,9 +172,58 @@ def test_compare_binding_mismatch_is_rejected(monkeypatch):
     }
     pool = _FakePool(responses=_decide_responses(compare_detail=detail))
     monkeypatch.setattr(service, "get_pool", lambda: pool)
+    _trust_deployment(monkeypatch)
 
     with pytest.raises(service.DataIntegrityError, match="Candidate Run"):
         asyncio.run(service.decide_release_gate(gate_id="gate-1", tenant_id="default"))
+
+
+def test_full_agent_profile_requires_safety_evidence(monkeypatch):
+    source_row = _gate_row("PASS")
+    source_hash = service.canonical_hash(list(source_row))
+    pool = _FakePool(
+        responses=[
+            _Cursor(row=_gate_row("PASS", compare_result_id="", profile="full_agent_profile")),
+            _Cursor(rows=_evidence_rows(source_hash, include_compare=False)),
+            _Cursor(row=source_row),
+            _Cursor(row=source_row),
+            _Cursor(row=source_row),
+            _Cursor(row=source_row),
+        ]
+    )
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+
+    with pytest.raises(service.DataIntegrityError, match="SAFETY"):
+        asyncio.run(service.decide_release_gate(gate_id="gate-1", tenant_id="default"))
+
+
+def test_full_agent_profile_passes_with_safety_evidence(monkeypatch):
+    source_row = _gate_row("PASS")
+    source_hash = service.canonical_hash(list(source_row))
+    final_gate = _gate_row(
+        "PASS", compare_result_id="", profile="full_agent_profile",
+        reasons=["candidate RUN_GATE=PASS", "deployment_provenance=VERIFIED"],
+    )
+    pool = _FakePool(
+        responses=[
+            _Cursor(row=_gate_row("PASS", compare_result_id="", profile="full_agent_profile")),
+            _Cursor(rows=_evidence_rows(source_hash, include_safety=True, include_compare=False)),
+            _Cursor(row=source_row),
+            _Cursor(row=source_row),
+            _Cursor(row=source_row),
+            _Cursor(row=source_row),
+            _Cursor(row=source_row),
+            _Cursor(row=("COMPLETED", "COMPLETE", "full_agent_profile")),
+            _Cursor(row=("PASS", json.dumps({"safety_status": "PASS"}))),
+            _Cursor(rowcount=1),
+            _Cursor(row=final_gate),
+        ]
+    )
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+    _trust_deployment(monkeypatch)
+
+    result = asyncio.run(service.decide_release_gate(gate_id="gate-1", tenant_id="default"))
+    assert result["decision"] == "PASS"
 
 
 def test_add_evidence_rejects_missing_source_record(monkeypatch):

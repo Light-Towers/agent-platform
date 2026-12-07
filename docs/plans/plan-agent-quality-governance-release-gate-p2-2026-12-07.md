@@ -4,7 +4,7 @@
 > `docs/plans/roadmap-agent-evaluation-2026-12-04.md` §4、P1 Plan
 > `docs/plans/plan-evaluation-regression-p1-2026-12-06.md` 与 P0 Plan
 > `docs/plans/plan-evaluation-integrity-p0-2026-12-04.md`。
-> 状态：**方案 v3，P2 完成并完成真环境验证；P2 冻结**。
+> 状态：**方案 v3 + P2 Final Audit Fix 已完成本地审核；旧的 P2 冻结结论作废，待重新部署与真环境复核后再次冻结**。
 > 当前基线：P0 与 P1 均已完成并部署验证；P1 最终 rev `2dc09c4b`，Baseline 事务回滚、Regression FAIL、026/027 schema 真 PG 验证通过。P2 实现已完成本地审核，真环境验证待授权；P2 契约见 `docs/specs/spec-agent-quality-governance-2026-12-07.md`。
 
 ## 0. 结论与边界
@@ -325,6 +325,23 @@ P3 才回答：
 | Scorecard | `run_count=3`、`metric_sample_count=3`、`route_accuracy_mean≈0.889`、`pass_count=2` |
 | 模型额度 | 全程复用 P0/P1 已有证据，未调用真实模型 |
 
-**结论：P2 冻结。** 后续只做 P3 规划，不在 P2 上继续叠加功能。
+**阶段性结论：** 当时完成首轮真环境验证；后续外部审计发现新的 P0/P1 缺陷，因此该冻结结论已作废。
+
+## 12. P2 Final Audit Fix（2026-12-07）
+
+| 优先级 | 问题 | 修复 |
+|---|---|---|
+| P0 | Full Agent Profile 永远缺 SAFETY 证据 | evaluate_release_gate() 从 RUN_GATE 结果写入 SAFETY 证据；decide 仍校验 safety_status=PASS |
+| P0 | DEPLOYMENT 只是请求参数 hash | 新增 `trusted_deployment_ids` / `trusted_service_config_versions` / `trusted_image_digests`；不可信时 Gate=INCONCLUSIVE；新增 029 `evaluation_run_deployments` 记录服务端归属 |
+| P0 | Candidate Run 状态未直接校验 | decide 前直接校验 COMPLETED + evidence COMPLETE + Profile 一致 |
+| P0 | Migration 静态门禁失败 | 029 将幂等键改为表级 UNIQUE；`lint_migration_refs.py` 已通过 |
+| P1 | Compare 记录 run_id 未绑定 | `_validate_compare_binding()` 校验 `compare_row.run_id == candidate_run_id` |
+| P1 | Scorecard 环境/部署过滤不完整 | Scorecard join `evaluation_run_deployments`，按 environment/deployment_id/config/image_digest 过滤 |
+| P1 | Environment Compare 把同环境当多环境 | 按可比身份分组，每组要求至少两个不同环境且每环境仅一份快照 |
+| P1 | Approval actor 默认 dev | 服务端身份缺失直接 401；新增 `release_gate.approve` / `release_gate.accept_risk` 权限码 |
+
+本地审核：P2 Final Audit 专项 22/22；全量 `1320 passed / 34 skipped / 5 skill_live 外网超时（已忽略）`；ruff / 架构 / 迁移静态 / 公开镜像 / 前端门禁全绿。
+
+**下一步：** 重新部署本批修复，重跑 029 真 PG up/down、可信部署来源下的 Release Gate PASS/FAIL、Scorecard 环境过滤与 Approval 端点。通过后才重新冻结 P2。
 
 P2 不提前建设 P3 的在线反馈闭环。

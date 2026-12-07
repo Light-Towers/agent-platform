@@ -2,7 +2,7 @@
 
 > 类型：Spec（P2 做什么 / 对外契约 / 不变量）。
 > 对应 Plan：`docs/plans/plan-agent-quality-governance-release-gate-p2-2026-12-07.md`。
-> 状态：实现完成并于 2026-12-07 完成真环境验证；P2 冻结。`RELEASE_GATE_ENABLED` 默认 False，部署态显式开启后再消费 Gate。
+> 状态：Final Audit Fix 已完成本地审核；旧 P2 冻结结论作废，待重新部署与真环境复核。`RELEASE_GATE_ENABLED` 默认 False，部署态显式开启后再消费 Gate。
 
 ## 1. 职责边界
 

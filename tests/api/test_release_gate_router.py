@@ -9,7 +9,7 @@ import pytest
 from agent_server.api import evaluation_service as eval_service
 from agent_server.api import release_gate_router as router_module
 from agent_server.api.release_gate_router import router as release_router
-from agent_server.schemas import ReleaseGateCreateRequest
+from agent_server.schemas import ReleaseApprovalRequest, ReleaseGateCreateRequest
 from fastapi import HTTPException
 
 
@@ -73,3 +73,22 @@ def test_evaluate_rejects_profile_mismatch(monkeypatch):
             router_module.evaluate_release_gate(request, _auth=None, _feature=None)
         )
     assert exc.value.status_code == 409
+
+
+def test_approval_rejects_missing_server_identity(monkeypatch):
+    monkeypatch.setattr(
+        router_module,
+        "get_settings",
+        lambda: SimpleNamespace(release_gate_enabled=True, default_tenant_id="default"),
+    )
+    monkeypatch.setattr(router_module, "asserted_person_id", lambda: None)
+    monkeypatch.setattr(router_module, "asserted_user_id", lambda: None)
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(
+            router_module.approve_release_gate(
+                "gate-1", ReleaseApprovalRequest(reason="no identity"),
+                _auth=None, _feature=None,
+            )
+        )
+    assert exc.value.status_code == 401
