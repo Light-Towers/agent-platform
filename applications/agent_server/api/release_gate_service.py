@@ -514,14 +514,12 @@ async def build_scorecard(
             WHERE r.tenant_id=%s AND r.created_at>=%s AND r.created_at<=%s
               AND r.profile=%s AND r.run_status='COMPLETED' AND r.evidence_status='COMPLETE'
               AND (%s::text IS NULL OR r.image_digest=%s)
-              AND (%s::text IS NULL OR r.agent_version=%s)
         )
         SELECT id, metric_value, decision FROM valid_runs
         """,
         (
             tenant_id, window_start, window_end, profile,
             image_digest or None, image_digest or None,
-            deployment_id or None, deployment_id or None,
         ),
     )
     values = [float(row[1]) for row in rows if row[1] is not None]
