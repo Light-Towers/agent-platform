@@ -2,8 +2,8 @@
 
 > 类型：Plan（怎么做 / 分几步 / 验收），对应 `docs/plans/roadmap-agent-evaluation-2026-12-04.md` §3、
 > `docs/specs/spec-evaluation-integration-2026-12-04.md` 与 P0 Plan `docs/plans/plan-evaluation-integrity-p0-2026-12-04.md`。
-> 状态：**实现完成（本地审核通过），真实环境验证待用户授权**。P1 实施放行条件见 §0.3。
-> 实现分支：`feat/evaluation-integration-2026-12-04` @ `355732a4f272163aa3d4075efc8919b516192c75`（P0 已放行）。
+> 状态：**实现完成并完成真实环境验证；P1 完成**。P1 实施放行条件见 §0.3。
+> 实现分支：`feat/evaluation-integration-2026-12-04` @ `c682731f18c056b1968b5a18f8465cad5504523d`（P0 已放行）。
 > 阶段定位：P0 保证"一次评测的 PASS 有真实证据"；P1 让"多次评测可以持续比较 Agent 版本质量"。
 
 ## 0. 结论与边界
@@ -298,4 +298,17 @@ POST /evaluations  → 202 + run_id（立即返回）
 | 前端 | 创建表单、轮询、失败筛选、设为基线、取消、对比页接真后端 |
 | 本地审核 | ruff / 架构 / 前端 lint / typecheck / 三前端门禁全绿；专项 57/57；全量 1286 passed / 34 skipped / 5 skill_live 外网超时 |
 
-**真实环境验证未执行**（按用户要求：先由用户审核改动，再决定是否验证；避免免费额度模型 key 被重复消耗）。
+### 9.1 真实环境验证（2026-12-07）
+
+| 项 | 读数 |
+|---|---|
+| 部署 rev | `c682731f18c056b1968b5a18f8465cad5504523d`，镜像 `sha256:f37a5fce2a3d79e2820c41ff2c44ae5e66bec1fb2e727990c376c4fbdb758073` |
+| Pod | `agent-platform-c4f4584b5-jjjd2` Running/Ready |
+| 025 真 PG | 现网 9 个新列与 `uq_evaluation_run_active_baseline` 部分唯一索引存在；隔离库 023 → 024 → 025 up、重复 active baseline 拒绝、025 down 后恢复 024 形状，全部通过 |
+| P1 异步烟测 | run `72f14f407b624533adf9dca084f92606`；创建响应 `14.02ms`；状态序列 `CREATED → RUNNING → SCORING → COMPLETED` |
+| E2E 数据 | 15 样本：12 success + 3 skipped（`code_execution`）；12 Score / 1 Run Metric；`evidence_status=COMPLETE`；Gate=PASS |
+| baseline / compare | 同一 Run 设为 active baseline：`is_baseline=true`；`GET /evaluations/compare` 返回 `comparable=true`、`decision=PASS` |
+| 模型额度 | 只执行 1 次完整评测；没有为每次修复重复调用真实模型 |
+| 忽略项 | `skill_live_check` 连 `192.168.100.9:80` 超时按用户指示忽略；Milvus / 知识库依赖仍单独登记为环境债 |
+
+**结论：P1 完成。** 下一阶段需要先编制 P2 Plan（`Plan · Agent Quality Governance & Release Gate`），不得直接从方向开工。

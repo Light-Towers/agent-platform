@@ -4,6 +4,7 @@
 > 状态：已实现并部署（2026-12-07，P0 最终 rev `c1ccd1881caec835c2e0842243c3a7e880f492c2`，镜像 `sha256:0314d6be...`；完整 golden E2E：12 success + 3 skipped，12 Score / 12 Trace，Gate=PASS）。
 > P0 增强：本 Spec 的「结果可信性」由 `docs/plans/plan-evaluation-integrity-p0-2026-12-04.md`（v2）补齐；§6 记录已冻结的 P0-0 决策与本 Spec 的对齐关系。
 > 历史证据：`8c37e3b5` / `fffe46fa` / 6-of-6 为 2026-12-04 的历史上线证据；P0 真环境放行读数见 P0 Plan §9.5。
+> P1 增强：Baseline Regression / 版本化 / 真异步 / Profile 配置化 / 前端任务闭环已完成并部署（rev `c682731f`，镜像 `sha256:f37a5fce...`），详见 `docs/plans/plan-evaluation-regression-p1-2026-12-06.md` §9.1。
 
 ## 1. 问题
 
