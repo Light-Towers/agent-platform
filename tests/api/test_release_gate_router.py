@@ -1,9 +1,16 @@
 """P2 路由注册守门：Release Gate / Scorecard / 趋势端点必须挂载且受权限保护。"""
 
+import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 
 import agent_server.api.routes as routes_module
+import pytest
+from agent_server.api import evaluation_service as eval_service
+from agent_server.api import release_gate_router as router_module
 from agent_server.api.release_gate_router import router as release_router
+from agent_server.schemas import ReleaseGateCreateRequest
+from fastapi import HTTPException
 
 
 def _paths(router):
@@ -15,6 +22,8 @@ def test_release_gate_routes_registered():
         "/quality/release-gates/evaluate",
         "/quality/release-gates",
         "/quality/release-gates/{gate_id}",
+        "/quality/release-gates/{gate_id}/evidence",
+        "/quality/release-gates/{gate_id}/approvals",
         "/quality/release-gates/{gate_id}/approve",
         "/quality/release-gates/{gate_id}/accept-risk",
         "/quality/scorecards",
@@ -41,3 +50,26 @@ def test_write_routes_require_feature_dependency():
         }
         assert "verify_api_key" in names
         assert any(name.startswith("require_") for name in names)
+
+
+def test_evaluate_rejects_profile_mismatch(monkeypatch):
+    monkeypatch.setattr(
+        router_module,
+        "get_settings",
+        lambda: SimpleNamespace(release_gate_enabled=True, default_tenant_id="default"),
+    )
+
+    async def fake_get_run(*, run_id, tenant_id):
+        return {"id": run_id, "profile": "router_quality_profile"}
+
+    monkeypatch.setattr(eval_service, "get_run", fake_get_run)
+    request = ReleaseGateCreateRequest(
+        release_id="release-1", candidate_run_id="run-1",
+        profile="full_agent_profile",
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(
+            router_module.evaluate_release_gate(request, _auth=None, _feature=None)
+        )
+    assert exc.value.status_code == 409

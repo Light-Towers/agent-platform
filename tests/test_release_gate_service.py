@@ -1,4 +1,4 @@
-"""P2 Release Gate 服务层守门：幂等、证据判决、审批状态分离。"""
+"""P2 Release Gate 服务层守门：幂等、证据契约、判决、审批状态分离。"""
 
 import asyncio
 import json
@@ -34,6 +34,10 @@ class _FakePool:
     async def connection(self):
         yield self
 
+    @asynccontextmanager
+    async def transaction(self):
+        yield self
+
     async def execute(self, sql, params):
         self.calls.append((sql, params))
         if self.responses:
@@ -41,9 +45,9 @@ class _FakePool:
         return _Cursor(self.row, self.rows, self.rowcount)
 
 
-def _gate_row(decision="FAIL", compare_result_id="cmp-1", reasons=None):
+def _gate_row(decision="FAIL", compare_result_id="cmp-1", profile="router_quality_profile", reasons=None):
     return (
-        "gate-1", "default", "release-1", "git", "sha256:img", "router_quality_profile",
+        "gate-1", "default", "release-1", "git", "sha256:img", profile,
         "sha", "eval-v1", "run-1", "base-1", compare_result_id, "staging", "dep-1",
         datetime.now(timezone.utc), "cfg-v1", "fp-1", decision,
         json.dumps(reasons or [], ensure_ascii=False, sort_keys=True),
@@ -53,9 +57,52 @@ def _gate_row(decision="FAIL", compare_result_id="cmp-1", reasons=None):
 
 def _approval_row(state):
     return (
-        "approval-1", "default", "gate-1", "admin", state, "reason", "hash",
+        "approval-1", "default", "gate-1", "server-admin", state, "reason", "hash",
         datetime.now(timezone.utc),
     )
+
+
+def _evidence_rows(source_hash):
+    rows = []
+    for evidence_type, table in (
+        ("RUN", "evaluation_runs"),
+        ("RUN_GATE", "evaluation_gate_results"),
+        ("METRIC", "evaluation_run_metrics"),
+        ("SCORE", "evaluation_scores"),
+        ("POLICY", "policy"),
+        ("DEPLOYMENT", "deployment"),
+        ("COMPARE", "evaluation_gate_results"),
+    ):
+        rows.append(
+            ("e-" + evidence_type, "default", "gate-1", evidence_type, table,
+             "ref-" + evidence_type, source_hash, None)
+        )
+    return rows
+
+
+def _decide_responses(*, gate_decision="PASS", run_gate_decision="FAIL", compare_decision="PASS", compare_detail=None):
+    source_row = _gate_row("PASS")
+    source_hash = service.canonical_hash(list(source_row))
+    detail = compare_detail or {
+        "comparison": True, "candidate_run_id": "run-1",
+        "baseline_run_id": "base-1", "comparable": True,
+    }
+    return [
+        _Cursor(row=_gate_row(gate_decision)),
+        _Cursor(rows=_evidence_rows(source_hash)),
+        _Cursor(row=source_row),
+        _Cursor(row=source_row),
+        _Cursor(row=source_row),
+        _Cursor(row=source_row),
+        _Cursor(row=source_row),
+        _Cursor(row=(run_gate_decision, "{}")),
+        _Cursor(row=("cmp-1", "run-1", json.dumps(detail))),
+        _Cursor(row=("sha", "eval-v1", "router_quality_profile")),
+        _Cursor(row=("sha", "eval-v1", "router_quality_profile")),
+        _Cursor(row=(compare_decision, "{}")),
+        _Cursor(rowcount=1),
+        _Cursor(row=_gate_row("FAIL", reasons=["candidate RUN_GATE=PASS", "compare=PASS"])),
+    ]
 
 
 def test_canonical_hash_ignores_key_order_and_sensitive_fields():
@@ -66,7 +113,7 @@ def test_canonical_hash_ignores_key_order_and_sensitive_fields():
 
 
 def test_create_release_gate_is_idempotent(monkeypatch):
-    pool = _FakePool(row=_gate_row())
+    pool = _FakePool(responses=[_Cursor(row=None), _Cursor(row=_gate_row())])
     monkeypatch.setattr(service, "get_pool", lambda: pool)
 
     gate = asyncio.run(
@@ -75,14 +122,12 @@ def test_create_release_gate_is_idempotent(monkeypatch):
         )
     )
     assert gate["id"] == "gate-1"
-    assert len(pool.calls) == 1
-    assert "candidate_fingerprint" in pool.calls[0][0]
+    assert len(pool.calls) == 2
+    assert "ON CONFLICT" in pool.calls[1][0]
 
 
 def test_create_release_gate_rejects_fingerprint_conflict(monkeypatch):
-    pool = _FakePool(
-        responses=[_Cursor(row=None), _Cursor(row=("old-gate",))]
-    )
+    pool = _FakePool(responses=[_Cursor(row=("old-gate",))])
     monkeypatch.setattr(service, "get_pool", lambda: pool)
 
     with pytest.raises(service.DataIntegrityError, match="候选指纹"):
@@ -95,24 +140,24 @@ def test_create_release_gate_rejects_fingerprint_conflict(monkeypatch):
 
 
 def test_decide_release_gate_takes_worst_of_run_gate_and_compare(monkeypatch):
-    source_row = _gate_row("PASS")
-    source_hash = service.canonical_hash(list(source_row))
-    pool = _FakePool(
-        responses=[
-            _Cursor(row=_gate_row("PASS")),
-            _Cursor(rows=[("e1", "default", "gate-1", "RUN_GATE", "evaluation_gate_results", "run-1", source_hash, None)]),
-            _Cursor(row=source_row),
-            _Cursor(row=("FAIL", "{}")),
-            _Cursor(row=("PASS", "{}")),
-            _Cursor(rowcount=1),
-            _Cursor(row=_gate_row("FAIL", reasons=["candidate RUN_GATE=PASS", "compare=PASS"])),
-        ]
-    )
+    pool = _FakePool(responses=_decide_responses())
     monkeypatch.setattr(service, "get_pool", lambda: pool)
 
     result = asyncio.run(service.decide_release_gate(gate_id="gate-1", tenant_id="default"))
     assert result["decision"] == "FAIL"
     assert "compare=PASS" in result["reasons"]
+
+
+def test_compare_binding_mismatch_is_rejected(monkeypatch):
+    detail = {
+        "comparison": True, "candidate_run_id": "other-run",
+        "baseline_run_id": "base-1", "comparable": True,
+    }
+    pool = _FakePool(responses=_decide_responses(compare_detail=detail))
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+
+    with pytest.raises(service.DataIntegrityError, match="Candidate Run"):
+        asyncio.run(service.decide_release_gate(gate_id="gate-1", tenant_id="default"))
 
 
 def test_add_evidence_rejects_missing_source_record(monkeypatch):
@@ -133,7 +178,9 @@ def test_decide_rejects_evidence_hash_mismatch(monkeypatch):
     pool = _FakePool(
         responses=[
             _Cursor(row=_gate_row("PASS")),
-            _Cursor(rows=[("e1", "default", "gate-1", "RUN_GATE", "evaluation_gate_results", "run-1", "bad-hash", None)]),
+            _Cursor(rows=[
+                ("e1", "default", "gate-1", "RUN_GATE", "evaluation_gate_results", "run-1", "bad-hash", None)
+            ]),
             _Cursor(row=source_row),
         ]
     )
@@ -151,7 +198,7 @@ def test_approval_cannot_mark_non_pass_gate_approved(monkeypatch):
     with pytest.raises(service.DataIntegrityError):
         asyncio.run(
             service.record_approval(
-                gate_id="gate-1", tenant_id="default", actor="admin",
+                gate_id="gate-1", tenant_id="default", actor="server-admin",
                 state="APPROVED", reason="",
             )
         )
@@ -160,14 +207,31 @@ def test_approval_cannot_mark_non_pass_gate_approved(monkeypatch):
 
 def test_risk_acceptance_is_separate_from_gate_decision(monkeypatch):
     pool = _FakePool(
-        responses=[_Cursor(row=_gate_row("FAIL")), _Cursor(row=_approval_row("ACCEPTED_WITH_RISK"))]
+        responses=[
+            _Cursor(row=_gate_row("FAIL")),
+            _Cursor(rows=[]),
+            _Cursor(row=_approval_row("ACCEPTED_WITH_RISK")),
+        ]
     )
     monkeypatch.setattr(service, "get_pool", lambda: pool)
 
     approval = asyncio.run(
         service.record_approval(
-            gate_id="gate-1", tenant_id="default", actor="admin",
+            gate_id="gate-1", tenant_id="default", actor="server-admin",
             state="ACCEPTED_WITH_RISK", reason="known regression",
         )
     )
     assert approval["state"] == "ACCEPTED_WITH_RISK"
+
+
+def test_environment_compare_requires_same_scope_and_deployment():
+    card = {
+        "scope_key": "agent-a", "profile": "router_quality_profile",
+        "window_start": "2026-12-07T00:00:00Z", "window_end": "2026-12-07T01:00:00Z",
+        "image_digest": "sha256:abc", "service_config_version": "cfg-v1",
+    }
+    result = service.compare_environment_scorecards([
+        {**card, "environment": "staging"},
+        {**card, "environment": "production", "image_digest": "sha256:def"},
+    ])
+    assert result["comparable"] is False

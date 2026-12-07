@@ -3,7 +3,10 @@ import { computed, onMounted, ref } from 'vue'
 
 import { useSessionStore } from '../stores/session.ts'
 import {
-  evaluateReleaseGate, listReleaseGates, listScorecards, listTrends,
+  acceptGateRisk, approveGate, compareEnvironments, evaluateReleaseGate,
+  getGateApprovals, getGateEvidence, getReleaseGate, listReleaseGates,
+  listScorecards, listTrends,
+  type EnvironmentComparison, type GateApproval, type GateEvidence,
   type ReleaseGate, type Scorecard,
 } from '../api/quality.ts'
 
@@ -12,6 +15,11 @@ const token = computed(() => store.authToken)
 const gates = ref<ReleaseGate[]>([])
 const scorecards = ref<Scorecard[]>([])
 const trends = ref<Scorecard[]>([])
+const selectedGate = ref<ReleaseGate | null>(null)
+const evidence = ref<GateEvidence[]>([])
+const approvals = ref<GateApproval[]>([])
+const environmentComparison = ref<EnvironmentComparison | null>(null)
+const approvalReason = ref('')
 const error = ref('')
 const form = ref({
   release_id: '',
@@ -44,6 +52,53 @@ async function createGate() {
   try {
     await evaluateReleaseGate(token.value, { ...form.value })
     await refresh()
+  } catch (exc) {
+    error.value = exc instanceof Error ? exc.message : String(exc)
+  }
+}
+
+async function loadGate(id: string) {
+  error.value = ''
+  try {
+    const [gate, evidenceRows, approvalRows] = await Promise.all([
+      getReleaseGate(token.value, id),
+      getGateEvidence(token.value, id),
+      getGateApprovals(token.value, id),
+    ])
+    selectedGate.value = gate
+    evidence.value = evidenceRows
+    approvals.value = approvalRows
+  } catch (exc) {
+    error.value = exc instanceof Error ? exc.message : String(exc)
+  }
+}
+
+async function doApprove() {
+  if (!selectedGate.value) return
+  error.value = ''
+  try {
+    await approveGate(token.value, selectedGate.value.id, approvalReason.value)
+    await loadGate(selectedGate.value.id)
+  } catch (exc) {
+    error.value = exc instanceof Error ? exc.message : String(exc)
+  }
+}
+
+async function doAcceptRisk() {
+  if (!selectedGate.value) return
+  error.value = ''
+  try {
+    await acceptGateRisk(token.value, selectedGate.value.id, approvalReason.value)
+    await loadGate(selectedGate.value.id)
+  } catch (exc) {
+    error.value = exc instanceof Error ? exc.message : String(exc)
+  }
+}
+
+async function loadEnvironmentComparison() {
+  error.value = ''
+  try {
+    environmentComparison.value = await compareEnvironments(token.value)
   } catch (exc) {
     error.value = exc instanceof Error ? exc.message : String(exc)
   }
@@ -105,7 +160,7 @@ onMounted(() => { void refresh() })
     <table class="ry-table">
       <thead>
         <tr>
-          <th>ID</th><th>Release</th><th>Candidate</th><th>环境</th><th>判决</th><th>时间</th>
+          <th>ID</th><th>Release</th><th>Candidate</th><th>环境</th><th>判决</th><th>时间</th><th>操作</th>
         </tr>
       </thead>
       <tbody>
@@ -119,9 +174,77 @@ onMounted(() => { void refresh() })
           <td>{{ gate.environment }}</td>
           <td>{{ gate.decision }}</td>
           <td>{{ gate.decided_at ?? gate.created_at }}</td>
+          <td>
+            <button
+              class="ry-btn"
+              @click="loadGate(gate.id)"
+            >
+              详情
+            </button>
+          </td>
         </tr>
       </tbody>
     </table>
+
+    <div v-if="selectedGate">
+      <h3>Gate 详情：{{ short(selectedGate.id) }}</h3>
+      <pre>{{ JSON.stringify(selectedGate, null, 2) }}</pre>
+      <h4>证据</h4>
+      <table class="ry-table">
+        <thead>
+          <tr><th>类型</th><th>表</th><th>引用</th><th>Hash</th></tr>
+        </thead>
+        <tbody>
+          <tr
+            v-for="item in evidence"
+            :key="item.id"
+          >
+            <td>{{ item.evidence_type }}</td>
+            <td>{{ item.evidence_table }}</td>
+            <td>{{ short(item.evidence_id) }}</td>
+            <td>{{ short(item.evidence_hash) }}</td>
+          </tr>
+        </tbody>
+      </table>
+      <h4>审批</h4>
+      <input
+        v-model="approvalReason"
+        type="text"
+        placeholder="审批理由"
+      >
+      <button
+        class="ry-btn"
+        :disabled="selectedGate.decision !== 'PASS'"
+        @click="doApprove"
+      >
+        批准发布
+      </button>
+      <button
+        class="ry-btn"
+        @click="doAcceptRisk"
+      >
+        接受风险
+      </button>
+      <ul>
+        <li
+          v-for="item in approvals"
+          :key="item.id"
+        >
+          {{ item.state }} · {{ item.actor }} · {{ item.reason }}
+        </li>
+      </ul>
+    </div>
+
+    <h3>环境对比</h3>
+    <button
+      class="ry-btn"
+      @click="loadEnvironmentComparison"
+    >
+      刷新环境对比
+    </button>
+    <p v-if="environmentComparison">
+      可比：{{ environmentComparison.comparable ? 'yes' : 'no' }} · {{ environmentComparison.reason }}
+    </p>
 
     <h3>Scorecard</h3>
     <table class="ry-table">

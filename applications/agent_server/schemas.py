@@ -266,7 +266,8 @@ class ReleaseGateCreateRequest(BaseModel):
 
 
 class ReleaseApprovalRequest(BaseModel):
-    actor: str = Field(min_length=1, max_length=64)
+    """审批人从服务端身份上下文获取，请求体只提供理由。"""
+
     reason: str = Field(default="", max_length=512)
 
 
