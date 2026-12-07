@@ -19,7 +19,7 @@
 |---|---|---|---|
 | P0 | 评测完整性与治理基础 | 评测结果可信，能证明一次评测是否真正完成 | **已完成并部署（rev `c1ccd188`，E2E PASS，P1 放行 = YES）** |
 | P1 | 评测能力闭环与回归体系 | 能发现版本退化、定位问题、驱动改进 | **已完成并冻结（rev `2dc09c4b`，Baseline 回滚与 Regression FAIL 真 PG 验证通过）** |
-| P2 | 质量治理与发布准入 | 接入 Agent 生命周期，形成发布准入和质量档案 | **已完成并部署验证（rev `eb4d8b9e`，PASS/FAIL/审批/Scorecard 真 PG 验证通过）** |
+| P2 | 质量治理与发布准入 | 接入 Agent 生命周期，形成发布准入和质量档案 | **Final Audit Fix 已完成本地审核；旧冻结作废，待重部署与复核** |
 | P3 | 在线质量反馈与持续优化 | 离线评测与线上真实质量形成持续闭环 | 长期方向 |
 
 ## 2. P0 — Agent Evaluation Integrity & Governance Foundation

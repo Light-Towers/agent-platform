@@ -15,6 +15,8 @@ from typing import Any
 from agent_core.logging import get_logger
 from agent_runtime.db import get_pool
 
+from agent_server.config import get_settings
+
 logger = get_logger(__name__)
 
 GATE_FIELDS = (
@@ -147,6 +149,30 @@ def _candidate_fingerprint(fields: dict[str, Any]) -> str:
             "service_config_version": fields.get("service_config_version", ""),
         }
     )
+
+
+def _csv_values(value: str) -> frozenset[str]:
+    return frozenset(part.strip() for part in value.split(",") if part.strip())
+
+
+def deployment_provenance(*, fields: dict[str, Any]) -> tuple[str, list[str]]:
+    """服务端可信来源校验；客户端字段本身不构成部署证据。"""
+    settings = get_settings()
+    deployment_id = str(fields.get("deployment_id") or "")
+    config_version = str(fields.get("service_config_version") or "")
+    image_digest = str(fields.get("image_digest") or "")
+
+    trusted_ids = _csv_values(settings.trusted_deployment_ids)
+    trusted_configs = _csv_values(settings.trusted_service_config_versions)
+    trusted_digests = _csv_values(settings.trusted_image_digests)
+    reasons: list[str] = []
+    if not deployment_id or deployment_id not in trusted_ids:
+        reasons.append("deployment_id 不在服务端可信白名单")
+    if not config_version or config_version not in trusted_configs:
+        reasons.append("service_config_version 不在服务端可信白名单")
+    if image_digest and image_digest not in trusted_digests:
+        reasons.append("image_digest 不在服务端可信白名单")
+    return ("VERIFIED" if not reasons else "UNVERIFIED"), reasons
 
 
 def required_evidence_types(*, profile: str, has_compare: bool) -> frozenset[str]:
@@ -304,6 +330,8 @@ async def _validate_compare_binding(*, gate: dict[str, Any], tenant_id: str, con
     if compare_row is None:
         raise DataIntegrityError("compare_result_id 不存在或不是 COMPARE 结果")
     detail = _load(compare_row[2], {}) or {}
+    if str(compare_row[1] or "") != str(gate.get("candidate_run_id") or ""):
+        raise DataIntegrityError("Compare 记录 run_id 与 Candidate Run 不一致")
     if str(detail.get("candidate_run_id") or "") != str(gate.get("candidate_run_id") or ""):
         raise DataIntegrityError("Compare 与 Candidate Run 不一致")
     if str(detail.get("baseline_run_id") or "") != str(gate.get("baseline_run_id") or ""):
@@ -357,6 +385,18 @@ async def decide_release_gate(*, gate_id: str, tenant_id: str, conn: Any = None)
     if missing:
         raise DataIntegrityError("缺少必需证据：" + ",".join(sorted(missing)))
 
+    candidate_run = await _fetchone(
+        "SELECT run_status, evidence_status, profile FROM evaluation_runs "
+        "WHERE id=%s AND tenant_id=%s",
+        (gate["candidate_run_id"], tenant_id), conn=conn,
+    )
+    if candidate_run is None:
+        raise DataIntegrityError("候选 Run 不存在或租户不匹配")
+    if candidate_run[0] != "COMPLETED" or candidate_run[1] != "COMPLETE":
+        raise DataIntegrityError("候选 Run 未完成或证据不完整")
+    if str(candidate_run[2] or "") != str(gate["profile"] or ""):
+        raise DataIntegrityError("候选 Run Profile 与 Release Gate 不一致")
+
     run_gate = await _fetchone(
         "SELECT decision, result_detail FROM evaluation_gate_results "
         "WHERE run_id=%s AND tenant_id=%s AND result_type='RUN_GATE' "
@@ -374,6 +414,11 @@ async def decide_release_gate(*, gate_id: str, tenant_id: str, conn: Any = None)
 
     decision = str(run_gate[0])
     reasons = ["candidate RUN_GATE=" + decision]
+    provenance, provenance_reasons = deployment_provenance(fields=gate)
+    reasons.append(f"deployment_provenance={provenance}")
+    reasons.extend(provenance_reasons)
+    if provenance == "UNVERIFIED" and _DECISION_RANK["INCONCLUSIVE"] < _DECISION_RANK.get(decision, 0):
+        decision = "INCONCLUSIVE"
     compare_id = str(gate.get("compare_result_id") or "")
     if compare_id:
         compare_row = await _fetchone(
@@ -422,6 +467,35 @@ async def evaluate_release_gate(*, fields: dict[str, Any]) -> dict[str, Any]:
                     gate_id=gate["id"], tenant_id=tenant, evidence_type="RUN_GATE",
                     evidence_table="evaluation_gate_results", evidence_id=run_gate_id, conn=conn,
                 )
+                if fields.get("profile") == "full_agent_profile":
+                    await add_evidence(
+                        gate_id=gate["id"], tenant_id=tenant, evidence_type="SAFETY",
+                        evidence_table="evaluation_gate_results", evidence_id=run_gate_id, conn=conn,
+                    )
+                provenance, _ = deployment_provenance(fields=fields)
+                await _execute(
+                    """
+                    INSERT INTO evaluation_run_deployments
+                        (id, tenant_id, run_id, deployment_id, environment, image_digest,
+                         service_config_version, provenance)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+                    ON CONFLICT (tenant_id, run_id) DO UPDATE SET
+                        deployment_id=EXCLUDED.deployment_id,
+                        environment=EXCLUDED.environment,
+                        image_digest=EXCLUDED.image_digest,
+                        service_config_version=EXCLUDED.service_config_version,
+                        provenance=EXCLUDED.provenance
+                    """,
+                    (
+                        _new_id(), tenant, fields["candidate_run_id"],
+                        str(fields.get("deployment_id") or ""),
+                        str(fields.get("environment") or ""),
+                        str(fields.get("image_digest") or ""),
+                        str(fields.get("service_config_version") or ""),
+                        provenance,
+                    ),
+                    conn=conn,
+                )
                 for metric_id in fields.get("metric_ids", []):
                     await add_evidence(
                         gate_id=gate["id"], tenant_id=tenant, evidence_type="METRIC",
@@ -445,6 +519,7 @@ async def evaluate_release_gate(*, fields: dict[str, Any]) -> dict[str, Any]:
                         "image_digest": fields.get("image_digest", ""),
                         "environment": fields.get("environment", ""),
                         "service_config_version": fields.get("service_config_version", ""),
+                        "provenance": provenance,
                     },
                     conn=conn,
                 )
@@ -511,14 +586,22 @@ async def build_scorecard(
                 WHERE result_type='RUN_GATE'
                 ORDER BY run_id, tenant_id, created_at DESC
             ) g ON g.run_id=r.id AND g.tenant_id=r.tenant_id
+            LEFT JOIN evaluation_run_deployments d
+              ON d.run_id=r.id AND d.tenant_id=r.tenant_id
             WHERE r.tenant_id=%s AND r.created_at>=%s AND r.created_at<=%s
               AND r.profile=%s AND r.run_status='COMPLETED' AND r.evidence_status='COMPLETE'
-              AND (%s::text IS NULL OR r.image_digest=%s)
+              AND (%s::text IS NULL OR d.environment=%s)
+              AND (%s::text IS NULL OR d.deployment_id=%s)
+              AND (%s::text IS NULL OR d.service_config_version=%s)
+              AND (%s::text IS NULL OR COALESCE(d.image_digest, r.image_digest)=%s)
         )
         SELECT id, metric_value, decision FROM valid_runs
         """,
         (
             tenant_id, window_start, window_end, profile,
+            environment or None, environment or None,
+            deployment_id or None, deployment_id or None,
+            service_config_version or None, service_config_version or None,
             image_digest or None, image_digest or None,
         ),
     )
@@ -562,21 +645,37 @@ async def list_scorecards(*, tenant_id: str, scope_key: str | None = None) -> li
 
 
 def compare_environment_scorecards(cards: list[dict[str, Any]]) -> dict[str, Any]:
-    """只在 Scope/Profile/窗口/部署身份一致时给出可比结论。"""
-    if len(cards) < 2:
-        return {"comparable": False, "reason": "环境快照不足", "items": cards}
-    first = cards[0]
-    comparable = all(
-        card.get("scope_key") == first.get("scope_key")
-        and card.get("profile") == first.get("profile")
-        and card.get("window_start") == first.get("window_start")
-        and card.get("window_end") == first.get("window_end")
-        and card.get("image_digest") == first.get("image_digest")
-        and card.get("service_config_version") == first.get("service_config_version")
-        for card in cards[1:]
-    )
-    return {
-        "comparable": comparable,
-        "reason": "" if comparable else "Scope/Profile/窗口/部署身份不一致",
-        "items": cards,
-    }
+    """按可比身份分组；每组必须至少两个不同环境且每个环境仅一份快照。"""
+    groups: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+    for card in cards:
+        key = (
+            card.get("scope_key"), card.get("profile"),
+            card.get("window_start"), card.get("window_end"),
+            card.get("image_digest"), card.get("service_config_version"),
+        )
+        groups.setdefault(key, []).append(card)
+
+    result_groups = []
+    for key, group in groups.items():
+        environments = [str(card.get("environment") or "") for card in group]
+        distinct = set(environments)
+        comparable = (
+            len(distinct) >= 2
+            and all(environments.count(env) == 1 for env in distinct)
+        )
+        if not comparable:
+            reason = "组内环境不足或同一环境存在多份快照"
+        elif len(distinct) != len(group):
+            reason = "同一环境重复"
+        else:
+            reason = ""
+        result_groups.append(
+            {
+                "key": list(key), "comparable": comparable and not reason,
+                "reason": reason, "items": group,
+            }
+        )
+
+    overall = bool(result_groups) and all(group["comparable"] for group in result_groups)
+    reason = "" if overall else "存在不可比分组或环境快照不足"
+    return {"comparable": overall, "reason": reason, "groups": result_groups, "items": cards}

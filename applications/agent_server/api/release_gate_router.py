@@ -37,7 +37,10 @@ def _require_enabled() -> None:
 
 
 def _actor() -> str:
-    return str(asserted_person_id() or asserted_user_id() or "dev")
+    actor = asserted_person_id() or asserted_user_id()
+    if not actor:
+        raise HTTPException(status_code=401, detail="无法确认审批人身份")
+    return str(actor)
 
 
 @router.post("/quality/release-gates/evaluate")
@@ -146,7 +149,7 @@ async def approve_release_gate(
     gate_id: str,
     req: ReleaseApprovalRequest,
     _auth=Depends(verify_api_key),
-    _feature=Depends(require_feature("evaluation.view")),
+    _feature=Depends(require_feature("release_gate.approve")),
 ):
     _require_enabled()
     try:
@@ -163,7 +166,7 @@ async def accept_release_risk(
     gate_id: str,
     req: ReleaseApprovalRequest,
     _auth=Depends(verify_api_key),
-    _feature=Depends(require_feature("evaluation.view")),
+    _feature=Depends(require_feature("release_gate.accept_risk")),
 ):
     _require_enabled()
     try:
