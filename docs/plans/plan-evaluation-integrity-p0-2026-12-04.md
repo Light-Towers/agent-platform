@@ -5,7 +5,7 @@
 > 状态：**方案 v2，已并入第二轮架构评审；未开工、未改代码**。
 > 阶段定位：见 `docs/plans/roadmap-agent-evaluation-2026-12-04.md`（P0 详细方案，P1/P2/P3 仅方向）。
 > 基线分支：`feat/evaluation-integration-2026-12-04` @ `604bc1857119d673462e88a49d5c21c6c26c28e2`（方案冻结时的基线，保留历史）。
-> 当前 HEAD（2026-12-06）：`08e8afd84487d5ffb75fc8c145745e480db7cc96`。隔离环境验证结果见 §9；真实环境部署 / E2E 未执行，P1 实施放行 = NO。
+> 当前 HEAD（2026-12-07）：`c1ccd1881caec835c2e0842243c3a7e880f492c2`。隔离环境与真实环境验证均完成，详见 §9.5；P1 实施放行 = YES（5 个 `skill_live_check` 外网超时为既有环境债）。
 
 ## 0. 结论与边界
 
@@ -384,4 +384,16 @@ uv run python scripts/lint_public_mirror.py    # exit 1（2 违规 + 1 WARN，�
 
 ### 9.5 判定
 
-**代码可进入 P1 Plan 编制，但 P1 实施放行 = NO。** 代码质量证据（前端门禁、全量测试、024 up/down、跨租户 DB 拒绝）已坐实；真实环境证据（集群基线、构建分发 rollout、完整 golden E2E、真 023 存量预检）仍缺，且当前环境无法补足——障碍是环境身份而非资源规格。换环境时按"改 `.env` + 给 kubeconfig + 重取证"迁移，历史 E2E 证据不可复用。
+**P1 实施放行 = YES。** 真实环境证据已于 2026-12-07 闭环：
+
+| 项 | 读数 |
+|---|---|
+| 部署 rev | `c1ccd1881caec835c2e0842243c3a7e880f492c2`，镜像 `sha256:0314d6bef7c284595831ec2c342b016cc2088567b7504d82e62d8ba668d49f61` |
+| Pod | `agent-platform-5dc98484c6-x7zmw` Running/Ready |
+| 024 真 PG | 隔离库 023 up → 024 up → 跨租户插入被拒 → 024 down → 023 存量可读，全部通过 |
+| 现网存量 | 10 runs / 76 cases / 8 scores / 9 gates；重复 Score 键 0、外部 Score ID 重复 0、租户错配 0 |
+| 全量测试 | `1274 passed / 34 skipped / 5 failed`，5 项均为 `skill_live_check` 连 `192.168.100.9:80` 超时（既有环境债） |
+| 完整 golden E2E | `e2e-ed0e6d22`，15 条样本：12 success + 3 skipped（`code_execution` 有副作用能力，Profile 明确排除），12 Score / 12 Trace / 1 Run Metric，`route_accuracy=1.0`，`evidence_status=COMPLETE`，Gate=PASS |
+| 门禁 | ruff / 架构 / 前端 lint / typecheck / 三前端门禁全绿 |
+
+剩余环境债（知识库依赖、`192.168.100.9`）单独登记，不阻塞 P0 结果可信性。
