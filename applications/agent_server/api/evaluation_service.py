@@ -337,7 +337,7 @@ async def get_baseline(
 async def list_case_scores(*, run_id: str, tenant_id: str) -> list[dict[str, Any]]:
     rows = await _fetchall(
         "SELECT c.dataset_item_id, s.name, s.value, s.metric_version, "
-        "s.score_id, s.langfuse_score_id, s.persist_status "
+        "s.id AS row_id, s.score_id, s.langfuse_score_id, s.persist_status "
         "FROM evaluation_scores s JOIN evaluation_cases c ON c.id=s.case_id "
         "WHERE s.run_id=%s AND s.tenant_id=%s AND c.tenant_id=%s "
         "ORDER BY c.dataset_item_id, s.name",
@@ -349,9 +349,10 @@ async def list_case_scores(*, run_id: str, tenant_id: str) -> list[dict[str, Any
             "name": str(row[1]),
             "value": float(row[2]),
             "metric_version": str(row[3] or ""),
-            "score_id": str(row[4] or ""),
-            "langfuse_score_id": str(row[5] or ""),
-            "persist_status": str(row[6] or ""),
+            "row_id": str(row[4] or ""),
+            "score_id": str(row[5] or ""),
+            "langfuse_score_id": str(row[6] or ""),
+            "persist_status": str(row[7] or ""),
         }
         for row in rows
     ]

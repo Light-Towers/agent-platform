@@ -79,7 +79,7 @@ async def evaluate_release_gate(
         "service_config_version": req.service_config_version,
         "policy_hash": policy_hash,
         "metric_ids": [str(row.get("id") or "") for row in metric_rows if row.get("id")],
-        "score_ids": [str(row.get("score_id") or "") for row in score_rows if row.get("score_id")],
+        "score_ids": [str(row.get("row_id") or "") for row in score_rows if row.get("row_id")],
     }
     try:
         return await service.evaluate_release_gate(fields=fields)

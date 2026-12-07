@@ -386,7 +386,7 @@ def test_request_cancel_and_orphan_marking_use_status_guard(monkeypatch):
 
 def test_list_case_scores_maps_rows(monkeypatch):
     pool = _FakePool(
-        rows=[("1", "route_accuracy", 1.0, "v1", "score-1", "lf-score-1", "LINKED")]
+        rows=[("1", "route_accuracy", 1.0, "v1", "db-score-1", "score-1", "lf-score-1", "LINKED")]
     )
     monkeypatch.setattr(service, "get_pool", lambda: pool)
 
@@ -394,7 +394,8 @@ def test_list_case_scores_maps_rows(monkeypatch):
     assert rows == [
         {
             "case_id": "1", "name": "route_accuracy", "value": 1.0, "metric_version": "v1",
-            "score_id": "score-1", "langfuse_score_id": "lf-score-1", "persist_status": "LINKED",
+            "row_id": "db-score-1", "score_id": "score-1",
+            "langfuse_score_id": "lf-score-1", "persist_status": "LINKED",
         }
     ]
 
