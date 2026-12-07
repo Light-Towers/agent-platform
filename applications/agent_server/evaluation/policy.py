@@ -27,6 +27,7 @@ class ExecutionRule(BaseModel):
 
 class RegressionRule(BaseModel):
     enabled: bool = False
+    baseline_required: bool = False
     baseline: str = "previous_approved_version"
     max_drop: dict[str, float] = Field(default_factory=dict)
 

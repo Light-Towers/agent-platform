@@ -15,6 +15,7 @@
   ],
   "regression": {
     "enabled": true,
+    "baseline_required": false,
     "baseline": "active_platform_run",
     "max_drop": {
       "route_accuracy": 0.05

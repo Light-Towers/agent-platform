@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from agent_server.api.evaluation_service import DataIntegrityError
 from agent_server.evaluation.execution import AgentExecutionAdapter, EvaluationContext
 from agent_server.evaluation.gate import (
     EVIDENCE_COMPLETE,
@@ -267,7 +268,7 @@ class EvaluationOrchestrator:
                 **snap,
             )
         else:
-            await svc.update_run_fingerprints(
+            updated = await svc.update_run_fingerprints(
                 run_id=spec.run_id,
                 tenant_id=spec.tenant_id,
                 config_fingerprint=fps["run_fingerprint"],
@@ -278,6 +279,8 @@ class EvaluationOrchestrator:
                 agent_version=spec.agent_version or spec.git_commit,
                 image_digest=spec.image_digest,
             )
+            if updated != 1:
+                raise DataIntegrityError("Run 指纹持久化失败，拒绝继续执行评测")
             await svc.update_run_status(
                 spec.run_id, "PREPARING", tenant_id=spec.tenant_id
             )

@@ -24,6 +24,8 @@ from agent_server.evaluation.gate import INCONCLUSIVE, paired_regression
 from agent_server.evaluation.langfuse_adapter import LangfuseProvider
 from agent_server.evaluation.orchestrator import (
     EVALUATOR_VERSION,
+    METRIC_VERSION,
+    UNSUPPORTED_EVALUATION_CAPABILITIES,
     EvaluationOrchestrator,
     RunSpec,
     snapshot,
@@ -117,33 +119,63 @@ async def compare_evaluations(
     policy, _ = load_policy("eval/gate_policy.json")
     max_drop = policy.regression.max_drop.get("route_accuracy") if policy.regression.enabled else None
 
+    golden_items = load_golden()
+    expected_sha256 = str(snapshot(golden_items)["dataset_sha256"])
+    expected_case_ids = {str(item["id"]) for item in golden_items}
+    expected_scored_ids = {
+        str(item["id"])
+        for item in golden_items
+        if str(item.get("expected_capability", "")) not in UNSUPPORTED_EVALUATION_CAPABILITIES
+    }
+    expected_metric_keys = {("route_accuracy", METRIC_VERSION)}
+
     base_cases = await service.get_cases(run_id=baseline, tenant_id=tenant)
     cand_cases = await service.get_cases(run_id=candidate, tenant_id=tenant)
     base_case_ids = {str(row.get("dataset_item_id") or "") for row in base_cases}
     cand_case_ids = {str(row.get("dataset_item_id") or "") for row in cand_cases}
     base_rows = await service.list_case_scores(run_id=baseline, tenant_id=tenant)
     cand_rows = await service.list_case_scores(run_id=candidate, tenant_id=tenant)
-    base_values = {str(row["case_id"]): float(row["value"]) for row in base_rows if row["name"] == "route_accuracy"}
-    cand_values = {str(row["case_id"]): float(row["value"]) for row in cand_rows if row["name"] == "route_accuracy"}
+
+    def score_identity(row):
+        return (str(row["case_id"]), str(row["name"]), str(row["metric_version"]))
+
+    base_identities = [score_identity(row) for row in base_rows]
+    cand_identities = [score_identity(row) for row in cand_rows]
+    base_values = {
+        str(row["case_id"]): float(row["value"])
+        for row in base_rows if row["name"] == "route_accuracy"
+    }
+    cand_values = {
+        str(row["case_id"]): float(row["value"])
+        for row in cand_rows if row["name"] == "route_accuracy"
+    }
     base_metric_versions = {(row["name"], row["metric_version"]) for row in base_rows}
     cand_metric_versions = {(row["name"], row["metric_version"]) for row in cand_rows}
+    linked_scores_ok = all(
+        row.get("langfuse_score_id") and row.get("persist_status") != "PENDING"
+        for row in base_rows + cand_rows
+    )
 
     comparable = (
-        base.get("dataset_sha256") == cand.get("dataset_sha256")
+        base.get("dataset_sha256") == expected_sha256
+        and cand.get("dataset_sha256") == expected_sha256
         and base.get("evaluator_version") == cand.get("evaluator_version")
         and base.get("profile") == cand.get("profile")
         and base.get("run_status") == "COMPLETED"
         and cand.get("run_status") == "COMPLETED"
         and base.get("evidence_status") == "COMPLETE"
         and cand.get("evidence_status") == "COMPLETE"
-        and base_case_ids == cand_case_ids
-        and set(base_values) == set(cand_values)
-        and base_metric_versions == cand_metric_versions
+        and base_case_ids == cand_case_ids == expected_case_ids
+        and set(base_values) == set(cand_values) == expected_scored_ids
+        and base_metric_versions == cand_metric_versions == expected_metric_keys
+        and len(base_identities) == len(set(base_identities))
+        and len(cand_identities) == len(set(cand_identities))
+        and linked_scores_ok
         and not any(row.get("case_status") == "error" for row in base_cases + cand_cases)
     )
     if not comparable:
         decision = INCONCLUSIVE
-        details = {"reason": "Run 状态/证据/样本集合/指标版本不一致，不可比"}
+        details = {"reason": "预期样本/必需 Score/指标版本/关联状态或 Run 状态不满足可比性"}
     elif max_drop is None:
         decision = INCONCLUSIVE
         details = {"reason": "回归判定未启用或缺少 route_accuracy max_drop"}

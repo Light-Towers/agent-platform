@@ -103,6 +103,18 @@ def decide(
         "safety_status": status,
         "evidence_status": evidence,
     }
+    regression_status = "DISABLED"
+    if policy.regression.enabled:
+        regression_status = (
+            "RUN"
+            if paired_candidate is not None
+            and paired_baseline is not None
+            or baseline_scores
+            else "NOT_RUN"
+        )
+    details["regression_status"] = regression_status
+    if policy.regression.enabled and policy.regression.baseline_required and regression_status == "NOT_RUN":
+        return GateDecision(INCONCLUSIVE, ["策略要求 baseline，但未提供可比的 baseline 证据"], details)
     profile_cfg = policy.get_profile(profile)
     known_profiles = {ROUTER_QUALITY_PROFILE, FULL_AGENT_PROFILE}
     if profile_cfg is None and profile not in known_profiles:

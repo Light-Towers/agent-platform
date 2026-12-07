@@ -278,32 +278,42 @@ async def set_baseline(
     evaluator_version: str,
     profile: str,
 ) -> None:
-    """同一租户/口径只保留一个 active baseline；只允许完整且通过的 Run。"""
+    """同一租户/口径只保留一个 active baseline；校验、清旧、设新在同一事务内完成。"""
+    lock_key = f"{tenant_id}|{dataset_sha256}|{evaluator_version}|{profile}"
     async with _pool().connection() as conn:
-        await conn.execute(
-            "UPDATE evaluation_runs SET is_baseline=false "
-            "WHERE tenant_id=%s AND dataset_sha256=%s AND evaluator_version=%s "
-            "AND profile=%s AND is_baseline=true",
-            (tenant_id, dataset_sha256, evaluator_version, profile),
-        )
-        cursor = await conn.execute(
-            """
-            UPDATE evaluation_runs r SET is_baseline=true
-            WHERE r.id=%s AND r.tenant_id=%s
-              AND r.run_status='COMPLETED'
-              AND r.evidence_status='COMPLETE'
-              AND (
-                SELECT g.decision FROM evaluation_gate_results g
-                WHERE g.run_id=r.id AND g.tenant_id=r.tenant_id
-                  AND g.result_type=%s
-                ORDER BY g.created_at DESC LIMIT 1
-              )='PASS'
-            RETURNING r.id
-            """,
-            (run_id, tenant_id, RUN_GATE),
-        )
-        if await cursor.fetchone() is None:
-            raise DataIntegrityError("baseline 必须是已完成、证据完整且 Gate PASS 的 Run")
+        async with conn.transaction():
+            await conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (lock_key,))
+            cursor = await conn.execute(
+                """
+                SELECT 1 FROM evaluation_runs r
+                WHERE r.id=%s AND r.tenant_id=%s
+                  AND r.run_status='COMPLETED'
+                  AND r.evidence_status='COMPLETE'
+                  AND (
+                    SELECT g.decision FROM evaluation_gate_results g
+                    WHERE g.run_id=r.id AND g.tenant_id=r.tenant_id
+                      AND g.result_type=%s
+                    ORDER BY g.created_at DESC LIMIT 1
+                  )='PASS'
+                """,
+                (run_id, tenant_id, RUN_GATE),
+            )
+            if await cursor.fetchone() is None:
+                raise DataIntegrityError("baseline 必须是已完成、证据完整且 Gate PASS 的 Run")
+
+            await conn.execute(
+                "UPDATE evaluation_runs SET is_baseline=false "
+                "WHERE tenant_id=%s AND dataset_sha256=%s AND evaluator_version=%s "
+                "AND profile=%s AND is_baseline=true",
+                (tenant_id, dataset_sha256, evaluator_version, profile),
+            )
+            cursor = await conn.execute(
+                "UPDATE evaluation_runs SET is_baseline=true "
+                "WHERE id=%s AND tenant_id=%s RETURNING id",
+                (run_id, tenant_id),
+            )
+            if await cursor.fetchone() is None:
+                raise DataIntegrityError("baseline 写入失败")
 
 
 async def get_baseline(
@@ -326,7 +336,8 @@ async def get_baseline(
 
 async def list_case_scores(*, run_id: str, tenant_id: str) -> list[dict[str, Any]]:
     rows = await _fetchall(
-        "SELECT c.dataset_item_id, s.name, s.value, s.metric_version "
+        "SELECT c.dataset_item_id, s.name, s.value, s.metric_version, "
+        "s.score_id, s.langfuse_score_id, s.persist_status "
         "FROM evaluation_scores s JOIN evaluation_cases c ON c.id=s.case_id "
         "WHERE s.run_id=%s AND s.tenant_id=%s AND c.tenant_id=%s "
         "ORDER BY c.dataset_item_id, s.name",
@@ -338,6 +349,9 @@ async def list_case_scores(*, run_id: str, tenant_id: str) -> list[dict[str, Any
             "name": str(row[1]),
             "value": float(row[2]),
             "metric_version": str(row[3] or ""),
+            "score_id": str(row[4] or ""),
+            "langfuse_score_id": str(row[5] or ""),
+            "persist_status": str(row[6] or ""),
         }
         for row in rows
     ]

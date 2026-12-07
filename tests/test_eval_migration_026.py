@@ -27,6 +27,8 @@ def test_up_adds_gate_result_type_and_tenant_baseline_index():
 
 
 def test_down_restores_025_shape_and_removes_result_type():
+    assert "026 down blocked" in DOWN
+    assert "HAVING count(*) > 1" in DOWN
     assert "DROP INDEX IF EXISTS idx_evaluation_gate_run_type" in DOWN
     assert "DROP COLUMN IF EXISTS result_type" in DOWN
     assert "DROP CONSTRAINT IF EXISTS ck_evaluation_gate_result_type" in DOWN
