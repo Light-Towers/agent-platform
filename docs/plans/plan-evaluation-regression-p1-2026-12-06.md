@@ -2,8 +2,8 @@
 
 > 类型：Plan（怎么做 / 分几步 / 验收），对应 `docs/plans/roadmap-agent-evaluation-2026-12-04.md` §3、
 > `docs/specs/spec-evaluation-integration-2026-12-04.md` 与 P0 Plan `docs/plans/plan-evaluation-integrity-p0-2026-12-04.md`。
-> 状态：**实现完成并完成真实环境验证；P1 完成**。P1 实施放行条件见 §0.3。
-> 实现分支：`feat/evaluation-integration-2026-12-04` @ `c682731f18c056b1968b5a18f8465cad5504523d`（P0 已放行）。
+> 状态：**审计修复完成（本地审核通过），修复版真实环境验证待授权**。P1 实施放行条件见 §0.3。
+> 实现分支：`feat/evaluation-integration-2026-12-04` @ `2bcf0b89`（审计收尾；前一部署版 `c682731f`）。
 > 阶段定位：P0 保证"一次评测的 PASS 有真实证据"；P1 让"多次评测可以持续比较 Agent 版本质量"。
 
 ## 0. 结论与边界
@@ -311,4 +311,24 @@ POST /evaluations  → 202 + run_id（立即返回）
 | 模型额度 | 只执行 1 次完整评测；没有为每次修复重复调用真实模型 |
 | 忽略项 | `skill_live_check` 连 `192.168.100.9:80` 超时按用户指示忽略；Milvus / 知识库依赖仍单独登记为环境债 |
 
-**结论：P1 完成。** 下一阶段需要先编制 P2 Plan（`Plan · Agent Quality Governance & Release Gate`），不得直接从方向开工。
+**结论：P1 在 `c682731f` 完成首轮真环境验证。** 后续审计发现异步状态、Baseline 准入、Compare 结果混写等问题，已由 `2bcf0b89` 修复；修复版尚未重新部署验证。
+
+### 9.2 审计修复（2026-12-07，本地审核通过）
+
+| 问题 | 修复 |
+|---|---|
+| `GET /evaluations` 调用 `mark_orphan_runs()` 误杀运行中任务 | 已从列表接口移除；补反向测试 |
+| 异步路径未回填服务端指纹 | 新增 `update_run_fingerprints()`，Orchestrator `create_record=False` 时回填 |
+| 客户端可伪造 `git_commit`，`image_digest` 为空 | 创建 Run 要求服务端 `GIT_REV`，`IMAGE_DIGEST` 只取服务端配置 |
+| Regression 未进入默认 Gate | `gate_policy.json` 启用 `paired_regression` 并统一 `route_accuracy max_drop=0.05` |
+| Compare API 使用硬编码 0.05 | Compare 与 Orchestrator 共用策略阈值 |
+| Compare 只取样本交集，允许 INCOMPLETE Run | Compare 校验 Run=COMPLETED、evidence=COMPLETE、样本集合与指标版本完全一致 |
+| Gate=FAIL 的 Run 可被设为 Baseline | `set_baseline()` 要求 COMPLETED + COMPLETE + RUN_GATE=PASS |
+| Compare 结果覆盖原始 Gate | 026 增加 `result_type`，列表与详情只读取 `RUN_GATE` |
+| Baseline 唯一键缺 tenant_id | 026 重建为 `(tenant_id, dataset_sha256, evaluator_version, profile)` |
+| 详情页不轮询终态 | 详情页对非终态 Run 轮询并在终态停止 |
+
+本地审核：专项 65/65，全量 `1294 passed / 34 skipped / 5 skill_live 外网超时（已忽略）`，ruff / 架构 / 前端门禁全绿。
+
+**待办：修复版真环境验证后，才能再次冻结 P1。** P2 Plan 已编制，但不得在 P1 修复版验证前开工。
+

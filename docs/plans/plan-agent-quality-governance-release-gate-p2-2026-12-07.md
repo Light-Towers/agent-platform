@@ -1,0 +1,276 @@
+# Plan：Agent Quality Governance & Release Gate（P2）— 2026-12-07
+
+> 类型：Plan（怎么做 / 分几步 / 验收），对应
+> `docs/plans/roadmap-agent-evaluation-2026-12-04.md` §4、P1 Plan
+> `docs/plans/plan-evaluation-regression-p1-2026-12-06.md` 与 P0 Plan
+> `docs/plans/plan-evaluation-integrity-p0-2026-12-04.md`。
+> 状态：**方案阶段，未开工、未改代码、未部署、不调用真实模型**。
+> 当前基线：P0/P1 已完成并部署，当前工程 HEAD `d939eeed`。
+
+## 0. 结论与边界
+
+P0 解决"一次评测的 PASS 是否可信"，P1 解决"两次 Run 的质量差异是否可比"。P2 只做一件事：
+
+> **把已有的评测证据变成发布准入决策，并让该决策可审计、可复核、可追溯。**
+
+P2 不重新设计评分器，不新增在线评测，不把发布执行器塞进 Evaluation 模块。
+
+职责边界：
+
+- Agent Runtime：执行。
+- Observability：观察。
+- Evaluation：验证。
+- Quality Governance：汇总证据并做质量决策。
+- Release Management：消费决策，执行发布或回滚。
+
+P2 产物是**发布准入判决与证据链**，不是自动发布器。
+
+## 1. P2-0：设计决策冻结（开工前）
+
+| 决策项 | 推荐结论 | 理由 |
+|---|---|---|
+| 发布对象 | `git_rev + image_digest + profile + dataset_sha256 + evaluator_version` | 不虚构 Agent 语义版本；P1 已验证这套指纹可复现 |
+| Release Gate 判决 | PASS / FAIL / INCONCLUSIVE / ERROR 四态 | 复用 P0 Gate 语义；不新增第五态 |
+| 证据来源 | 只引用 P0/P1 已落库的 Run / Score / Metric / Gate / Compare 结果 | P2 不复制原始证据，只存引用与 hash |
+| CI 触发 | PR 只跑静态 + 单测 + 前端 + 离线/replay；真实评测只在 release candidate 阶段执行一次 | 避免免费额度模型 key 被反复消耗 |
+| Gate 粒度 | 每个 release candidate、每个 profile 一次 Gate 判决 | 与 P1 Profile 配置化对齐 |
+| 发布执行 | Release Manager 消费 Gate；Evaluation 不直接 rollout | 避免评测模块越权 |
+| 人工审批 | 只能对 PASS 做发布批准；FAIL/INCONCLUSIVE/ERROR 不得直接批准 | 风险接受必须显式留痕，但不伪造 Gate |
+| 风险接受 | 允许 admin 对 INCONCLUSIVE 做"接受风险"例外，但必须写理由、审批人、证据引用，并在 Scorecard 标记 | 不把缺失证据伪装成 PASS |
+| Scorecard | 由现有 Run / Gate / Compare 结果聚合，不引入新评分公式 | 防止 P2 变成第二套评测体系 |
+| 多环境 | dev/staging/production 只比较已有 Run 快照；production 侧采样评测留 P3 | P2 不碰线上自动采样 |
+| 回滚 | 本轮提供 Gate=FAIL 信号与证据包，不自动执行回滚 | Release Management 职责；避免越界 |
+| 分支 | 继续当前 `feat/evaluation-integration-2026-12-04`，按提交粒度回滚 | 与 P0/P1 一致 |
+| 开关 | `release_gate_enabled` 默认 False，部署态显式开启 | 发布准入默认不应静默生效 |
+
+## 2. 现状基线
+
+### 2.1 已具备
+
+- P0：Run / Case / Score / Run Metric / Gate 证据链，ExecutionPolicy Fail Closed，租户隔离，真 PG 024 验证。
+- P1：dataset_version / evaluator_version / agent_version / image_digest / profile / is_baseline，异步任务，compare，paired regression，前端任务闭环。
+- Gate：`router_quality_profile` 与 `full_agent_profile` 配置化；未知 Profile Fail Closed。
+- Baseline：同一 `(dataset_sha256, evaluator_version, profile)` 只能有一个 active baseline。
+- Compare：`GET /evaluations/compare` 可产出 `comparable` 与回归判决。
+- 证据：P1 真环境 Run `72f14f407b624533adf9dca084f92606`，Gate PASS，baseline 与 compare PASS。
+
+### 2.2 缺口
+
+| 缺口 | 现状 |
+|---|---|
+| 发布候选没有质量判决对象 | 只有 Run 与 compare 结果，没有 release candidate 聚合 |
+| 证据引用没有审计表 | Gate detail 里有 JSON，但不是独立可审计证据链 |
+| 无质量评分卡 | 前端只有单 Run 详情与两次对比 |
+| 无 CI/CD 准入接口 | 工作流无法拿到稳定 release gate id 与判决 |
+| 无审批 / 风险接受记录 | 人工决策无法追溯 |
+| 无多环境快照对比 | dev/staging/prod 结果没有统一视图 |
+
+## 3. 目标架构
+
+```
+CI/CD 或 Release Manager
+        ↓
+Release Gate Service
+        ├─ 选择 candidate run（staging 真实评测一次）
+        ├─ 选择 active baseline
+        ├─ 读取 P0 Gate + P1 Compare 结果
+        ├─ 生成 release_gate 判决
+        ├─ 固化 evidence refs + hash
+        └─ 产出 Quality Scorecard
+              ↓
+Release Manager 消费判决 → 发布 / 阻断 / 风险接受审批
+```
+
+### 3.1 Release Gate 判决规则
+
+| 情况 | 判决 |
+|---|---|
+| 必需 Run 缺失 / 证据不完整 | INCONCLUSIVE |
+| 未知 Profile / 不可比 / baseline 缺失且策略要求 baseline | INCONCLUSIVE |
+| P0 Gate=FAIL 或 P1 Compare=FAIL | FAIL |
+| Evaluator / Provider / DB 异常 | ERROR |
+| 全部必需 Gate PASS，证据齐全，审批记录完整 | PASS |
+
+**重要：**
+
+- 人工风险接受不能把 Gate 改成 PASS，只能产生 `approved_with_risk=true` 的发布决策。
+- 任何 PASS 仍能回溯到 Run ID、Score ID、Metric ID、Gate ID、Compare ID、git rev、image digest。
+
+## 4. 任务分解
+
+### P2-0 决策冻结
+
+- 冻结 §1 全部决策。
+- 同步 Spec。
+- 不写代码。
+
+### P2-1 迁移 026：发布准入与评分卡数据模型
+
+新增 `026_release_quality_governance.up/down.sql`。
+
+`release_gates`：
+
+- `id`, `tenant_id`
+- `release_id`, `candidate_git_rev`, `image_digest`
+- `profile`, `dataset_sha256`, `evaluator_version`
+- `candidate_run_id`, `baseline_run_id`, `compare_run_id`
+- `decision`, `reasons JSONB`
+- `created_at`, `decided_at`
+
+`release_gate_evidence`：
+
+- `id`, `tenant_id`, `gate_id` FK
+- `evidence_type`（RUN / SCORE / METRIC / GATE / COMPARE / POLICY / IMAGE）
+- `evidence_ref`, `evidence_hash`
+- `created_at`
+- 唯一键 `(gate_id, evidence_type, evidence_ref)`
+
+`quality_scorecards`：
+
+- `id`, `tenant_id`
+- `scope_key`, `environment`, `profile`
+- `window_start`, `window_end`
+- `snapshot JSONB`
+- `source_run_ids JSONB`
+- `computed_at`
+- 唯一键 `(tenant_id, scope_key, environment, profile, window_start)`
+
+`quality_approvals`：
+
+- `id`, `tenant_id`, `gate_id` FK
+- `actor`, `action`（APPROVE / REJECT / ACCEPT_RISK）
+- `reason`, `evidence_hash`, `created_at`
+
+要求：
+
+- 全部子表使用 `(tenant_id, gate_id)` 复合外键。
+- down 只删除 026 新增对象。
+- evidence_hash 使用规范化 JSON 的 sha256，不含密钥字段。
+
+### P2-2 服务层
+
+- `create_release_gate()`：固化候选、证据引用与初始状态。
+- `decide_release_gate()`：读取 P0/P1 结果，产出四态决策。
+- `list_release_gates()` / `get_release_gate()`：带 tenant 过滤与真实 total。
+- `record_approval()`：只记录审计，不修改 Gate 判决。
+- `build_scorecard()`：从 Run / Gate / Compare 聚合，不新增评分公式。
+- `list_scorecards()` / `get_scorecard()`。
+
+### P2-3 Gate 聚合逻辑
+
+- 从 candidate_run 取 P0 Gate。
+- 从 compare_result 取 P1 回归判决。
+- 检查 evidence refs 是否齐全。
+- 检查 image digest 与 git rev 是否来自服务端部署证据。
+- 产出 release decision 与 reasons。
+- 不直接触发 rollout。
+
+### P2-4 API 与 CI/CD 集成
+
+新增端点：
+
+- `POST /release-gates/evaluate`
+- `GET /release-gates/{id}`
+- `POST /release-gates/{id}/approve`
+- `POST /release-gates/{id}/accept-risk`
+- `GET /quality/scorecards`
+- `GET /quality/trends`
+- `GET /quality/environments/compare`
+
+CI 规则：
+
+- PR：静态检查 + 单测 + 前端门禁 + 离线/replay，禁止真实模型调用。
+- release candidate：人工触发或 tag 触发，每个 candidate 每个 profile 只跑一次真实评测。
+- 产出 `release_gate_id` 作为发布流水线准入证据。
+
+### P2-5 前端
+
+- Release Gate 详情页：候选版本、证据列表、判决、审批记录。
+- Quality Scorecard 页：按 profile / environment 展示路由准确率、回归 delta、最近状态。
+- 多环境对比页：dev / staging / production 快照对齐。
+- 审批与风险接受入口只对 admin 可见。
+
+### P2-6 审计与趋势
+
+- 每次 Gate 判决固化证据 hash。
+- Scorecard 支持按时间窗口查询。
+- 趋势只展示已有数据，不预测、不自动告警。
+- 风险预警留 P3，避免提前建设复杂规则引擎。
+
+## 5. 验收矩阵
+
+| 验收项 | 通过标准 |
+|---|---|
+| 数据模型 | 026 up/down 正确；复合外键、唯一键、evidence hash 验证通过 |
+| 判决真实性 | 缺证据、不可比、未知 Profile 均不 PASS |
+| 人工审批 | 不能把 FAIL/INCONCLUSIVE/ERROR 改成 Gate PASS |
+| 风险接受 | 必须记录 actor / reason / evidence_hash，并在 Scorecard 标记 |
+| CI 成本 | PR 阶段零真实模型调用；release candidate 阶段每 profile 一次 |
+| Scorecard | 所有数值都能回溯到 Run / Gate / Compare ID |
+| 多环境 | 只有 dataset/evaluator/profile 可比时才展示回归结论 |
+| 租户隔离 | 跨租户访问 release gate / scorecard / approval 一律拒绝 |
+| 发布职责 | P2 不调用 rollout，不修改部署资源 |
+| 文档 | rev、镜像 digest、release_gate_id、E2E 证据真实留档 |
+
+## 6. 故障注入
+
+| 场景 | 预期 |
+|---|---|
+| candidate run 缺失 | INCONCLUSIVE |
+| candidate evidence_status != COMPLETE | INCONCLUSIVE |
+| baseline 缺失 | INCONCLUSIVE 或按 profile 策略允许无基线绝对阈值 |
+| compare 不可比 | INCONCLUSIVE |
+| P0 Gate=FAIL | Release Gate=FAIL |
+| Provider 异常 | Release Gate=ERROR |
+| 证据 hash 不匹配 | Release Gate=ERROR |
+| 非 admin 审批 | 403 |
+| FAIL 后 admin approve | 403 / 409，不得改变 Gate |
+| INCONCLUSIVE 风险接受 | 允许，但 Gate 仍为 INCONCLUSIVE，并写 approval 记录 |
+| tenant B 访问 tenant A gate | 404 |
+| PR CI 触发真实模型 | 门禁失败 |
+| release candidate 重复 evaluate | 幂等返回既有 gate 或明确拒绝重复 |
+
+## 7. 风险与控制
+
+| 风险 | 控制 |
+|---|---|
+| P2 变成第二套评分平台 | 只聚合 P0/P1 结果，不新增评分公式 |
+| 发布模块越权 | Release Gate 只输出判决和证据，不执行 rollout |
+| 模型额度被 CI 耗尽 | PR 只离线/replay；release candidate 每 profile 一次真实评测 |
+| 审批掩盖失败 | 审批只记录发布意图，不改 Gate 判决 |
+| 证据链膨胀 | 只存引用与 hash，不复制原始 Trace/Score |
+| 多环境误比 | 复用 P1 可比性条件，不一致直接 INCONCLUSIVE |
+| 趋势过度解读 | 只展示事实，不做自动预测与告警 |
+
+## 8. 建议执行顺序
+
+1. P2-0 决策冻结并同步 Spec。
+2. P2-1 迁移 026 + 服务层。
+3. P2-2 / P2-3 Gate 聚合逻辑。
+4. P2-4 API 与 CI/CD 集成。
+5. P2-5 前端 Scorecard / Gate 页面。
+6. P2-6 审计与趋势。
+7. 本地审核通过后，再一次性真环境验证。
+
+## 9. 明确不做
+
+- 在线 Trace 自动采样与评测。
+- 用户反馈、人工标注、专家仲裁。
+- 失败样本自动回流 Dataset。
+- Evaluator / Judge 校准。
+- 自动回滚执行器。
+- 语义化 Agent Version 树。
+- 发布策略引擎 / 多审批流编排。
+- 把 P2 做成新的评测平台。
+
+## 10. P2 与 P3 的边界
+
+P2 结束时应能回答：
+
+> 当前候选版本能否发布？证据是什么？谁批准的？风险是否被显式接受？
+
+P3 才回答：
+
+> 线上真实质量是否仍然满足？哪些线上问题应进入下一轮评测集？
+
+P2 不提前建设 P3 的在线反馈闭环。

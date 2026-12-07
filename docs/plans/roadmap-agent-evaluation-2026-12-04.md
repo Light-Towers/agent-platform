@@ -1,8 +1,9 @@
 # Roadmap：Agent Evaluation 演进路线 — 2026-12-04
 
 > 类型：Roadmap（阶段边界 / 依赖 / 进入条件），不是实施 Plan。
-> 当前状态：**P0 已完成代码、隔离环境与真实环境验证，P1 实施放行 = YES；P1 已有 Plan（P1-0 决策待确认后实施）；P2/P3 只有方向。**
-> 关联：`docs/plans/plan-evaluation-integrity-p0-2026-12-04.md`、`docs/plans/plan-evaluation-regression-p1-2026-12-06.md`。
+> 当前状态：**P0/P1 已完成并部署；P2 已有详细 Plan，待 P2-0 决策冻结后实施；P3 只有方向。**
+> 关联：`docs/plans/plan-evaluation-integrity-p0-2026-12-04.md`、`docs/plans/plan-evaluation-regression-p1-2026-12-06.md`、
+> `docs/plans/plan-agent-quality-governance-release-gate-p2-2026-12-07.md`。
 
 ## 0. 总原则
 
@@ -17,8 +18,8 @@
 | 阶段 | 名称 | 目标 | 当前状态 |
 |---|---|---|---|
 | P0 | 评测完整性与治理基础 | 评测结果可信，能证明一次评测是否真正完成 | **已完成并部署（rev `c1ccd188`，E2E PASS，P1 放行 = YES）** |
-| P1 | 评测能力闭环与回归体系 | 能发现版本退化、定位问题、驱动改进 | **已完成并部署（rev `c682731f`，异步 E2E PASS，baseline/compare PASS）** |
-| P2 | 质量治理与发布准入 | 接入 Agent 生命周期，形成发布准入和质量档案 | 只有方向，待编制 Plan |
+| P1 | 评测能力闭环与回归体系 | 能发现版本退化、定位问题、驱动改进 | **审计修复完成（rev `2bcf0b89`），修复版真实环境验证待授权；P2 不得先开工** |
+| P2 | 质量治理与发布准入 | 接入 Agent 生命周期，形成发布准入和质量档案 | **已有 Plan（`plan-agent-quality-governance-release-gate-p2-2026-12-07.md`），待评审冻结后实施** |
 | P3 | 在线质量反馈与持续优化 | 离线评测与线上真实质量形成持续闭环 | 长期方向 |
 
 ## 2. P0 — Agent Evaluation Integrity & Governance Foundation
@@ -96,7 +97,7 @@
 ### 进入条件
 
 - P1 验收通过。
-- 编制 `Plan · Agent Quality Governance & Release Gate（P2）`。
+- P2 Plan 已编制：`docs/plans/plan-agent-quality-governance-release-gate-p2-2026-12-07.md`；待 P2-0 决策冻结后实施。
 
 ### 不做
 
