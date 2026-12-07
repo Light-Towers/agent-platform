@@ -401,10 +401,15 @@ async def evaluate_release_gate(*, fields: dict[str, Any]) -> dict[str, Any]:
     async with _pool().connection() as conn:
         async with conn.transaction():
             gate = await create_release_gate(conn=conn, **fields)
-            if "RUN_GATE" not in {str(row.get("evidence_type") or "") for row in await _fetchall(
-                "SELECT evidence_type FROM release_gate_evidence WHERE gate_id=%s AND tenant_id=%s",
+            existing_rows = await _fetchall(
+                "SELECT * FROM release_gate_evidence WHERE gate_id=%s AND tenant_id=%s",
                 (gate["id"], tenant), conn=conn,
-            )}:
+            )
+            present_types = {
+                str((_row(row, EVIDENCE_FIELDS) or {}).get("evidence_type") or "")
+                for row in existing_rows
+            }
+            if "RUN_GATE" not in present_types:
                 await add_evidence(
                     gate_id=gate["id"], tenant_id=tenant, evidence_type="RUN",
                     evidence_table="evaluation_runs", evidence_id=fields["candidate_run_id"], conn=conn,

@@ -224,6 +224,36 @@ def test_risk_acceptance_is_separate_from_gate_decision(monkeypatch):
     assert approval["state"] == "ACCEPTED_WITH_RISK"
 
 
+def test_evaluate_release_gate_idempotent_path_handles_db_tuples(monkeypatch):
+    pool = _FakePool()
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+
+    async def fake_create(*, conn=None, **fields):
+        return {"id": "gate-1", "profile": "router_quality_profile"}
+
+    async def fake_fetchall(sql, params=(), conn=None):
+        if "release_gate_evidence" in sql:
+            return [("e1", "default", "gate-1", "RUN_GATE", "evaluation_gate_results", "g1", "hash", None)]
+        return []
+
+    async def fake_decide(*, gate_id, tenant_id, conn=None):
+        return {"id": gate_id, "decision": "PASS"}
+
+    monkeypatch.setattr(service, "create_release_gate", fake_create)
+    monkeypatch.setattr(service, "_fetchall", fake_fetchall)
+    monkeypatch.setattr(service, "decide_release_gate", fake_decide)
+
+    result = asyncio.run(
+        service.evaluate_release_gate(
+            fields={
+                "tenant_id": "default", "release_id": "release-1",
+                "candidate_run_id": "run-1", "profile": "router_quality_profile",
+            }
+        )
+    )
+    assert result["decision"] == "PASS"
+
+
 def test_environment_compare_requires_same_scope_and_deployment():
     card = {
         "scope_key": "agent-a", "profile": "router_quality_profile",
