@@ -2,6 +2,8 @@
 
 import asyncio
 
+import pytest
+from agent_server.api.evaluation_service import DataIntegrityError
 from agent_server.evaluation.execution import ExecutionResult
 from agent_server.evaluation.gate import (
     ERROR,
@@ -96,6 +98,7 @@ class _Service:
         self.cancel_requested = False
         self.baseline = None
         self.fingerprint_updates = []
+        self.fingerprint_result = 1
 
     async def create_run(self, **fields):
         self.runs.append(fields)
@@ -105,7 +108,7 @@ class _Service:
 
     async def update_run_fingerprints(self, **fields):
         self.fingerprint_updates.append(fields)
-        return 1
+        return self.fingerprint_result
 
     async def update_run_metadata(self, run_id, metadata_snapshot):
         if self.runs:
@@ -243,6 +246,18 @@ def test_async_path_backfills_server_fingerprints():
     update = service.fingerprint_updates[0]
     assert update["config_fingerprint"] == result["fingerprints"]["run_fingerprint"]
     assert update["evaluator_version"] == "route-exact-match.v1"
+
+
+def test_async_path_fails_closed_when_fingerprint_write_affects_zero_rows():
+    service = _Service()
+    service.fingerprint_result = 0
+    with pytest.raises(DataIntegrityError, match="指纹持久化失败"):
+        asyncio.run(
+            _orchestrator(service=service).run(
+                items=_items(), spec=_spec(), create_record=False
+            )
+        )
+    assert service.gates == []
 
 
 def test_cancel_request_before_execution_stops_scores_and_marks_run_cancelled():

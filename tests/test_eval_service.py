@@ -33,6 +33,10 @@ class _FakePool:
     async def connection(self):
         yield self
 
+    @asynccontextmanager
+    async def transaction(self):
+        yield self
+
     async def execute(self, sql, params):
         self.calls.append((sql, params))
         if self.responses:
@@ -321,7 +325,12 @@ def test_missing_pool_fails_closed(monkeypatch):
 
 def test_set_baseline_switches_old_and_sets_new_in_transaction(monkeypatch):
     pool = _FakePool(
-        responses=[_Cursor(rowcount=1), _Cursor(row=("run-1",), rowcount=1)]
+        responses=[
+            _Cursor(rowcount=1),
+            _Cursor(row=(1,), rowcount=1),
+            _Cursor(rowcount=1),
+            _Cursor(row=("run-1",), rowcount=1),
+        ]
     )
     monkeypatch.setattr(service, "get_pool", lambda: pool)
 
@@ -334,12 +343,33 @@ def test_set_baseline_switches_old_and_sets_new_in_transaction(monkeypatch):
             profile="router_quality_profile",
         )
     )
-    assert "is_baseline=false" in pool.calls[0][0]
-    assert "is_baseline=true" in pool.calls[1][0]
+    assert "pg_advisory_xact_lock" in pool.calls[0][0]
     assert "evidence_status='COMPLETE'" in pool.calls[1][0]
     assert "run_status='COMPLETED'" in pool.calls[1][0]
     assert "result_type" in pool.calls[1][0]
     assert "='PASS'" in pool.calls[1][0]
+    assert "is_baseline=false" in pool.calls[2][0]
+    assert "is_baseline=true" in pool.calls[3][0]
+
+
+def test_set_baseline_does_not_clear_old_when_target_invalid(monkeypatch):
+    pool = _FakePool(
+        responses=[_Cursor(rowcount=1), _Cursor(row=None, rowcount=0)]
+    )
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+
+    with pytest.raises(service.DataIntegrityError):
+        asyncio.run(
+            service.set_baseline(
+                run_id="bad-run",
+                tenant_id="admin",
+                dataset_sha256="sha",
+                evaluator_version="v1",
+                profile="router_quality_profile",
+            )
+        )
+    assert len(pool.calls) == 2
+    assert not any("is_baseline=false" in sql for sql, _ in pool.calls)
 
 
 def test_request_cancel_and_orphan_marking_use_status_guard(monkeypatch):
@@ -355,12 +385,17 @@ def test_request_cancel_and_orphan_marking_use_status_guard(monkeypatch):
 
 
 def test_list_case_scores_maps_rows(monkeypatch):
-    pool = _FakePool(rows=[("1", "route_accuracy", 1.0, "v1")])
+    pool = _FakePool(
+        rows=[("1", "route_accuracy", 1.0, "v1", "score-1", "lf-score-1", "LINKED")]
+    )
     monkeypatch.setattr(service, "get_pool", lambda: pool)
 
     rows = asyncio.run(service.list_case_scores(run_id="run-1", tenant_id="admin"))
     assert rows == [
-        {"case_id": "1", "name": "route_accuracy", "value": 1.0, "metric_version": "v1"}
+        {
+            "case_id": "1", "name": "route_accuracy", "value": 1.0, "metric_version": "v1",
+            "score_id": "score-1", "langfuse_score_id": "lf-score-1", "persist_status": "LINKED",
+        }
     ]
 
 

@@ -193,6 +193,22 @@ def test_unknown_profile_is_inconclusive():
     assert result.decision == "INCONCLUSIVE"
 
 
+def test_baseline_required_without_baseline_is_inconclusive():
+    policy = GatePolicy(
+        name="gate",
+        version="2",
+        metrics=[MetricRule(name="route_accuracy", operator=">=", threshold=0.8, required=True)],
+        regression=RegressionRule(
+            enabled=True,
+            baseline_required=True,
+            max_drop={"route_accuracy": 0.05},
+        ),
+    )
+    result = _complete_decide(policy=policy)
+    assert result.decision == "INCONCLUSIVE"
+    assert result.details["regression_status"] == "NOT_RUN"
+
+
 def test_paired_regression_fails_significant_drop():
     policy = GatePolicy(
         name="gate",
