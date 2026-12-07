@@ -39,6 +39,9 @@ EVALUATOR_VERSION = "route-exact-match.v1"
 EVALUATOR_CONFIG_VERSION = "gate-policy.v1"
 METRIC_VERSION = "v1"
 FORENSIC_SCHEMA_VERSION = "1"
+# 这些能力有写/执行副作用，P0 EvaluationPolicy 明确排除；样本记录为 skipped，
+# 不计入 Run 质量判决分母，也不伪造 Score。
+UNSUPPORTED_EVALUATION_CAPABILITIES = frozenset({"code_execution", "mcp", "sandbox"})
 
 # 指纹/元数据白名单：只纳入可复现的非密钥字段（P0-0 冻结决策）
 _SETTINGS_WHITELIST = (
@@ -244,6 +247,26 @@ class EvaluationOrchestrator:
 
         async def task(*, item, **kwargs):
             case_id = _case_id(item)
+            expected_capability = str(item.get("expected_output", ""))
+            if expected_capability in UNSUPPORTED_EVALUATION_CAPABILITIES:
+                cases.append(
+                    {
+                        "case_id": case_id,
+                        "case_status": "skipped",
+                        "error_code": "TOOL_FORBIDDEN",
+                        "execution_id": "",
+                        "trace_id": "",
+                        "latency_ms": 0.0,
+                        "output": {
+                            "answer": "",
+                            "route": "",
+                            "error": f"评测 Profile 不支持有副作用能力：{expected_capability}",
+                        },
+                        "forensic": {},
+                    }
+                )
+                return {"skipped": True, "error_code": "TOOL_FORBIDDEN"}
+
             context = EvaluationContext(
                 run_id=spec.run_id, case_id=case_id, tenant_id=spec.tenant_id
             )
@@ -273,6 +296,8 @@ class EvaluationOrchestrator:
             }
 
         def evaluator(*, input, output, expected_output, metadata, **kwargs):
+            if output.get("skipped"):
+                return None
             try:
                 matched = output.get("route") == expected_output
                 return {
@@ -318,7 +343,10 @@ class EvaluationOrchestrator:
         policy_errors = [
             case for case in cases if case["error_code"] in _POLICY_ERROR_CODES
         ]
-        failed_cases = [case for case in cases if case["case_status"] != "success"]
+        failed_cases = [
+            case for case in cases
+            if case["case_status"] not in {"success", "skipped"}
+        ]
         if policy_errors:
             run_status = "ERROR"
         elif failed_cases:
@@ -370,6 +398,8 @@ class EvaluationOrchestrator:
         actual_score_keys: list[tuple[str, str, str]] = []
         score_failures: list[str] = []
         for case in cases:
+            if case["case_status"] == "skipped":
+                continue
             expected = _expected(items, case["case_id"])
             value = (
                 1.0
@@ -447,7 +477,7 @@ class EvaluationOrchestrator:
                 run_id=spec.run_id,
                 name="route_accuracy",
                 since=run_started_at,
-                expected_count=len(cases),
+                expected_count=len(successful),
                 timeout_seconds=30.0,
             )
         except Exception as exc:  # noqa: BLE001 —— 外部系统异常一律转证据 ERROR
@@ -504,7 +534,11 @@ class EvaluationOrchestrator:
         decision = decide(
             policy=policy,
             run_status=run_status,
-            cases=[{"case_status": case["case_status"]} for case in cases],
+            cases=[
+                {"case_status": case["case_status"]}
+                for case in cases
+                if case["case_status"] != "skipped"
+            ],
             scores={"route_accuracy": accuracy},
             profile=spec.profile,
             safety_status=safety_status,
@@ -541,6 +575,7 @@ class EvaluationOrchestrator:
             "profile": spec.profile,
             "safety_status": safety_status,
             "fingerprints": fps,
+            "skipped_cases": sum(1 for case in cases if case["case_status"] == "skipped"),
             "decision": decision.decision,
         }
 
