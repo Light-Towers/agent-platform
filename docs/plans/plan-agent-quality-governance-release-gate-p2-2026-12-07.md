@@ -4,7 +4,7 @@
 > `docs/plans/roadmap-agent-evaluation-2026-12-04.md` §4、P1 Plan
 > `docs/plans/plan-evaluation-regression-p1-2026-12-06.md` 与 P0 Plan
 > `docs/plans/plan-evaluation-integrity-p0-2026-12-04.md`。
-> 状态：**方案 v3，P2 实现完成（本地审核通过），真实环境验证待授权；未部署、不调用真实模型**。
+> 状态：**方案 v3，P2 完成并完成真环境验证；P2 冻结**。
 > 当前基线：P0 与 P1 均已完成并部署验证；P1 最终 rev `2dc09c4b`，Baseline 事务回滚、Regression FAIL、026/027 schema 真 PG 验证通过。P2 实现已完成本地审核，真环境验证待授权；P2 契约见 `docs/specs/spec-agent-quality-governance-2026-12-07.md`。
 
 ## 0. 结论与边界
@@ -307,9 +307,24 @@ P3 才回答：
 | 开关 | `release_gate_enabled` 默认 False，部署态显式开启 |
 | 证据完整性 | `add_evidence()` 校验证据表白名单、源记录存在性与租户归属；hash 按源记录规范化 JSON SHA-256 计算；判决前重新校验 hash |
 | CI/CD | `scripts/release_gate_check.py` 可作为流水线准入脚本；非 PASS 时返回非零退出码；不执行部署 |
-| 本地审核 | P2 专项 13/13；全量 `1314 passed / 34 skipped / 5 skill_live 外网超时（已忽略）`；ruff / 架构 / 公开镜像 / 前端门禁全绿 |
+| 本地审核 | P2 专项 14/14；全量 `1315 passed / 34 skipped / 5 skill_live 外网超时（已忽略）`；ruff / 架构 / 公开镜像 / 前端门禁全绿 |
 | 契约 Spec | `docs/specs/spec-agent-quality-governance-2026-12-07.md`，明确 Gate/Approval/Evidence/Scorecard/环境对比契约 |
 
-**未做：** 修复版尚未部署，尚未执行 028 真 PG 迁移和 Release Gate 端到端真环境验证。
+### 11.1 真环境验证（2026-12-07）
+
+| 项 | 读数 |
+|---|---|
+| 部署 rev | `eb4d8b9e3e273885317d96277cb5ad7bf0e1b018` |
+| 镜像 digest | `sha256:6647c65ee3366723d01b23f26eecc8b4ba5e611aef7a3d7fd0509b94ae363f99` |
+| Pod | `agent-platform-574c7b6dfb-cs24n` Running/Ready |
+| 028 现网 schema | 4 张 P2 表、release gate 幂等索引、两条租户复合外键、Scorecard 窗口唯一键均存在 |
+| 028 隔离库 | 023 → 024 → 025 → 026 → 028 up → 跨租户证据插入拒绝 → 028 down → 基表保留，全部通过 |
+| Release Gate PASS | gate `c49e3a9df880440496752f1f4c3b3c13`，decision=PASS，重复请求返回同一 gate（幂等） |
+| 审批 | PASS gate 产生 `APPROVED`；Gate 判决保持 PASS |
+| Release Gate FAIL | gate `bc1017ba25e34a15b0b97bf14e50b123`，decision=FAIL；风险接受后 Gate 仍 FAIL |
+| Scorecard | `run_count=3`、`metric_sample_count=3`、`route_accuracy_mean≈0.889`、`pass_count=2` |
+| 模型额度 | 全程复用 P0/P1 已有证据，未调用真实模型 |
+
+**结论：P2 冻结。** 后续只做 P3 规划，不在 P2 上继续叠加功能。
 
 P2 不提前建设 P3 的在线反馈闭环。
