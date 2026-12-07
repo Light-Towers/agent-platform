@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { useSessionStore } from '../stores/session.ts'
 import {
-  getCases, getEvaluation, getGate, getScores, listEvaluations,
-  type EvaluationCase, type EvaluationRun, type EvaluationScore, type GateResult,
+  cancelEvaluation, compareEvaluations, createEvaluation, getCases, getEvaluation,
+  getGate, getScores, listEvaluations, setBaseline,
+  type CompareResult, type EvaluationCase, type EvaluationRun, type EvaluationScore,
+  type GateResult,
 } from '../api/evaluation.ts'
 
 const route = useRoute()
@@ -22,6 +24,15 @@ const compare = ref<{ a: EvaluationRun | null; b: EvaluationRun | null; aScores:
   a: null, b: null, aScores: [], bScores: [], aCases: [], bCases: [],
 })
 const error = ref('')
+const createForm = ref({
+  profile: 'router_quality_profile',
+  dataset_version: 'golden.v1',
+  timeout_minutes: 30,
+})
+const failedOnly = ref(false)
+const compareResult = ref<CompareResult | null>(null)
+const TERMINAL_STATUSES = new Set(['COMPLETED', 'ERROR', 'INCOMPLETE', 'CANCELLED', 'TIMEOUT'])
+let pollTimer: number | undefined
 
 const mode = computed(() => {
   if (route.params.a && route.params.b) return 'compare'
@@ -72,7 +83,10 @@ async function loadList() {
 
 async function loadDetail(id: string) {
   const [detail, sampleRows, scoreRows, gateRow] = await Promise.all([
-    getEvaluation(token.value, id), getCases(token.value, id), getScores(token.value, id), getGate(token.value, id),
+    getEvaluation(token.value, id),
+    getCases(token.value, id, failedOnly.value ? 'error' : undefined),
+    getScores(token.value, id),
+    getGate(token.value, id),
   ])
   run.value = detail
   cases.value = sampleRows
@@ -81,32 +95,71 @@ async function loadDetail(id: string) {
 }
 
 async function loadCompare(a: string, b: string) {
-  const [aRun, bRun, aScores, bScores, aCases, bCases] = await Promise.all([
+  const [aRun, bRun, aScores, bScores, aCases, bCases, result] = await Promise.all([
     getEvaluation(token.value, a), getEvaluation(token.value, b),
     getScores(token.value, a), getScores(token.value, b),
     getCases(token.value, a), getCases(token.value, b),
+    compareEvaluations(token.value, a, b),
   ])
   compare.value = { a: aRun, b: bRun, aScores, bScores, aCases, bCases }
+  compareResult.value = result
 }
 
 const diffCases = computed(() => {
   const left = new Map(compare.value.aCases.map((item) => [item.dataset_item_id, item]))
   return compare.value.bCases.filter((item) => {
     const other = left.get(item.dataset_item_id)
-    return !other || other.case_status !== item.case_status || other.output !== item.output
+    return !other || other.case_status !== item.case_status || pretty(other.output) !== pretty(item.output)
   })
 })
 
-onMounted(() => {
-  void refresh()
+function syncPolling() {
+  const hasActive = runs.value.some((item) => !TERMINAL_STATUSES.has(item.run_status || ''))
+  if (hasActive && pollTimer === undefined) {
+    pollTimer = window.setInterval(() => { void loadList().catch(() => undefined) }, 3000)
+  } else if (!hasActive && pollTimer !== undefined) {
+    window.clearInterval(pollTimer)
+    pollTimer = undefined
+  }
+}
+
+async function submitCreate() {
+  const created = await createEvaluation(token.value, {
+    profile: createForm.value.profile,
+    dataset_version: createForm.value.dataset_version,
+    timeout_minutes: Number(createForm.value.timeout_minutes),
+  })
+  await loadList()
+  syncPolling()
+  void router.push(`/evaluations/${created.run_id}`)
+}
+
+async function markBaseline(id: string) {
+  await setBaseline(token.value, id)
+  await loadDetail(id)
+}
+
+async function cancelRun(id: string) {
+  await cancelEvaluation(token.value, id)
+  await loadDetail(id)
+}
+
+onMounted(() => { void refresh() })
+onUnmounted(() => {
+  if (pollTimer !== undefined) window.clearInterval(pollTimer)
 })
 watch(() => [route.params.id, route.params.a, route.params.b], () => { void refresh() })
+watch(failedOnly, () => {
+  if (mode.value === 'detail') void loadDetail(String(route.params.id))
+})
 
 async function refresh() {
   error.value = ''
   try {
-    if (mode.value === 'list') await loadList()
-    else if (mode.value === 'detail') await loadDetail(String(route.params.id))
+    if (mode.value === 'list') {
+      await loadList()
+      syncPolling()
+    } else if (mode.value === 'detail') await loadDetail(String(route.params.id))
     else await loadCompare(String(route.params.a), String(route.params.b))
   } catch (exc) {
     error.value = exc instanceof Error ? exc.message : String(exc)
@@ -125,6 +178,38 @@ async function refresh() {
     </p>
 
     <div v-if="mode === 'list'">
+      <h3>新建评测</h3>
+      <div class="ry-form-row">
+        <label>
+          Profile
+          <select v-model="createForm.profile">
+            <option value="router_quality_profile">router_quality_profile</option>
+            <option value="full_agent_profile">full_agent_profile</option>
+          </select>
+        </label>
+        <label>
+          数据集版本
+          <input
+            v-model="createForm.dataset_version"
+            type="text"
+          >
+        </label>
+        <label>
+          超时（分钟）
+          <input
+            v-model.number="createForm.timeout_minutes"
+            type="number"
+            min="1"
+            max="240"
+          >
+        </label>
+        <button
+          class="ry-btn"
+          @click="submitCreate"
+        >
+          创建并运行
+        </button>
+      </div>
       <button
         class="ry-btn"
         :disabled="selected.length !== 2"
@@ -165,6 +250,25 @@ async function refresh() {
     </div>
 
     <div v-else-if="mode === 'detail'">
+      <div class="ry-form-row">
+        <button
+          class="ry-btn"
+          :disabled="!run?.id || run?.is_baseline"
+          @click="markBaseline(String(run?.id ?? ''))"
+        >
+          设为基线
+        </button>
+        <button
+          class="ry-btn"
+          :disabled="!run?.id || TERMINAL_STATUSES.has(run?.run_status ?? '')"
+          @click="cancelRun(String(run?.id ?? ''))"
+        >
+          取消运行
+        </button>
+        <label v-if="run">
+          {{ run.profile }} · {{ run.evaluator_version }} · baseline={{ run.is_baseline ? 'yes' : 'no' }}
+        </label>
+      </div>
       <h3>运行元数据</h3>
       <pre>{{ pretty(run?.metadata_snapshot) }}</pre>
       <h3>指标分数</h3>
@@ -181,6 +285,13 @@ async function refresh() {
         </tbody>
       </table>
       <h3>样本明细</h3>
+      <label>
+        <input
+          v-model="failedOnly"
+          type="checkbox"
+        >
+        只看失败
+      </label>
       <table class="ry-table">
         <thead><tr><th>样本</th><th>状态</th><th>错误码</th><th>耗时</th><th>Trace</th></tr></thead>
         <tbody>
@@ -208,6 +319,9 @@ async function refresh() {
 
     <div v-else>
       <h3>实验对比</h3>
+      <p>
+        后端判决：{{ compareResult?.decision ?? '待判定' }} · 可比：{{ compareResult?.comparable ? 'yes' : 'no' }}
+      </p>
       <table class="ry-table">
         <thead><tr><th>指标</th><th>A {{ compare.a?.git_commit }}</th><th>B {{ compare.b?.git_commit }}</th><th>差值</th></tr></thead>
         <tbody>

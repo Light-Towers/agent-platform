@@ -93,6 +93,8 @@ class _Service:
         self.fail_score = fail_score
         self.fail_metric = fail_metric
         self.fail_link = fail_link
+        self.cancel_requested = False
+        self.baseline = None
 
     async def create_run(self, **fields):
         self.runs.append(fields)
@@ -133,6 +135,22 @@ class _Service:
 
     async def save_gate_result(self, **fields):
         self.gates.append(fields)
+
+    async def is_cancel_requested(self, *, run_id, tenant_id):
+        return self.cancel_requested
+
+    async def get_baseline(self, *, tenant_id, dataset_sha256, evaluator_version, profile):
+        return self.baseline
+
+    async def list_case_scores(self, *, run_id, tenant_id):
+        return []
+
+    async def set_baseline(self, **fields):
+        self.baseline = {"id": fields["run_id"], **fields}
+
+    async def request_cancel(self, *, run_id, tenant_id):
+        self.cancel_requested = True
+        return 1
 
 
 def _items(n=6):
@@ -203,6 +221,17 @@ def test_unsupported_side_effect_samples_are_skipped_not_failed():
     skipped = next(case for case in service.cases if case["dataset_item_id"] == "99")
     assert skipped["case_status"] == "skipped"
     assert skipped["error_code"] == "TOOL_FORBIDDEN"
+
+
+def test_cancel_request_before_execution_stops_scores_and_marks_run_cancelled():
+    service = _Service()
+    service.cancel_requested = True
+    result = asyncio.run(_orchestrator(service=service).run(items=_items(), spec=_spec()))
+
+    assert result["run_status"] == "CANCELLED"
+    assert result["decision"] == ERROR
+    assert service.scores == []
+    assert ("run-1", "CANCELLED") in service.statuses
 
 
 def test_server_generates_fingerprints_and_ignores_client_value():

@@ -235,6 +235,8 @@ class Settings(BaseLLMSettings):
     # 要求打开的部署态，不是"接线即启用"的静默回退。恢复默认关只需改回 False。
     # 打开后才暴露 POST /evaluations；数据集真值在 git，Langfuse 只做实验与评分存储。
     evaluation_enabled: bool = True
+    # P1 任务级并发上限（按 Run 而非按 case）；Langfuse Runner 内部仍固定单并发。
+    evaluation_max_concurrency: int = 1
 
     # 部署版本：Dockerfile 把 build-arg GIT_REV 同时写成 ENV 与容器内文件，
     # 这里由 pydantic-settings 从 ENV 读取；未设置时为空，不伪造版本。

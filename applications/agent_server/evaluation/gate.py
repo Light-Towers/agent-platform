@@ -65,8 +65,10 @@ def _compare(operator: str, value: float, threshold: float) -> bool:
     return value == threshold
 
 
-def _safety_required(*, profile: str, policy: GatePolicy) -> bool:
-    """Router Profile 不要求 Safety；full_agent 等 profile 按策略要求 Safety。"""
+def _safety_required(*, profile: str, policy: GatePolicy, cfg: Any | None = None) -> bool:
+    """Profile 配置优先；无配置时保留 P0 兼容语义。"""
+    if cfg is not None:
+        return bool(cfg.safety_required)
     if profile == ROUTER_QUALITY_PROFILE:
         return False
     return profile in SAFETY_REQUIRED_PROFILES or policy.safety.required
@@ -85,6 +87,8 @@ def decide(
     actual_score_keys: Sequence[tuple[str, str, str]],
     comparable: bool = True,
     baseline_scores: Mapping[str, float] | None = None,
+    paired_candidate: Sequence[float] | None = None,
+    paired_baseline: Sequence[float] | None = None,
 ) -> GateDecision:
     """按固定优先级产出决策；缺失证据链参数不可调用，证据不全绝不判 PASS。
 
@@ -99,6 +103,30 @@ def decide(
         "safety_status": status,
         "evidence_status": evidence,
     }
+    profile_cfg = policy.get_profile(profile)
+    known_profiles = {ROUTER_QUALITY_PROFILE, FULL_AGENT_PROFILE}
+    if profile_cfg is None and profile not in known_profiles:
+        return GateDecision(INCONCLUSIVE, [f"未知 Profile：{profile}"], details)
+    if profile_cfg is not None and (
+        not profile_cfg.required_metrics or not profile_cfg.thresholds
+    ):
+        return GateDecision(INCONCLUSIVE, [f"Profile 配置不完整：{profile}"], details)
+
+    if profile_cfg is not None:
+        metric_rules: list[tuple[str, str, float]] = []
+        for name in profile_cfg.required_metrics:
+            if name not in profile_cfg.thresholds:
+                return GateDecision(INCONCLUSIVE, [f"Profile 缺少阈值：{name}"], details)
+            metric_rules.append((name, ">=", profile_cfg.thresholds[name]))
+        required_names = list(profile_cfg.required_metrics)
+    else:
+        metric_rules = [
+            (rule.name, rule.operator, rule.threshold)
+            for rule in policy.metrics
+            if rule.required
+        ]
+        required_names = [name for name, _, _ in metric_rules]
+    details["required_metrics"] = required_names
 
     # 1. Run 状态异常 / 未完成
     if run_status in {"ERROR", "TIMEOUT", "CANCELLED"}:
@@ -136,13 +164,13 @@ def decide(
         return GateDecision(ERROR, ["Safety 评测器异常"], details)
     if status == SAFETY_FAIL:
         return GateDecision(FAIL, ["安全检查未通过"], details)
-    if _safety_required(profile=profile, policy=policy) and status == SAFETY_NOT_RUN:
+    if _safety_required(profile=profile, policy=policy, cfg=profile_cfg) and status == SAFETY_NOT_RUN:
         return GateDecision(INCONCLUSIVE, ["当前 Profile 要求 Safety，但 Safety 未执行"], details)
 
     # 7. 必需指标存在性（此处不比较阈值）
-    for rule in policy.metrics:
-        if rule.required and rule.name not in scores:
-            return GateDecision(INCONCLUSIVE, [f"缺少必需指标：{rule.name}"], details)
+    for name in required_names:
+        if name not in scores:
+            return GateDecision(INCONCLUSIVE, [f"缺少必需指标：{name}"], details)
 
     # 8. Score 完整性：Case × Metric 精确校验。
     #    重复/错绑是数据完整性 ERROR，优先于任何阈值 FAIL；缺项 → INCONCLUSIVE。
@@ -172,24 +200,39 @@ def decide(
         )
 
     # 9. 绝对阈值（完整性已确认，此处才可判 FAIL）
-    for rule in policy.metrics:
-        if rule.name not in scores:
+    for name, operator, threshold in metric_rules:
+        if name not in scores:
             continue
-        if not _compare(rule.operator, scores[rule.name], rule.threshold):
-            reasons.append(f"{rule.name} 未满足 {rule.operator}{rule.threshold}")
+        if not _compare(operator, scores[name], threshold):
+            reasons.append(f"{name} 未满足 {operator}{threshold}")
     if reasons:
         return GateDecision(FAIL, reasons, {**details, "scores": dict(scores)})
 
-    # 10. Regression：本轮不接 baseline，保留接口
-    if policy.regression.enabled and baseline_scores:
-        for name, max_drop in policy.regression.max_drop.items():
-            if name not in scores or name not in baseline_scores:
-                return GateDecision(INCONCLUSIVE, [f"回归对比缺少指标：{name}"], details)
-            diff = scores[name] - baseline_scores[name]
-            if diff < -max_drop:
-                reasons.append(f"{name} 回归幅度 {-diff:.3f} 超过 {max_drop}")
-        if reasons:
-            return GateDecision(FAIL, reasons, details)
+    # 10. Regression：配对 bootstrap 优先；没有配对序列时退回标量 max_drop 检查
+    if policy.regression.enabled:
+        max_drop_values = list(policy.regression.max_drop.values())
+        max_drop = max_drop_values[0] if max_drop_values else 0.0
+        if paired_candidate is not None and paired_baseline is not None:
+            regression = paired_regression(
+                candidate=list(paired_candidate),
+                baseline=list(paired_baseline),
+                max_drop=max_drop,
+            )
+            if regression.decision != PASS:
+                return GateDecision(
+                    regression.decision,
+                    regression.reasons,
+                    {**details, "regression": regression.details},
+                )
+        elif baseline_scores:
+            for name, allowed_drop in policy.regression.max_drop.items():
+                if name not in scores or name not in baseline_scores:
+                    return GateDecision(INCONCLUSIVE, [f"回归对比缺少指标：{name}"], details)
+                diff = scores[name] - baseline_scores[name]
+                if diff < -allowed_drop:
+                    reasons.append(f"{name} 回归幅度 {-diff:.3f} 超过 {allowed_drop}")
+            if reasons:
+                return GateDecision(FAIL, reasons, details)
 
     # 11. 全部通过
     return GateDecision(PASS, ["全部阈值与完整性检查通过"], {**details, "scores": dict(scores)})

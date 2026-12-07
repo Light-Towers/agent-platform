@@ -32,6 +32,16 @@ _RUN_FIELDS = (
     "evaluator_config_version", "policy_version", "policy_hash", "langfuse_experiment_id",
     "langfuse_experiment_url", "run_status", "metadata_snapshot", "created_at", "completed_at",
     "evidence_status",  # 024：ADD COLUMN 追加在末尾，SELECT * 的列序必须同步
+    # 025：同样按 ADD COLUMN 顺序追加，tuple 行映射才能对齐
+    "dataset_version",
+    "evaluator_version",
+    "agent_version",
+    "image_digest",
+    "profile",
+    "is_baseline",
+    "cancel_requested",
+    "timeout_minutes",
+    "completed_score_at",
 )
 _CASE_FIELDS = (
     "id", "tenant_id", "run_id", "dataset_item_id", "execution_id", "trace_id", "case_status",
@@ -160,6 +170,15 @@ async def create_run(**fields: Any) -> dict[str, Any]:
         fields.get("created_at") or datetime.now(timezone.utc),
         fields.get("completed_at"),
         fields.get("evidence_status", EVIDENCE_PENDING),
+        fields.get("dataset_version", "golden.v1"),
+        fields.get("evaluator_version", ""),
+        fields.get("agent_version", ""),
+        fields.get("image_digest", ""),
+        fields.get("profile", "router_quality_profile"),
+        bool(fields.get("is_baseline", False)),
+        bool(fields.get("cancel_requested", False)),
+        int(fields.get("timeout_minutes", 30)),
+        fields.get("completed_score_at"),
     )
     columns = ", ".join(_RUN_FIELDS)  # 列序与字段表必须逐项对齐（含 024 新增列）
     placeholders = ", ".join(["%s"] * len(values))
@@ -167,11 +186,114 @@ async def create_run(**fields: Any) -> dict[str, Any]:
     return _row(row, _RUN_FIELDS) or {"id": values[0], "run_status": values[16]}
 
 
-async def update_run_status(run_id: str, status: str, *, completed_at: datetime | None = None) -> None:
-    await _execute(
-        "UPDATE evaluation_runs SET run_status=%s, completed_at=COALESCE(%s, completed_at) WHERE id=%s",
-        (status, completed_at, run_id),
+_TERMINAL_RUN_STATUSES = ("COMPLETED", "ERROR", "INCOMPLETE", "CANCELLED", "TIMEOUT")
+
+
+async def update_run_status(
+    run_id: str,
+    status: str,
+    *,
+    tenant_id: str | None = None,
+    completed_at: datetime | None = None,
+) -> int:
+    """统一状态写入；终态不可回退，返回实际更新行数。"""
+    sql = (
+        "UPDATE evaluation_runs SET run_status=%s, completed_at=COALESCE(%s, completed_at) "
+        "WHERE id=%s AND NOT (run_status = ANY(%s))"
     )
+    params: tuple[Any, ...] = (status, completed_at, run_id, list(_TERMINAL_RUN_STATUSES))
+    if tenant_id is not None:
+        sql += " AND tenant_id=%s"
+        params += (tenant_id,)
+    return await _execute_rowcount(sql, params)
+
+
+async def request_cancel(*, run_id: str, tenant_id: str) -> int:
+    sql = (
+        "UPDATE evaluation_runs SET cancel_requested=true "
+        "WHERE id=%s AND tenant_id=%s AND NOT (run_status = ANY(%s))"
+    )
+    return await _execute_rowcount(
+        sql, (run_id, tenant_id, list(_TERMINAL_RUN_STATUSES))
+    )
+
+
+async def is_cancel_requested(*, run_id: str, tenant_id: str) -> bool:
+    row = await _fetchone(
+        "SELECT cancel_requested FROM evaluation_runs WHERE id=%s AND tenant_id=%s",
+        (run_id, tenant_id),
+    )
+    return bool(row and row[0])
+
+
+async def mark_orphan_runs(*, tenant_id: str) -> int:
+    """启动时把非终态 Run 标 ERROR；本轮不自动恢复执行。"""
+    return await _execute_rowcount(
+        "UPDATE evaluation_runs SET run_status='ERROR', completed_at=now() "
+        "WHERE tenant_id=%s AND NOT (run_status = ANY(%s))",
+        (tenant_id, list(_TERMINAL_RUN_STATUSES)),
+    )
+
+
+async def set_baseline(
+    *,
+    run_id: str,
+    tenant_id: str,
+    dataset_sha256: str,
+    evaluator_version: str,
+    profile: str,
+) -> None:
+    """同一口径只保留一个 active baseline；evidence 不完整不允许标记。"""
+    async with _pool().connection() as conn:
+        await conn.execute(
+            "UPDATE evaluation_runs SET is_baseline=false "
+            "WHERE tenant_id=%s AND dataset_sha256=%s AND evaluator_version=%s "
+            "AND profile=%s AND is_baseline=true",
+            (tenant_id, dataset_sha256, evaluator_version, profile),
+        )
+        cursor = await conn.execute(
+            "UPDATE evaluation_runs SET is_baseline=true "
+            "WHERE id=%s AND tenant_id=%s AND evidence_status='COMPLETE' RETURNING id",
+            (run_id, tenant_id),
+        )
+        if await cursor.fetchone() is None:
+            raise DataIntegrityError("baseline 证据不完整或 run 不存在")
+
+
+async def get_baseline(
+    *,
+    tenant_id: str,
+    dataset_sha256: str,
+    evaluator_version: str,
+    profile: str,
+) -> dict[str, Any] | None:
+    row = await _fetchone(
+        "SELECT * FROM evaluation_runs "
+        "WHERE tenant_id=%s AND dataset_sha256=%s AND evaluator_version=%s "
+        "AND profile=%s AND is_baseline=true AND evidence_status='COMPLETE' "
+        "ORDER BY created_at DESC LIMIT 1",
+        (tenant_id, dataset_sha256, evaluator_version, profile),
+    )
+    return _row(row, _RUN_FIELDS)
+
+
+async def list_case_scores(*, run_id: str, tenant_id: str) -> list[dict[str, Any]]:
+    rows = await _fetchall(
+        "SELECT c.dataset_item_id, s.name, s.value, s.metric_version "
+        "FROM evaluation_scores s JOIN evaluation_cases c ON c.id=s.case_id "
+        "WHERE s.run_id=%s AND s.tenant_id=%s AND c.tenant_id=%s "
+        "ORDER BY c.dataset_item_id, s.name",
+        (run_id, tenant_id, tenant_id),
+    )
+    return [
+        {
+            "case_id": str(row[0]),
+            "name": str(row[1]),
+            "value": float(row[2]),
+            "metric_version": str(row[3] or ""),
+        }
+        for row in rows
+    ]
 
 
 async def update_run_metadata(run_id: str, metadata_snapshot: dict[str, Any]) -> None:

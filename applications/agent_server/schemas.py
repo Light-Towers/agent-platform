@@ -245,6 +245,9 @@ class EvaluationCreateRequest(BaseModel):
     run_id: str | None = Field(default=None, max_length=64)
     git_commit: str = Field(default="", max_length=64)
     config_fingerprint: str = Field(default="", max_length=128)
+    profile: str = Field(default="router_quality_profile", max_length=64)
+    dataset_version: str = Field(default="golden.v1", max_length=32)
+    timeout_minutes: int = Field(default=30, ge=1, le=240)
 
 
 class SessionInfo(BaseModel):

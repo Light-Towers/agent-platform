@@ -317,3 +317,45 @@ def test_missing_pool_fails_closed(monkeypatch):
     monkeypatch.setattr(service, "get_pool", lambda: None)
     with pytest.raises(RuntimeError, match="连接池不可用"):
         asyncio.run(service.get_run(run_id="run-1", tenant_id="admin"))
+
+
+def test_set_baseline_switches_old_and_sets_new_in_transaction(monkeypatch):
+    pool = _FakePool(
+        responses=[_Cursor(rowcount=1), _Cursor(row=("run-1",), rowcount=1)]
+    )
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+
+    asyncio.run(
+        service.set_baseline(
+            run_id="run-1",
+            tenant_id="admin",
+            dataset_sha256="sha",
+            evaluator_version="v1",
+            profile="router_quality_profile",
+        )
+    )
+    assert "is_baseline=false" in pool.calls[0][0]
+    assert "is_baseline=true" in pool.calls[1][0]
+    assert "evidence_status='COMPLETE'" in pool.calls[1][0]
+
+
+def test_request_cancel_and_orphan_marking_use_status_guard(monkeypatch):
+    pool = _FakePool(rowcount=1)
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+
+    assert asyncio.run(service.request_cancel(run_id="run-1", tenant_id="admin")) == 1
+    assert "cancel_requested=true" in pool.calls[0][0]
+    assert "run_status = ANY" in pool.calls[0][0]
+
+    assert asyncio.run(service.mark_orphan_runs(tenant_id="admin")) == 1
+    assert "run_status='ERROR'" in pool.calls[1][0]
+
+
+def test_list_case_scores_maps_rows(monkeypatch):
+    pool = _FakePool(rows=[("1", "route_accuracy", 1.0, "v1")])
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+
+    rows = asyncio.run(service.list_case_scores(run_id="run-1", tenant_id="admin"))
+    assert rows == [
+        {"case_id": "1", "name": "route_accuracy", "value": 1.0, "metric_version": "v1"}
+    ]
