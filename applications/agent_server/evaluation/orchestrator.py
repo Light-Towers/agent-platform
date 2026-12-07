@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import importlib.metadata
 import json
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -101,6 +102,11 @@ class RunSpec:
     dataset_path: str
     policy_path: str
     profile: str = ROUTER_QUALITY_PROFILE
+    dataset_version: str = "golden.v1"
+    evaluator_version: str = EVALUATOR_VERSION
+    agent_version: str = ""
+    image_digest: str = ""
+    timeout_minutes: int = 30
 
 
 def snapshot(items: list[Mapping[str, Any]]) -> dict[str, Any]:
@@ -135,8 +141,13 @@ def _fingerprints(
             "git_rev": spec.git_commit,
             "settings": _settings_subset(),
             "dataset_sha256": snap["dataset_sha256"],
+            "dataset_version": spec.dataset_version,
+            "evaluator_version": spec.evaluator_version,
+            "agent_version": spec.agent_version or spec.git_commit,
+            "image_digest": spec.image_digest,
             "policy_hash": policy_hash,
             "parser_version": snap["parser_version"],
+            "timeout_minutes": spec.timeout_minutes,
         }
     )
     evaluator_fingerprint = _sha(
@@ -219,7 +230,13 @@ class EvaluationOrchestrator:
 
         return evaluation_service
 
-    async def run(self, *, items: list[Mapping[str, Any]], spec: RunSpec) -> dict[str, Any]:
+    async def run(
+        self,
+        *,
+        items: list[Mapping[str, Any]],
+        spec: RunSpec,
+        create_record: bool = True,
+    ) -> dict[str, Any]:
         if not items:
             raise ValueError("黄金集为空，拒绝创建评估 Run")
         snap = snapshot(items)
@@ -228,24 +245,39 @@ class EvaluationOrchestrator:
         svc = self._svc()
         run_started_at = datetime.now(timezone.utc)
 
-        await svc.create_run(
-            id=spec.run_id,
-            tenant_id=spec.tenant_id,
-            git_commit=spec.git_commit,
-            # 客户端传入的 config_fingerprint 被忽略（P0-0 冻结决策）
-            config_fingerprint=fps["run_fingerprint"],
-            dataset_path=spec.dataset_path,
-            policy_version=policy.version,
-            policy_hash=policy_hash,
-            config_version=EVALUATOR_VERSION,
-            evaluator_config_version=EVALUATOR_CONFIG_VERSION,
-            **snap,
-        )
+        if create_record:
+            await svc.create_run(
+                id=spec.run_id,
+                tenant_id=spec.tenant_id,
+                git_commit=spec.git_commit,
+                # 客户端传入的 config_fingerprint 被忽略（P0-0 冻结决策）
+                config_fingerprint=fps["run_fingerprint"],
+                dataset_path=spec.dataset_path,
+                policy_version=policy.version,
+                policy_hash=policy_hash,
+                config_version=spec.evaluator_version,
+                evaluator_config_version=EVALUATOR_CONFIG_VERSION,
+                evaluator_version=spec.evaluator_version,
+                agent_version=spec.agent_version or spec.git_commit,
+                image_digest=spec.image_digest,
+                dataset_version=spec.dataset_version,
+                profile=spec.profile,
+                timeout_minutes=spec.timeout_minutes,
+                run_status="PREPARING",
+                **snap,
+            )
+        else:
+            await svc.update_run_status(
+                spec.run_id, "PREPARING", tenant_id=spec.tenant_id
+            )
 
         cases: list[dict[str, Any]] = []
         scorer_errors: list[str] = []
+        deadline = time.monotonic() + max(spec.timeout_minutes, 1) * 60
+        aborted_status: str | None = None
 
         async def task(*, item, **kwargs):
+            nonlocal aborted_status
             case_id = _case_id(item)
             expected_capability = str(item.get("expected_output", ""))
             if expected_capability in UNSUPPORTED_EVALUATION_CAPABILITIES:
@@ -266,6 +298,29 @@ class EvaluationOrchestrator:
                     }
                 )
                 return {"skipped": True, "error_code": "TOOL_FORBIDDEN"}
+
+            if await svc.is_cancel_requested(run_id=spec.run_id, tenant_id=spec.tenant_id):
+                aborted_status = "CANCELLED"
+                cases.append(
+                    {
+                        "case_id": case_id, "case_status": "error", "error_code": "CANCELLED",
+                        "execution_id": "", "trace_id": "", "latency_ms": 0.0,
+                        "output": {"answer": "", "route": "", "error": "评测任务已取消"},
+                        "forensic": {},
+                    }
+                )
+                return {"aborted": True, "error_code": "CANCELLED"}
+            if time.monotonic() >= deadline:
+                aborted_status = "TIMEOUT"
+                cases.append(
+                    {
+                        "case_id": case_id, "case_status": "error", "error_code": "TIMEOUT",
+                        "execution_id": "", "trace_id": "", "latency_ms": 0.0,
+                        "output": {"answer": "", "route": "", "error": "评测任务超时"},
+                        "forensic": {},
+                    }
+                )
+                return {"aborted": True, "error_code": "TIMEOUT"}
 
             context = EvaluationContext(
                 run_id=spec.run_id, case_id=case_id, tenant_id=spec.tenant_id
@@ -296,7 +351,7 @@ class EvaluationOrchestrator:
             }
 
         def evaluator(*, input, output, expected_output, metadata, **kwargs):
-            if output.get("skipped"):
+            if output.get("skipped") or output.get("aborted"):
                 return None
             try:
                 matched = output.get("route") == expected_output
@@ -324,6 +379,9 @@ class EvaluationOrchestrator:
             }
             for item in items
         ]
+        await svc.update_run_status(
+            spec.run_id, "RUNNING", tenant_id=spec.tenant_id
+        )
         experiment = await self._provider.run_experiment(
             name=f"eval-{spec.run_id}",
             run_name=spec.run_id,
@@ -347,14 +405,16 @@ class EvaluationOrchestrator:
             case for case in cases
             if case["case_status"] not in {"success", "skipped"}
         ]
-        if policy_errors:
-            run_status = "ERROR"
+        if aborted_status:
+            execution_status = aborted_status
+        elif policy_errors:
+            execution_status = "ERROR"
         elif failed_cases:
-            run_status = "INCOMPLETE"
+            execution_status = "INCOMPLETE"
         else:
-            run_status = "COMPLETED"
+            execution_status = "COMPLETED"
         await svc.update_run_status(
-            spec.run_id, run_status, completed_at=datetime.now(timezone.utc)
+            spec.run_id, "SCORING", tenant_id=spec.tenant_id
         )
 
         case_forensics = {
@@ -398,7 +458,7 @@ class EvaluationOrchestrator:
         actual_score_keys: list[tuple[str, str, str]] = []
         score_failures: list[str] = []
         for case in cases:
-            if case["case_status"] == "skipped":
+            if case["case_status"] == "skipped" or case["error_code"] in {"CANCELLED", "TIMEOUT"}:
                 continue
             expected = _expected(items, case["case_id"])
             value = (
@@ -531,9 +591,48 @@ class EvaluationOrchestrator:
         if self._safety_evaluator is not None:
             safety_status = self._safety_evaluator()
 
+        baseline = await svc.get_baseline(
+            tenant_id=spec.tenant_id,
+            dataset_sha256=snap["dataset_sha256"],
+            evaluator_version=spec.evaluator_version,
+            profile=spec.profile,
+        )
+        comparable = True  # 无 baseline 时只是不比较，不代表不可比
+        baseline_scores: dict[str, float] = {}
+        paired_candidate: list[float] = []
+        paired_baseline: list[float] = []
+        if baseline is not None:
+            comparable = (
+                baseline.get("dataset_sha256") == snap["dataset_sha256"]
+                and baseline.get("evaluator_version") == spec.evaluator_version
+                and baseline.get("profile") == spec.profile
+                and baseline.get("evidence_status") == EVIDENCE_COMPLETE
+            )
+            candidate_rows = await svc.list_case_scores(
+                run_id=spec.run_id, tenant_id=spec.tenant_id
+            )
+            baseline_rows = await svc.list_case_scores(
+                run_id=str(baseline["id"]), tenant_id=spec.tenant_id
+            )
+            candidate_by_case = {
+                row["case_id"]: row["value"]
+                for row in candidate_rows
+                if row["name"] == "route_accuracy"
+            }
+            baseline_by_case = {
+                row["case_id"]: row["value"]
+                for row in baseline_rows
+                if row["name"] == "route_accuracy"
+            }
+            for case_id in sorted(candidate_by_case.keys() & baseline_by_case.keys()):
+                paired_candidate.append(candidate_by_case[case_id])
+                paired_baseline.append(baseline_by_case[case_id])
+            if paired_baseline:
+                baseline_scores["route_accuracy"] = sum(paired_baseline) / len(paired_baseline)
+
         decision = decide(
             policy=policy,
-            run_status=run_status,
+            run_status=execution_status,
             cases=[
                 {"case_status": case["case_status"]}
                 for case in cases
@@ -545,6 +644,10 @@ class EvaluationOrchestrator:
             expected_score_keys=expected_score_keys,
             actual_score_keys=actual_score_keys,
             evidence_status=evidence_status,
+            comparable=comparable,
+            baseline_scores=baseline_scores or None,
+            paired_candidate=paired_candidate or None,
+            paired_baseline=paired_baseline or None,
         )
         await svc.save_gate_result(
             run_id=spec.run_id,
@@ -561,7 +664,16 @@ class EvaluationOrchestrator:
                 "score_failures": score_failures,
                 "metric_failure": metric_failure,
                 "binding_anomalies": binding_anomalies,
+                "baseline_run_id": str(baseline["id"]) if baseline else None,
+                "comparable": comparable,
+                "paired_sample_count": len(paired_candidate),
             },
+        )
+        await svc.update_run_status(
+            spec.run_id,
+            execution_status,
+            tenant_id=spec.tenant_id,
+            completed_at=datetime.now(timezone.utc),
         )
         return {
             "evaluation_run_id": spec.run_id,
@@ -570,8 +682,9 @@ class EvaluationOrchestrator:
             "scores": {"route_accuracy": accuracy},
             "linked_langfuse_scores": linked_scores,
             "linked_langfuse_traces": linked_traces,
-            "run_status": run_status,
+            "run_status": execution_status,
             "evidence_status": evidence_status,
+            "baseline_run_id": str(baseline["id"]) if baseline else None,
             "profile": spec.profile,
             "safety_status": safety_status,
             "fingerprints": fps,

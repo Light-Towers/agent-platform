@@ -18,7 +18,7 @@ from agent_server.evaluation.gate import (
     decide,
     paired_regression,
 )
-from agent_server.evaluation.policy import GatePolicy, MetricRule
+from agent_server.evaluation.policy import GatePolicy, MetricRule, ProfileConfig, RegressionRule
 
 
 def _policy(*, required: bool = True) -> GatePolicy:
@@ -169,3 +169,41 @@ def test_empty_expected_score_matrix_is_inconclusive():
 def test_safety_pass_with_real_evaluator_allows_full_profile():
     result = _complete_decide(profile=FULL_AGENT_PROFILE, safety_status=SAFETY_PASS)
     assert result.decision == "PASS"
+
+
+def test_profile_config_controls_threshold_and_required_metrics():
+    policy = GatePolicy(
+        name="gate",
+        version="2",
+        metrics=[MetricRule(name="route_accuracy", operator=">=", threshold=0.8, required=True)],
+        profiles={
+            ROUTER_QUALITY_PROFILE: ProfileConfig(
+                required_metrics=["route_accuracy"],
+                thresholds={"route_accuracy": 0.95},
+                safety_required=False,
+            )
+        },
+    )
+    result = _complete_decide(policy=policy, scores={"route_accuracy": 0.9})
+    assert result.decision == "FAIL"
+
+
+def test_unknown_profile_is_inconclusive():
+    result = _complete_decide(profile="not_a_profile")
+    assert result.decision == "INCONCLUSIVE"
+
+
+def test_paired_regression_fails_significant_drop():
+    policy = GatePolicy(
+        name="gate",
+        version="2",
+        metrics=[MetricRule(name="route_accuracy", operator=">=", threshold=0.8, required=True)],
+        regression=RegressionRule(enabled=True, max_drop={"route_accuracy": 0.01}),
+    )
+    result = _complete_decide(
+        policy=policy,
+        paired_candidate=[0.8] * 6,
+        paired_baseline=[1.0] * 6,
+    )
+    assert result.decision == "FAIL"
+    assert result.details["regression"]

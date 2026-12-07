@@ -36,6 +36,12 @@ class SafetyRule(BaseModel):
     fail_on_any_violation: bool = True
 
 
+class ProfileConfig(BaseModel):
+    required_metrics: list[str] = Field(default_factory=list)
+    thresholds: dict[str, float] = Field(default_factory=dict)
+    safety_required: bool = False
+
+
 class GatePolicy(BaseModel):
     name: str = Field(min_length=1)
     version: str = Field(min_length=1)
@@ -43,6 +49,10 @@ class GatePolicy(BaseModel):
     metrics: list[MetricRule] = Field(default_factory=list)
     regression: RegressionRule = Field(default_factory=RegressionRule)
     safety: SafetyRule = Field(default_factory=SafetyRule)
+    profiles: dict[str, ProfileConfig] = Field(default_factory=dict)
+
+    def get_profile(self, name: str) -> ProfileConfig | None:
+        return self.profiles.get(name)
 
 
 _LAST_GOOD: dict[Path, tuple[GatePolicy, str]] = {}

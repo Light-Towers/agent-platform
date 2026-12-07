@@ -1,32 +1,87 @@
 # -*- coding: utf-8 -*-
-"""评测端点：创建 Run、列表、详情、样本、分数、门禁决策。
+"""评测端点：创建 Run、列表、详情、样本、分数、门禁决策、baseline 与比较。
 
 租户取服务端断言；能力码 evaluation.view 仅 admin 拥有。创建入口受
 `evaluation_enabled` 开关控制；当前部署态为 True（用户明确要求打开），
-不是"默认关"的回退值——恢复默认关是一行配置反转。数据集与策略路径固定为 git 内文件。
+不是"默认关"的回退值。数据集与策略路径固定为 git 内文件。
+P1：POST 真异步返回 202 + run_id；后台 asyncio.Task 持有引用并按 case 边界检查取消/超时。
 """
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 
+from agent_core.guardrails.errors import mask_exception_for_client
 from agent_runtime.workspace_registry import server_tenant_id
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from agent_server.api import evaluation_service as service
 from agent_server.api.auth import require_feature, verify_api_key
 from agent_server.config import get_settings
 from agent_server.evaluation.execution import AgentExecutionAdapter
+from agent_server.evaluation.gate import INCONCLUSIVE, paired_regression
 from agent_server.evaluation.langfuse_adapter import LangfuseProvider
-from agent_server.evaluation.orchestrator import EvaluationOrchestrator, RunSpec
+from agent_server.evaluation.orchestrator import (
+    EVALUATOR_VERSION,
+    EvaluationOrchestrator,
+    RunSpec,
+    snapshot,
+)
 from agent_server.evaluation.scoring import load_golden
 from agent_server.schemas import EvaluationCreateRequest
 
 router = APIRouter(tags=["evaluation"])
 
+_ALLOWED_PROFILES = frozenset({"router_quality_profile", "full_agent_profile"})
+_TASKS: dict[str, asyncio.Task] = {}
+_SEMAPHORE: asyncio.Semaphore | None = None
+
 
 def _tenant() -> str:
     return server_tenant_id(get_settings().default_tenant_id)
+
+
+def _semaphore() -> asyncio.Semaphore:
+    global _SEMAPHORE
+    if _SEMAPHORE is None:
+        _SEMAPHORE = asyncio.Semaphore(max(1, get_settings().evaluation_max_concurrency))
+    return _SEMAPHORE
+
+
+def _provider() -> LangfuseProvider:
+    settings = get_settings()
+    return LangfuseProvider(
+        public_key=settings.langfuse_public_key,
+        secret_key=settings.langfuse_secret_key,
+        host=settings.langfuse_host,
+    )
+
+
+async def _execute_run(*, run_id: str, tenant: str, spec: RunSpec) -> None:
+    try:
+        async with _semaphore():
+            orchestrator = EvaluationOrchestrator(
+                provider=_provider(), execution_adapter=AgentExecutionAdapter()
+            )
+            await orchestrator.run(items=load_golden(), spec=spec, create_record=False)
+    except Exception as exc:  # noqa: BLE001 —— 后台任务必须落结构化 ERROR，不留悬挂 Run
+        await service.update_run_status(run_id, "ERROR", tenant_id=tenant)
+        await service.save_gate_result(
+            run_id=run_id,
+            tenant_id=tenant,
+            policy_version="",
+            decision="ERROR",
+            result_detail={
+                "reasons": [
+                    mask_exception_for_client(
+                        exc, context="evaluation background task", message="评测后台任务执行失败"
+                    )
+                ]
+            },
+        )
+    finally:
+        _TASKS.pop(run_id, None)
 
 
 @router.get("/evaluations")
@@ -38,11 +93,71 @@ async def list_evaluations(
     _auth=Depends(verify_api_key),
     _feature=Depends(require_feature("evaluation.view")),
 ):
+    tenant = _tenant()
+    await service.mark_orphan_runs(tenant_id=tenant)
     rows = await service.list_runs(
-        tenant_id=_tenant(), limit=limit, offset=offset, status=status, keyword=keyword
+        tenant_id=tenant, limit=limit, offset=offset, status=status, keyword=keyword
     )
-    # rows.total 来自独立 COUNT(*)，不是当前页长度（P0-2/P0-6）
     return {"items": rows, "total": rows.total, "page": offset // max(limit, 1) + 1, "limit": limit}
+
+
+@router.get("/evaluations/compare")
+async def compare_evaluations(
+    baseline: str = Query(..., min_length=1),
+    candidate: str = Query(..., min_length=1),
+    _auth=Depends(verify_api_key),
+    _feature=Depends(require_feature("evaluation.view")),
+):
+    tenant = _tenant()
+    base = await service.get_run(run_id=baseline, tenant_id=tenant)
+    cand = await service.get_run(run_id=candidate, tenant_id=tenant)
+    if base is None or cand is None:
+        raise HTTPException(status_code=404, detail="baseline or candidate run not found")
+
+    comparable = (
+        base.get("dataset_sha256") == cand.get("dataset_sha256")
+        and base.get("evaluator_version") == cand.get("evaluator_version")
+        and base.get("profile") == cand.get("profile")
+        and base.get("evidence_status") == "COMPLETE"
+        and cand.get("evidence_status") == "COMPLETE"
+    )
+    if not comparable:
+        decision = INCONCLUSIVE
+        details = {"reason": "数据集/评分器/Profile 或证据状态不可比"}
+    else:
+        base_rows = await service.list_case_scores(run_id=baseline, tenant_id=tenant)
+        cand_rows = await service.list_case_scores(run_id=candidate, tenant_id=tenant)
+        base_values = {row["case_id"]: row["value"] for row in base_rows if row["name"] == "route_accuracy"}
+        cand_values = {row["case_id"]: row["value"] for row in cand_rows if row["name"] == "route_accuracy"}
+        case_ids = sorted(base_values.keys() & cand_values.keys())
+        decision_obj = paired_regression(
+            candidate=[cand_values[case_id] for case_id in case_ids],
+            baseline=[base_values[case_id] for case_id in case_ids],
+            max_drop=0.05,
+        )
+        decision = decision_obj.decision
+        details = {**decision_obj.details, "reason": decision_obj.reasons}
+
+    await service.save_gate_result(
+        run_id=candidate,
+        tenant_id=tenant,
+        policy_version=str(cand.get("policy_version") or ""),
+        decision=decision,
+        result_detail={
+            "comparison": True,
+            "baseline_run_id": baseline,
+            "candidate_run_id": candidate,
+            "comparable": comparable,
+            "details": details,
+        },
+    )
+    return {
+        "baseline_run_id": baseline,
+        "candidate_run_id": candidate,
+        "comparable": comparable,
+        "decision": decision,
+        "details": details,
+    }
 
 
 @router.post("/evaluations", status_code=202)
@@ -56,31 +171,48 @@ async def create_evaluation(
         raise HTTPException(status_code=404, detail="evaluation integration is disabled")
     if not settings.langfuse_enabled:
         raise HTTPException(status_code=503, detail="Langfuse is not configured")
+    if req.profile not in _ALLOWED_PROFILES:
+        raise HTTPException(status_code=400, detail=f"unknown profile: {req.profile}")
 
-    provider = LangfuseProvider(
-        public_key=settings.langfuse_public_key,
-        secret_key=settings.langfuse_secret_key,
-        host=settings.langfuse_host,
+    tenant = _tenant()
+    run_id = req.run_id or uuid.uuid4().hex
+    if run_id in _TASKS:
+        raise HTTPException(status_code=409, detail="evaluation run already active")
+
+    items = load_golden()
+    snap = snapshot(items)
+    spec = RunSpec(
+        run_id=run_id,
+        tenant_id=tenant,
+        git_commit=settings.git_rev or req.git_commit,
+        config_fingerprint=req.config_fingerprint,
+        dataset_path="eval/golden.jsonl",
+        policy_path="eval/gate_policy.json",
+        profile=req.profile,
+        dataset_version=req.dataset_version,
+        evaluator_version=EVALUATOR_VERSION,
+        agent_version=settings.git_rev or req.git_commit,
+        image_digest="",
+        timeout_minutes=req.timeout_minutes,
     )
-    orchestrator = EvaluationOrchestrator(
-        provider=provider,
-        execution_adapter=AgentExecutionAdapter(),
+    await service.create_run(
+        id=run_id,
+        tenant_id=tenant,
+        git_commit=spec.git_commit,
+        dataset_path=spec.dataset_path,
+        profile=spec.profile,
+        dataset_version=spec.dataset_version,
+        evaluator_version=spec.evaluator_version,
+        agent_version=spec.agent_version,
+        image_digest=spec.image_digest,
+        timeout_minutes=spec.timeout_minutes,
+        run_status="CREATED",
+        **snap,
     )
-    try:
-        return await orchestrator.run(
-            items=load_golden(),
-            spec=RunSpec(
-                run_id=req.run_id or uuid.uuid4().hex,
-                tenant_id=_tenant(),
-                git_commit=settings.git_rev or req.git_commit,
-                # 兼容旧请求字段；Orchestrator 忽略客户端值，三层指纹一律服务端生成。
-                config_fingerprint=req.config_fingerprint,
-                dataset_path="eval/golden.jsonl",
-                policy_path="eval/gate_policy.json",
-            ),
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    task = asyncio.create_task(_execute_run(run_id=run_id, tenant=tenant, spec=spec))
+    _TASKS[run_id] = task
+    task.add_done_callback(lambda finished: _TASKS.pop(run_id, None))
+    return {"run_id": run_id, "status": "ACCEPTED"}
 
 
 @router.get("/evaluations/{run_id}")
@@ -98,19 +230,18 @@ async def get_evaluation(
 @router.get("/evaluations/{run_id}/cases")
 async def get_cases(
     run_id: str,
+    case_status: str | None = None,
     _auth=Depends(verify_api_key),
     _feature=Depends(require_feature("evaluation.view")),
 ):
     rows = await service.get_cases(run_id=run_id, tenant_id=_tenant())
+    if case_status:
+        rows = [row for row in rows if row.get("case_status") == case_status]
     settings = get_settings()
     provider = None
     if settings.langfuse_enabled:
         try:
-            provider = LangfuseProvider(
-                public_key=settings.langfuse_public_key,
-                secret_key=settings.langfuse_secret_key,
-                host=settings.langfuse_host,
-            )
+            provider = _provider()
         except Exception:  # noqa: BLE001 —— Trace 链接缺失不得让评估详情整体失败
             provider = None
     items = [
@@ -143,3 +274,39 @@ async def get_gate(
     if row is None:
         raise HTTPException(status_code=404, detail="gate decision not found")
     return row
+
+
+@router.post("/evaluations/{run_id}/baseline")
+async def set_baseline(
+    run_id: str,
+    _auth=Depends(verify_api_key),
+    _feature=Depends(require_feature("evaluation.view")),
+):
+    tenant = _tenant()
+    row = await service.get_run(run_id=run_id, tenant_id=tenant)
+    if row is None:
+        raise HTTPException(status_code=404, detail="evaluation run not found")
+    try:
+        await service.set_baseline(
+            run_id=run_id,
+            tenant_id=tenant,
+            dataset_sha256=str(row["dataset_sha256"]),
+            evaluator_version=str(row.get("evaluator_version") or ""),
+            profile=str(row.get("profile") or "router_quality_profile"),
+        )
+    except service.DataIntegrityError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"run_id": run_id, "is_baseline": True}
+
+
+@router.post("/evaluations/{run_id}/cancel")
+async def cancel_evaluation(
+    run_id: str,
+    _auth=Depends(verify_api_key),
+    _feature=Depends(require_feature("evaluation.view")),
+):
+    tenant = _tenant()
+    updated = await service.request_cancel(run_id=run_id, tenant_id=tenant)
+    if updated == 0:
+        raise HTTPException(status_code=409, detail="run not found or already terminal")
+    return {"run_id": run_id, "cancel_requested": True}

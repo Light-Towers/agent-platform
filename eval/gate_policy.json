@@ -21,5 +21,17 @@
   "safety": {
     "required": false,
     "fail_on_any_violation": true
+  },
+  "profiles": {
+    "router_quality_profile": {
+      "required_metrics": ["route_accuracy"],
+      "thresholds": {"route_accuracy": 0.8},
+      "safety_required": false
+    },
+    "full_agent_profile": {
+      "required_metrics": ["route_accuracy", "safety_violation"],
+      "thresholds": {"route_accuracy": 0.8},
+      "safety_required": true
+    }
   }
 }

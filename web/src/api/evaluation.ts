@@ -13,6 +13,12 @@ export interface EvaluationRun {
   case_count?: number
   run_status?: string
   gate_decision?: string | null
+  profile?: string
+  evaluator_version?: string
+  agent_version?: string
+  dataset_version?: string
+  is_baseline?: boolean
+  evidence_status?: string
   metadata_snapshot?: string
   created_at?: string
   completed_at?: string | null
@@ -42,6 +48,21 @@ export interface GateResult {
   result_detail?: string
 }
 
+export interface CompareResult {
+  baseline_run_id: string
+  candidate_run_id: string
+  comparable: boolean
+  decision: string
+  details: Record<string, unknown>
+}
+
+export interface CreateEvaluationInput {
+  run_id?: string
+  profile?: string
+  dataset_version?: string
+  timeout_minutes?: number
+}
+
 function headers(token: string): Headers {
   const h = new Headers()
   applyCredentialHeaders(h, { token })
@@ -67,6 +88,15 @@ async function get(path: string, token: string, fetchImpl?: typeof fetch): Promi
   return readResp(await doFetch(path, { headers: headers(token), cache: 'no-store' }), '评测查询')
 }
 
+async function post(path: string, token: string, fetchImpl?: typeof fetch): Promise<Record<string, unknown>> {
+  const doFetch = fetchImpl ?? globalThis.fetch
+  return readResp(await doFetch(path, {
+    method: 'POST',
+    headers: headers(token),
+    cache: 'no-store',
+  }), '评测操作')
+}
+
 export async function listEvaluations(
   token: string,
   params: { limit?: number; offset?: number; status?: string; keyword?: string } = {},
@@ -85,8 +115,14 @@ export async function getEvaluation(token: string, id: string, fetchImpl?: typeo
   return data.id ? data as unknown as EvaluationRun : null
 }
 
-export async function getCases(token: string, id: string, fetchImpl?: typeof fetch): Promise<EvaluationCase[]> {
-  const data = await get(`/evaluations/${encodeURIComponent(id)}/cases`, token, fetchImpl)
+export async function getCases(
+  token: string,
+  id: string,
+  caseStatus?: string,
+  fetchImpl?: typeof fetch,
+): Promise<EvaluationCase[]> {
+  const query = caseStatus ? `?case_status=${encodeURIComponent(caseStatus)}` : ''
+  const data = await get(`/evaluations/${encodeURIComponent(id)}/cases${query}`, token, fetchImpl)
   return Array.isArray(data.items) ? data.items as EvaluationCase[] : []
 }
 
@@ -98,4 +134,48 @@ export async function getScores(token: string, id: string, fetchImpl?: typeof fe
 export async function getGate(token: string, id: string, fetchImpl?: typeof fetch): Promise<GateResult | null> {
   const data = await get(`/evaluations/${encodeURIComponent(id)}/gate`, token, fetchImpl)
   return data.decision ? data as unknown as GateResult : null
+}
+
+export async function createEvaluation(
+  token: string,
+  input: CreateEvaluationInput,
+  fetchImpl?: typeof fetch,
+): Promise<{ run_id: string; status: string }> {
+  const doFetch = fetchImpl ?? globalThis.fetch
+  const h = headers(token)
+  h.set('Content-Type', 'application/json')
+  const data = await readResp(await doFetch('/evaluations', {
+    method: 'POST',
+    headers: h,
+    body: JSON.stringify(input),
+    cache: 'no-store',
+  }), '创建评测')
+  return data as unknown as { run_id: string; status: string }
+}
+
+export async function compareEvaluations(
+  token: string,
+  baseline: string,
+  candidate: string,
+  fetchImpl?: typeof fetch,
+): Promise<CompareResult> {
+  const query = new URLSearchParams({ baseline, candidate })
+  const data = await get(`/evaluations/compare?${query.toString()}`, token, fetchImpl)
+  return data as unknown as CompareResult
+}
+
+export async function setBaseline(
+  token: string,
+  id: string,
+  fetchImpl?: typeof fetch,
+): Promise<void> {
+  await post(`/evaluations/${encodeURIComponent(id)}/baseline`, token, fetchImpl)
+}
+
+export async function cancelEvaluation(
+  token: string,
+  id: string,
+  fetchImpl?: typeof fetch,
+): Promise<void> {
+  await post(`/evaluations/${encodeURIComponent(id)}/cancel`, token, fetchImpl)
 }
