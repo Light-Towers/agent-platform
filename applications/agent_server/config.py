@@ -237,6 +237,8 @@ class Settings(BaseLLMSettings):
     evaluation_enabled: bool = True
     # P1 任务级并发上限（按 Run 而非按 case）；Langfuse Runner 内部仍固定单并发。
     evaluation_max_concurrency: int = 1
+    # P2 Release Gate：默认关闭，部署配置显式开启。
+    release_gate_enabled: bool = False
 
     # 部署版本：Dockerfile 把 build-arg GIT_REV 同时写成 ENV 与容器内文件，
     # 这里由 pydantic-settings 从 ENV 读取；未设置时为空，不伪造版本。

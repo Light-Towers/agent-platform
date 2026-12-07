@@ -11,6 +11,7 @@ app 的查询/健康契约统一接入联邦网关的 shared_schemas，成为唯
   不属于跨服务联邦契约。
 """
 
+from datetime import datetime
 from typing import Literal
 
 from agent_runtime.schemas import (
@@ -248,6 +249,36 @@ class EvaluationCreateRequest(BaseModel):
     profile: str = Field(default="router_quality_profile", max_length=64)
     dataset_version: str = Field(default="golden.v1", max_length=32)
     timeout_minutes: int = Field(default=30, ge=1, le=240)
+
+
+class ReleaseGateCreateRequest(BaseModel):
+    """基于已有 P0/P1 证据创建发布准入；不执行部署。"""
+
+    release_id: str = Field(min_length=1, max_length=128)
+    candidate_run_id: str = Field(min_length=1, max_length=128)
+    baseline_run_id: str = Field(default="", max_length=128)
+    compare_result_id: str = Field(default="", max_length=128)
+    profile: str = Field(default="router_quality_profile", max_length=64)
+    environment: str = Field(default="staging", max_length=32)
+    deployment_id: str = Field(default="", max_length=128)
+    deployment_timestamp: datetime | None = None
+    service_config_version: str = Field(default="", max_length=128)
+
+
+class ReleaseApprovalRequest(BaseModel):
+    actor: str = Field(min_length=1, max_length=64)
+    reason: str = Field(default="", max_length=512)
+
+
+class ScorecardBuildRequest(BaseModel):
+    scope_key: str = Field(min_length=1, max_length=128)
+    environment: str = Field(default="staging", max_length=32)
+    profile: str = Field(default="router_quality_profile", max_length=64)
+    window_start: datetime
+    window_end: datetime
+    deployment_id: str = Field(default="", max_length=128)
+    image_digest: str = Field(default="", max_length=256)
+    service_config_version: str = Field(default="", max_length=128)
 
 
 class SessionInfo(BaseModel):
