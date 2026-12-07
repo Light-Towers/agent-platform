@@ -237,5 +237,6 @@ async def compare_environments(
     return {
         "comparable": comparison["comparable"],
         "reason": comparison["reason"],
+        "groups": comparison["groups"],
         "items": comparison["items"],
     }

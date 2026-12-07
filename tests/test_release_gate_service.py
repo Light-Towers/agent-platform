@@ -3,7 +3,7 @@
 import asyncio
 import json
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -91,6 +91,13 @@ def _trust_deployment(monkeypatch):
             trusted_deployment_ids="dep-1",
             trusted_service_config_versions="cfg-v1",
             trusted_image_digests="sha256:img",
+            trusted_deployment_registry=json.dumps({
+                "dep-1": {
+                    "image_digest": "sha256:img",
+                    "service_config_version": "cfg-v1",
+                    "environment": "staging",
+                }
+            }),
         ),
     )
 
@@ -318,6 +325,75 @@ def test_evaluate_release_gate_idempotent_path_handles_db_tuples(monkeypatch):
         )
     )
     assert result["decision"] == "PASS"
+
+
+def test_deployment_provenance_rejects_missing_image_digest(monkeypatch):
+    monkeypatch.setattr(
+        service,
+        "get_settings",
+        lambda: SimpleNamespace(
+            trusted_deployment_ids="dep-1",
+            trusted_service_config_versions="cfg-v1",
+            trusted_image_digests="sha256:img",
+            trusted_deployment_registry=json.dumps({
+                "dep-1": {
+                    "image_digest": "sha256:img",
+                    "service_config_version": "cfg-v1",
+                    "environment": "staging",
+                }
+            }),
+        ),
+    )
+    status, reasons = service.deployment_provenance(fields={
+        "deployment_id": "dep-1", "service_config_version": "cfg-v1",
+        "environment": "staging", "image_digest": "",
+    })
+    assert status == "UNVERIFIED"
+    assert any("image_digest 缺失" in reason for reason in reasons)
+
+
+def test_candidate_fingerprint_includes_environment_and_policy():
+    base = {"candidate_run_id": "run-1"}
+    left = service._candidate_fingerprint({
+        **base, "environment": "staging", "policy_hash": "p1",
+    })
+    right = service._candidate_fingerprint({
+        **base, "environment": "production", "policy_hash": "p1",
+    })
+    another_policy = service._candidate_fingerprint({
+        **base, "environment": "staging", "policy_hash": "p2",
+    })
+    assert len({left, right, another_policy}) == 3
+
+
+def test_build_scorecard_sql_excludes_unverified_and_uses_deployment_key(monkeypatch):
+    pool = _FakePool()
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+    asyncio.run(
+        service.build_scorecard(
+            tenant_id="default", scope_key="agent", environment="staging",
+            profile="router_quality_profile",
+            window_start=datetime.now(timezone.utc) - timedelta(days=1),
+            window_end=datetime.now(timezone.utc),
+        )
+    )
+    assert any("d.provenance='VERIFIED'" in sql for sql, _ in pool.calls)
+    assert any("uq" not in sql and "service_config_version" in sql for sql, _ in pool.calls)
+
+
+def test_environment_compare_returns_groups():
+    card = {
+        "scope_key": "agent", "profile": "router_quality_profile",
+        "window_start": "2026-12-07T00:00:00Z", "window_end": "2026-12-07T01:00:00Z",
+        "image_digest": "sha256:abc", "service_config_version": "cfg-v1",
+    }
+    result = service.compare_environment_scorecards([
+        {**card, "environment": "staging"},
+        {**card, "environment": "production"},
+    ])
+    assert result["comparable"] is True
+    assert len(result["groups"]) == 1
+    assert result["groups"][0]["comparable"] is True
 
 
 def test_environment_compare_requires_same_scope_and_deployment():

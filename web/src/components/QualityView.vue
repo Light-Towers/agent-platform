@@ -245,6 +245,14 @@ onMounted(() => { void refresh() })
     <p v-if="environmentComparison">
       可比：{{ environmentComparison.comparable ? 'yes' : 'no' }} · {{ environmentComparison.reason }}
     </p>
+    <ul v-if="environmentComparison?.groups">
+      <li
+        v-for="(group, index) in environmentComparison.groups"
+        :key="index"
+      >
+        Group {{ index + 1 }}：{{ group.comparable ? 'COMPARABLE' : 'INCONCLUSIVE' }} · {{ group.reason }}
+      </li>
+    </ul>
 
     <h3>Scorecard</h3>
     <table class="ry-table">

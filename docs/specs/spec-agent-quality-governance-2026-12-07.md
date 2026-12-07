@@ -2,7 +2,7 @@
 
 > 类型：Spec（P2 做什么 / 对外契约 / 不变量）。
 > 对应 Plan：`docs/plans/plan-agent-quality-governance-release-gate-p2-2026-12-07.md`。
-> 状态：Final Audit Fix 完成本地审核与真环境复核，P2 重新冻结。`RELEASE_GATE_ENABLED` 默认 False，部署态显式开启后再消费 Gate。
+> 状态：Final Audit 2 完成本地审核；旧 P2 冻结作废，待真环境复核后重新冻结。`RELEASE_GATE_ENABLED` 默认 False，部署态显式开启后再消费 Gate。
 
 ## 1. 职责边界
 
@@ -118,7 +118,7 @@ Compare 结果必须同时满足：
 - `GET /quality/trends`
 - `GET /quality/environments/compare`
 
-全部端点受 `evaluation.view` 能力码保护；`RELEASE_GATE_ENABLED=false` 时返回 404。
+查询端点受 `evaluation.view` 保护；审批端点分别受 `release_gate.approve` 与 `release_gate.accept_risk` 保护。`RELEASE_GATE_ENABLED=false` 时返回 404。
 
 ## 9. CI/CD
 
