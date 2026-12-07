@@ -67,10 +67,12 @@ async def evaluate_release_gate(
             evidence_table="evaluation_runs", evidence_id=req.candidate_run_id,
             evidence_payload=candidate,
         )
+        run_gate_id = await service.get_gate_result_id(
+            run_id=req.candidate_run_id, tenant_id=tenant, result_type="RUN_GATE"
+        )
         await service.add_evidence(
             gate_id=gate["id"], tenant_id=tenant, evidence_type="RUN_GATE",
-            evidence_table="evaluation_gate_results", evidence_id=req.candidate_run_id,
-            evidence_payload={"run_id": req.candidate_run_id, "decision": candidate.get("gate_decision")},
+            evidence_table="evaluation_gate_results", evidence_id=run_gate_id,
         )
         if req.compare_result_id:
             await service.add_evidence(
