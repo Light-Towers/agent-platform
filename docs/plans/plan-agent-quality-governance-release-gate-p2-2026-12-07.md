@@ -4,8 +4,8 @@
 > `docs/plans/roadmap-agent-evaluation-2026-12-04.md` §4、P1 Plan
 > `docs/plans/plan-evaluation-regression-p1-2026-12-06.md` 与 P0 Plan
 > `docs/plans/plan-evaluation-integrity-p0-2026-12-04.md`。
-> 状态：**方案 v3 + P2 Final Audit Fix 已完成本地审核；旧的 P2 冻结结论作废，待重新部署与真环境复核后再次冻结**。
-> 当前基线：P0 与 P1 均已完成并部署验证；P1 最终 rev `2dc09c4b`，Baseline 事务回滚、Regression FAIL、026/027 schema 真 PG 验证通过。P2 实现已完成本地审核，真环境验证待授权；P2 契约见 `docs/specs/spec-agent-quality-governance-2026-12-07.md`。
+> 状态：**方案 v3 + P2 Final Audit Fix 完成本地审核与真环境复核；P2 可重新冻结**。
+> 当前基线：P0 与 P1 均已完成并部署验证；P2 Final Audit Fix rev `65435fcd` 已完成真环境复核并重新冻结。契约见 `docs/specs/spec-agent-quality-governance-2026-12-07.md`。
 
 ## 0. 结论与边界
 
@@ -342,6 +342,21 @@ P3 才回答：
 
 本地审核：P2 Final Audit 专项 22/22；全量 `1320 passed / 34 skipped / 5 skill_live 外网超时（已忽略）`；ruff / 架构 / 迁移静态 / 公开镜像 / 前端门禁全绿。
 
-**下一步：** 重新部署本批修复，重跑 029 真 PG up/down、可信部署来源下的 Release Gate PASS/FAIL、Scorecard 环境过滤与 Approval 端点。通过后才重新冻结 P2。
+### 12.1 Final Audit Fix 真环境复核（2026-12-07）
+
+| 项 | 读数 |
+|---|---|
+| 部署 rev | `65435fcd1e168ca9f78af68ff55d6243ca0ad1ec` |
+| 镜像 digest | `sha256:bd7416f9cee023c8687d44c8eea5938eb436ccb2f7189a21f971d448f32e1c33` |
+| Pod | `agent-platform-5f586b4494-xfb29` Running/Ready |
+| 可信部署配置 | `TRUSTED_DEPLOYMENT_IDS=p2-audit`、`TRUSTED_SERVICE_CONFIG_VERSIONS=cfg-v1` |
+| 029 现网 | 表级 `uq_release_gate_idempotency` 约束存在；`evaluation_run_deployments` 存在 |
+| 029 隔离库 | 023 → 024 → 025 → 026 → 028 → 029 up → 跨租户 deployment 插入拒绝 → 029 down → 基表保留，全部通过 |
+| Release Gate PASS | gate `5118e917e4ce46caa46baf7a0efca09d`，decision=PASS，重复请求幂等，approval=APPROVED |
+| Release Gate FAIL | gate `9ac6a955447c4b0d8f8ef5031f21cefe`，decision=FAIL，风险接受后 Gate 仍 FAIL |
+| Scorecard | `run_count=2`、`metric_sample_count=2`、`route_accuracy_mean≈0.833`、`pass_count=1`，按部署归属过滤 |
+| 本地审核 | Final Audit 专项 22/22；全量 `1320 passed / 34 skipped / 5 skill_live 外网超时（已忽略）`；迁移静态门禁 0 违规 |
+
+**结论：P2 重新冻结。** P3 仍需单独 Plan，不在本阶段开工。
 
 P2 不提前建设 P3 的在线反馈闭环。
