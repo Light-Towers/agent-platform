@@ -40,6 +40,8 @@ APPROVAL_FIELDS = (
 EVIDENCE_TABLES = frozenset(
     {"evaluation_runs", "evaluation_gate_results", "evaluation_scores", "evaluation_run_metrics"}
 )
+VIRTUAL_EVIDENCE_TABLES = frozenset({"policy", "deployment"})
+ALLOWED_PROFILES = frozenset({"router_quality_profile", "full_agent_profile"})
 APPROVAL_STATES = frozenset({"PENDING", "APPROVED", "REJECTED", "ACCEPTED_WITH_RISK"})
 _DECISION_RANK = {"PASS": 3, "FAIL": 2, "INCONCLUSIVE": 1, "ERROR": 0, "PENDING": 4}
 
@@ -75,7 +77,7 @@ def _row(row, fields):
     data = dict(zip(fields, tuple(row)))
     for key in ("reasons", "snapshot", "source_run_ids"):
         if key in data:
-            data[key] = _load(data[key], [] if key != "snapshot" else {})
+            data[key] = _load(data[key], {} if key == "snapshot" else [])
     return data
 
 
@@ -94,8 +96,7 @@ def canonical_hash(payload: Any) -> str:
             return [clean(v) for v in value]
         return value
 
-    raw = _dump(clean(payload)).encode("utf-8")
-    return hashlib.sha256(raw).hexdigest()
+    return hashlib.sha256(_dump(clean(payload)).encode("utf-8")).hexdigest()
 
 
 def _pool():
@@ -105,21 +106,30 @@ def _pool():
     return pool
 
 
-async def _fetchone(sql: str, params: tuple[Any, ...] = ()):
-    async with _pool().connection() as conn:
+async def _fetchone(sql: str, params: tuple[Any, ...] = (), conn: Any = None):
+    if conn is not None:
         cursor = await conn.execute(sql, params)
+        return await cursor.fetchone()
+    async with _pool().connection() as owned:
+        cursor = await owned.execute(sql, params)
         return await cursor.fetchone()
 
 
-async def _fetchall(sql: str, params: tuple[Any, ...] = ()):
-    async with _pool().connection() as conn:
+async def _fetchall(sql: str, params: tuple[Any, ...] = (), conn: Any = None):
+    if conn is not None:
         cursor = await conn.execute(sql, params)
+        return await cursor.fetchall()
+    async with _pool().connection() as owned:
+        cursor = await owned.execute(sql, params)
         return await cursor.fetchall()
 
 
-async def _execute(sql: str, params: tuple[Any, ...] = ()) -> int:
-    async with _pool().connection() as conn:
+async def _execute(sql: str, params: tuple[Any, ...] = (), conn: Any = None) -> int:
+    if conn is not None:
         cursor = await conn.execute(sql, params)
+        return int(cursor.rowcount or 0)
+    async with _pool().connection() as owned:
+        cursor = await owned.execute(sql, params)
         return int(cursor.rowcount or 0)
 
 
@@ -131,28 +141,35 @@ def _candidate_fingerprint(fields: dict[str, Any]) -> str:
             "dataset_sha256": fields.get("dataset_sha256", ""),
             "evaluator_version": fields.get("evaluator_version", ""),
             "candidate_run_id": fields.get("candidate_run_id", ""),
+            "baseline_run_id": fields.get("baseline_run_id", ""),
+            "compare_result_id": fields.get("compare_result_id", ""),
             "deployment_id": fields.get("deployment_id", ""),
             "service_config_version": fields.get("service_config_version", ""),
         }
     )
 
 
-async def create_release_gate(**fields: Any) -> dict[str, Any]:
+def required_evidence_types(*, profile: str, has_compare: bool) -> frozenset[str]:
+    required = {"RUN", "RUN_GATE", "METRIC", "SCORE", "POLICY", "DEPLOYMENT"}
+    if profile == "full_agent_profile":
+        required.add("SAFETY")
+    if has_compare:
+        required.add("COMPARE")
+    return frozenset(required)
+
+
+async def create_release_gate(*, conn: Any = None, **fields: Any) -> dict[str, Any]:
     tenant = fields.get("tenant_id", "")
     release_id = fields["release_id"]
     profile = fields.get("profile", "router_quality_profile")
+    if profile not in ALLOWED_PROFILES:
+        raise DataIntegrityError(f"未知 Profile：{profile}")
     fingerprint = fields.get("candidate_fingerprint") or _candidate_fingerprint(fields)
-    existing = await _fetchone(
-        "SELECT * FROM release_gates "
-        "WHERE tenant_id=%s AND release_id=%s AND profile=%s AND candidate_fingerprint=%s",
-        (tenant, release_id, profile, fingerprint),
-    )
-    if existing is not None:
-        return _row(existing, GATE_FIELDS)
+
     conflict = await _fetchone(
         "SELECT id FROM release_gates "
         "WHERE tenant_id=%s AND release_id=%s AND profile=%s AND candidate_fingerprint<>%s LIMIT 1",
-        (tenant, release_id, profile, fingerprint),
+        (tenant, release_id, profile, fingerprint), conn=conn,
     )
     if conflict is not None:
         raise DataIntegrityError("release_id 已绑定另一份候选指纹；请新建 release_id")
@@ -170,15 +187,22 @@ async def create_release_gate(**fields: Any) -> dict[str, Any]:
     )
     columns = ", ".join(GATE_FIELDS)
     placeholders = ", ".join(["%s"] * len(values))
+    updates = ", ".join(
+        f"{name}=EXCLUDED.{name}" for name in GATE_FIELDS if name not in {"id", "tenant_id", "created_at"}
+    )
     row = await _fetchone(
-        f"INSERT INTO release_gates ({columns}) VALUES ({placeholders}) RETURNING *", values
+        f"INSERT INTO release_gates ({columns}) VALUES ({placeholders}) "
+        f"ON CONFLICT (tenant_id, release_id, profile, candidate_fingerprint) DO UPDATE SET {updates} "
+        "RETURNING *",
+        values, conn=conn,
     )
     return _row(row, GATE_FIELDS) or {"id": values[0], "decision": "PENDING"}
 
 
-async def get_release_gate(*, gate_id: str, tenant_id: str) -> dict[str, Any] | None:
+async def get_release_gate(*, gate_id: str, tenant_id: str, conn: Any = None) -> dict[str, Any] | None:
     row = await _fetchone(
-        "SELECT * FROM release_gates WHERE id=%s AND tenant_id=%s", (gate_id, tenant_id)
+        "SELECT * FROM release_gates WHERE id=%s AND tenant_id=%s",
+        (gate_id, tenant_id), conn=conn,
     )
     return _row(row, GATE_FIELDS)
 
@@ -196,21 +220,44 @@ async def list_release_gates(
     return [_row(row, GATE_FIELDS) or {} for row in rows], int(total_row[0] if total_row else 0)
 
 
-async def get_gate_result_id(*, run_id: str, tenant_id: str, result_type: str) -> str:
+async def list_evidence(*, gate_id: str, tenant_id: str) -> list[dict[str, Any]]:
+    rows = await _fetchall(
+        "SELECT * FROM release_gate_evidence WHERE gate_id=%s AND tenant_id=%s "
+        "ORDER BY evidence_type, evidence_id",
+        (gate_id, tenant_id),
+    )
+    return [_row(row, EVIDENCE_FIELDS) or {} for row in rows]
+
+
+async def list_approvals(*, gate_id: str, tenant_id: str) -> list[dict[str, Any]]:
+    rows = await _fetchall(
+        "SELECT * FROM quality_approvals WHERE gate_id=%s AND tenant_id=%s ORDER BY created_at DESC",
+        (gate_id, tenant_id),
+    )
+    return [_row(row, APPROVAL_FIELDS) or {} for row in rows]
+
+
+async def get_gate_result_id(*, run_id: str, tenant_id: str, result_type: str, conn: Any = None) -> str:
     row = await _fetchone(
         "SELECT id FROM evaluation_gate_results "
         "WHERE run_id=%s AND tenant_id=%s AND result_type=%s ORDER BY created_at DESC LIMIT 1",
-        (run_id, tenant_id, result_type),
+        (run_id, tenant_id, result_type), conn=conn,
     )
     return str(row[0]) if row else ""
 
 
-async def load_evidence_payload(*, evidence_table: str, evidence_id: str, tenant_id: str) -> Any:
+async def load_evidence_payload(
+    *, evidence_table: str, evidence_id: str, tenant_id: str, payload: Any = None, conn: Any = None
+) -> Any:
+    if evidence_table in VIRTUAL_EVIDENCE_TABLES:
+        if payload is None:
+            raise DataIntegrityError(f"虚拟证据缺少 payload：{evidence_table}")
+        return payload
     if evidence_table not in EVIDENCE_TABLES:
         raise DataIntegrityError(f"evidence_table 不在白名单：{evidence_table}")
     row = await _fetchone(
         f"SELECT * FROM {evidence_table} WHERE id=%s AND tenant_id=%s",
-        (evidence_id, tenant_id),
+        (evidence_id, tenant_id), conn=conn,
     )
     if row is None:
         raise DataIntegrityError(f"证据不存在或租户不匹配：{evidence_table}/{evidence_id}")
@@ -218,67 +265,122 @@ async def load_evidence_payload(*, evidence_table: str, evidence_id: str, tenant
 
 
 async def add_evidence(
-    *, gate_id: str, tenant_id: str, evidence_type: str, evidence_table: str, evidence_id: str,
-    evidence_payload: Any = None,
+    *, gate_id: str, tenant_id: str, evidence_type: str, evidence_table: str,
+    evidence_id: str | None = None, evidence_payload: Any = None, conn: Any = None,
 ) -> dict[str, Any]:
-    payload = await load_evidence_payload(
-        evidence_table=evidence_table, evidence_id=evidence_id, tenant_id=tenant_id
-    )
-    digest = canonical_hash(payload)
+    if evidence_table in VIRTUAL_EVIDENCE_TABLES:
+        digest = canonical_hash(evidence_payload)
+        evidence_id = digest
+    else:
+        payload = await load_evidence_payload(
+            evidence_table=evidence_table, evidence_id=str(evidence_id or ""),
+            tenant_id=tenant_id, conn=conn,
+        )
+        digest = canonical_hash(payload)
     values = (
-        _new_id(), tenant_id, gate_id, evidence_type, evidence_table, evidence_id,
+        _new_id(), tenant_id, gate_id, evidence_type, evidence_table, str(evidence_id or ""),
         digest, datetime.now(timezone.utc),
     )
     columns = ", ".join(EVIDENCE_FIELDS)
     placeholders = ", ".join(["%s"] * len(values))
     row = await _fetchone(
-        f"INSERT INTO release_gate_evidence ({columns}) VALUES ({placeholders}) RETURNING *", values
+        f"INSERT INTO release_gate_evidence ({columns}) VALUES ({placeholders}) "
+        "ON CONFLICT (gate_id, evidence_type, evidence_table, evidence_id) DO UPDATE SET "
+        "evidence_hash=EXCLUDED.evidence_hash RETURNING *",
+        values, conn=conn,
     )
     return _row(row, EVIDENCE_FIELDS) or {"id": values[0], "evidence_hash": digest}
 
 
-async def decide_release_gate(*, gate_id: str, tenant_id: str) -> dict[str, Any]:
-    gate = await get_release_gate(gate_id=gate_id, tenant_id=tenant_id)
+async def _validate_compare_binding(*, gate: dict[str, Any], tenant_id: str, conn: Any) -> None:
+    compare_id = str(gate.get("compare_result_id") or "")
+    if not compare_id:
+        return
+    compare_row = await _fetchone(
+        "SELECT id, run_id, result_detail FROM evaluation_gate_results "
+        "WHERE id=%s AND tenant_id=%s AND result_type='COMPARE'",
+        (compare_id, tenant_id), conn=conn,
+    )
+    if compare_row is None:
+        raise DataIntegrityError("compare_result_id 不存在或不是 COMPARE 结果")
+    detail = _load(compare_row[2], {}) or {}
+    if str(detail.get("candidate_run_id") or "") != str(gate.get("candidate_run_id") or ""):
+        raise DataIntegrityError("Compare 与 Candidate Run 不一致")
+    if str(detail.get("baseline_run_id") or "") != str(gate.get("baseline_run_id") or ""):
+        raise DataIntegrityError("Compare 与 Baseline Run 不一致")
+    if detail.get("comparable") is not True:
+        raise DataIntegrityError("Compare 结果不可比，不能作为发布证据")
+
+    candidate = await _fetchone(
+        "SELECT dataset_sha256, evaluator_version, profile FROM evaluation_runs WHERE id=%s AND tenant_id=%s",
+        (gate["candidate_run_id"], tenant_id), conn=conn,
+    )
+    baseline = await _fetchone(
+        "SELECT dataset_sha256, evaluator_version, profile FROM evaluation_runs WHERE id=%s AND tenant_id=%s",
+        (gate["baseline_run_id"], tenant_id), conn=conn,
+    ) if gate.get("baseline_run_id") else None
+    if candidate is None or baseline is None:
+        raise DataIntegrityError("Compare 的 Candidate/Baseline Run 不存在")
+    if tuple(candidate) != tuple(baseline):
+        raise DataIntegrityError("Candidate 与 Baseline 的数据集/评分器/Profile 不一致")
+
+
+async def decide_release_gate(*, gate_id: str, tenant_id: str, conn: Any = None) -> dict[str, Any]:
+    gate = await get_release_gate(gate_id=gate_id, tenant_id=tenant_id, conn=conn)
     if gate is None:
         raise DataIntegrityError("release gate 不存在")
 
     evidence_rows = await _fetchall(
         "SELECT * FROM release_gate_evidence WHERE gate_id=%s AND tenant_id=%s",
-        (gate_id, tenant_id),
+        (gate_id, tenant_id), conn=conn,
     )
     if not evidence_rows:
         raise DataIntegrityError("release gate 缺少证据引用")
-    for evidence in evidence_rows:
-        typed = _row(evidence, EVIDENCE_FIELDS) or {}
+    typed_rows = [_row(row, EVIDENCE_FIELDS) or {} for row in evidence_rows]
+    for evidence in typed_rows:
+        evidence_table = str(evidence.get("evidence_table") or "")
+        if evidence_table in VIRTUAL_EVIDENCE_TABLES:
+            continue  # 虚拟证据在写入时已由 payload 计算 hash，不存在源表可复核
         payload = await load_evidence_payload(
-            evidence_table=str(typed.get("evidence_table") or ""),
-            evidence_id=str(typed.get("evidence_id") or ""),
-            tenant_id=tenant_id,
+            evidence_table=evidence_table,
+            evidence_id=str(evidence.get("evidence_id") or ""),
+            tenant_id=tenant_id, payload=None, conn=conn,
         )
-        if canonical_hash(payload) != typed.get("evidence_hash"):
+        if canonical_hash(payload) != evidence.get("evidence_hash"):
             raise DataIntegrityError("证据 hash 与源记录不一致")
+
+    required = required_evidence_types(
+        profile=str(gate["profile"]), has_compare=bool(gate.get("compare_result_id"))
+    )
+    present = {str(row.get("evidence_type") or "") for row in typed_rows}
+    missing = required - present
+    if missing:
+        raise DataIntegrityError("缺少必需证据：" + ",".join(sorted(missing)))
 
     run_gate = await _fetchone(
         "SELECT decision, result_detail FROM evaluation_gate_results "
         "WHERE run_id=%s AND tenant_id=%s AND result_type='RUN_GATE' "
         "ORDER BY created_at DESC LIMIT 1",
-        (gate["candidate_run_id"], tenant_id),
+        (gate["candidate_run_id"], tenant_id), conn=conn,
     )
     if run_gate is None:
         raise DataIntegrityError("候选 Run 缺少自身 Gate 判决")
+    if gate["profile"] == "full_agent_profile":
+        detail = _load(run_gate[1], {}) or {}
+        if detail.get("safety_status") != "PASS":
+            raise DataIntegrityError("full_agent_profile 要求 Safety PASS")
+
+    await _validate_compare_binding(gate=gate, tenant_id=tenant_id, conn=conn)
 
     decision = str(run_gate[0])
     reasons = ["candidate RUN_GATE=" + decision]
     compare_id = str(gate.get("compare_result_id") or "")
     if compare_id:
         compare_row = await _fetchone(
-            "SELECT decision, result_detail FROM evaluation_gate_results "
-            "WHERE id=%s AND tenant_id=%s AND result_type='COMPARE'",
-            (compare_id, tenant_id),
+            "SELECT decision FROM evaluation_gate_results WHERE id=%s AND tenant_id=%s AND result_type='COMPARE'",
+            (compare_id, tenant_id), conn=conn,
         )
-        if compare_row is None:
-            raise DataIntegrityError("compare_result_id 不存在或不是 COMPARE 结果")
-        compare_decision = str(compare_row[0])
+        compare_decision = str(compare_row[0]) if compare_row else "ERROR"
         reasons.append("compare=" + compare_decision)
         if _DECISION_RANK.get(compare_decision, 0) < _DECISION_RANK.get(decision, 0):
             decision = compare_decision
@@ -287,10 +389,67 @@ async def decide_release_gate(*, gate_id: str, tenant_id: str) -> dict[str, Any]
 
     await _execute(
         "UPDATE release_gates SET decision=%s, reasons=%s, decided_at=%s WHERE id=%s AND tenant_id=%s",
-        (decision, _dump(reasons), datetime.now(timezone.utc), gate_id, tenant_id),
+        (decision, _dump(reasons), datetime.now(timezone.utc), gate_id, tenant_id), conn=conn,
     )
-    updated = await get_release_gate(gate_id=gate_id, tenant_id=tenant_id)
+    updated = await get_release_gate(gate_id=gate_id, tenant_id=tenant_id, conn=conn)
     return updated or {"id": gate_id, "decision": decision, "reasons": reasons}
+
+
+async def evaluate_release_gate(*, fields: dict[str, Any]) -> dict[str, Any]:
+    """创建/获取 Gate、写证据、判决在同一事务内完成。"""
+    tenant = fields["tenant_id"]
+    async with _pool().connection() as conn:
+        async with conn.transaction():
+            gate = await create_release_gate(conn=conn, **fields)
+            if "RUN_GATE" not in {str(row.get("evidence_type") or "") for row in await _fetchall(
+                "SELECT evidence_type FROM release_gate_evidence WHERE gate_id=%s AND tenant_id=%s",
+                (gate["id"], tenant), conn=conn,
+            )}:
+                await add_evidence(
+                    gate_id=gate["id"], tenant_id=tenant, evidence_type="RUN",
+                    evidence_table="evaluation_runs", evidence_id=fields["candidate_run_id"], conn=conn,
+                )
+                run_gate_id = await get_gate_result_id(
+                    run_id=fields["candidate_run_id"], tenant_id=tenant,
+                    result_type="RUN_GATE", conn=conn,
+                )
+                await add_evidence(
+                    gate_id=gate["id"], tenant_id=tenant, evidence_type="RUN_GATE",
+                    evidence_table="evaluation_gate_results", evidence_id=run_gate_id, conn=conn,
+                )
+                for metric_id in fields.get("metric_ids", []):
+                    await add_evidence(
+                        gate_id=gate["id"], tenant_id=tenant, evidence_type="METRIC",
+                        evidence_table="evaluation_run_metrics", evidence_id=metric_id, conn=conn,
+                    )
+                for score_id in fields.get("score_ids", []):
+                    await add_evidence(
+                        gate_id=gate["id"], tenant_id=tenant, evidence_type="SCORE",
+                        evidence_table="evaluation_scores", evidence_id=score_id, conn=conn,
+                    )
+                await add_evidence(
+                    gate_id=gate["id"], tenant_id=tenant, evidence_type="POLICY",
+                    evidence_table="policy", evidence_payload={"policy_hash": fields.get("policy_hash", "")},
+                    conn=conn,
+                )
+                await add_evidence(
+                    gate_id=gate["id"], tenant_id=tenant, evidence_type="DEPLOYMENT",
+                    evidence_table="deployment",
+                    evidence_payload={
+                        "deployment_id": fields.get("deployment_id", ""),
+                        "image_digest": fields.get("image_digest", ""),
+                        "environment": fields.get("environment", ""),
+                        "service_config_version": fields.get("service_config_version", ""),
+                    },
+                    conn=conn,
+                )
+                if fields.get("compare_result_id"):
+                    await add_evidence(
+                        gate_id=gate["id"], tenant_id=tenant, evidence_type="COMPARE",
+                        evidence_table="evaluation_gate_results",
+                        evidence_id=fields["compare_result_id"], conn=conn,
+                    )
+            return await decide_release_gate(gate_id=gate["id"], tenant_id=tenant, conn=conn)
 
 
 async def record_approval(
@@ -306,8 +465,21 @@ async def record_approval(
     if state == "ACCEPTED_WITH_RISK" and gate["decision"] == "ERROR":
         raise DataIntegrityError("ERROR 状态不得风险接受")
 
-    evidence_hash = canonical_hash({"gate_id": gate_id, "decision": gate["decision"], "state": state})
-    values = (_new_id(), tenant_id, gate_id, actor, state, reason, evidence_hash, datetime.now(timezone.utc))
+    evidence_rows = await _fetchall(
+        "SELECT evidence_type, evidence_id, evidence_hash FROM release_gate_evidence "
+        "WHERE gate_id=%s AND tenant_id=%s ORDER BY evidence_type, evidence_id",
+        (gate_id, tenant_id),
+    )
+    created_at = datetime.now(timezone.utc)
+    audit_payload = {
+        "gate_id": gate_id, "decision": gate["decision"], "state": state, "actor": actor,
+        "reason": reason, "created_at": created_at,
+        "evidence": [list(row) for row in evidence_rows],
+    }
+    values = (
+        _new_id(), tenant_id, gate_id, actor, state, reason,
+        canonical_hash(audit_payload), created_at,
+    )
     columns = ", ".join(APPROVAL_FIELDS)
     placeholders = ", ".join(["%s"] * len(values))
     row = await _fetchone(
@@ -323,24 +495,37 @@ async def build_scorecard(
 ) -> dict[str, Any]:
     rows = await _fetchall(
         """
-        SELECT r.id, r.run_status, r.evidence_status, m.value, g.decision
-        FROM evaluation_runs r
-        LEFT JOIN evaluation_run_metrics m
-          ON m.run_id=r.id AND m.tenant_id=r.tenant_id AND m.name='route_accuracy'
-        LEFT JOIN evaluation_gate_results g
-          ON g.run_id=r.id AND g.tenant_id=r.tenant_id AND g.result_type='RUN_GATE'
-        WHERE r.tenant_id=%s AND r.created_at>=%s AND r.created_at<=%s AND r.profile=%s
-        ORDER BY r.created_at DESC
+        WITH valid_runs AS (
+            SELECT r.id, m.aggregate_value AS metric_value, g.decision
+            FROM evaluation_runs r
+            LEFT JOIN evaluation_run_metrics m
+              ON m.run_id=r.id AND m.tenant_id=r.tenant_id AND m.name='route_accuracy'
+            LEFT JOIN (
+                SELECT DISTINCT ON (run_id, tenant_id) run_id, tenant_id, decision
+                FROM evaluation_gate_results
+                WHERE result_type='RUN_GATE'
+                ORDER BY run_id, tenant_id, created_at DESC
+            ) g ON g.run_id=r.id AND g.tenant_id=r.tenant_id
+            WHERE r.tenant_id=%s AND r.created_at>=%s AND r.created_at<=%s
+              AND r.profile=%s AND r.run_status='COMPLETED' AND r.evidence_status='COMPLETE'
+              AND (%s::text IS NULL OR r.image_digest=%s)
+              AND (%s::text IS NULL OR r.agent_version=%s)
+        )
+        SELECT id, metric_value, decision FROM valid_runs
         """,
-        (tenant_id, window_start, window_end, profile),
+        (
+            tenant_id, window_start, window_end, profile,
+            image_digest or None, image_digest or None,
+            deployment_id or None, deployment_id or None,
+        ),
     )
-    values = [float(row[3]) for row in rows if row[3] is not None]
+    values = [float(row[1]) for row in rows if row[1] is not None]
     snapshot = {
+        "environment_scope": environment,
         "run_count": len(rows),
-        "completed_count": sum(1 for row in rows if row[1] == "COMPLETED"),
-        "evidence_complete_count": sum(1 for row in rows if row[2] == "COMPLETE"),
-        "pass_count": sum(1 for row in rows if row[4] == "PASS"),
+        "pass_count": sum(1 for row in rows if row[2] == "PASS"),
         "route_accuracy_mean": sum(values) / len(values) if values else None,
+        "metric_sample_count": len(values),
     }
     values_row = (
         _new_id(), tenant_id, scope_key, environment, profile, deployment_id, image_digest,
@@ -352,7 +537,7 @@ async def build_scorecard(
     row = await _fetchone(
         f"""
         INSERT INTO quality_scorecards ({columns}) VALUES ({placeholders})
-        ON CONFLICT (tenant_id, scope_key, environment, profile, window_start) DO UPDATE SET
+        ON CONFLICT (tenant_id, scope_key, environment, profile, window_start, window_end) DO UPDATE SET
             snapshot=EXCLUDED.snapshot, source_run_ids=EXCLUDED.source_run_ids,
             computed_at=EXCLUDED.computed_at, image_digest=EXCLUDED.image_digest,
             deployment_id=EXCLUDED.deployment_id,
@@ -371,3 +556,24 @@ async def list_scorecards(*, tenant_id: str, scope_key: str | None = None) -> li
         (tenant_id, scope_key, scope_key),
     )
     return [_row(row, SCORECARD_FIELDS) or {} for row in rows]
+
+
+def compare_environment_scorecards(cards: list[dict[str, Any]]) -> dict[str, Any]:
+    """只在 Scope/Profile/窗口/部署身份一致时给出可比结论。"""
+    if len(cards) < 2:
+        return {"comparable": False, "reason": "环境快照不足", "items": cards}
+    first = cards[0]
+    comparable = all(
+        card.get("scope_key") == first.get("scope_key")
+        and card.get("profile") == first.get("profile")
+        and card.get("window_start") == first.get("window_start")
+        and card.get("window_end") == first.get("window_end")
+        and card.get("image_digest") == first.get("image_digest")
+        and card.get("service_config_version") == first.get("service_config_version")
+        for card in cards[1:]
+    )
+    return {
+        "comparable": comparable,
+        "reason": "" if comparable else "Scope/Profile/窗口/部署身份不一致",
+        "items": cards,
+    }

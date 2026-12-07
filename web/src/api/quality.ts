@@ -16,6 +16,28 @@ export interface ReleaseGate {
   decided_at?: string | null
 }
 
+export interface GateEvidence {
+  id: string
+  evidence_type?: string
+  evidence_table?: string
+  evidence_id?: string
+  evidence_hash?: string
+}
+
+export interface GateApproval {
+  id: string
+  actor?: string
+  state?: string
+  reason?: string
+  created_at?: string
+}
+
+export interface EnvironmentComparison {
+  comparable: boolean
+  reason: string
+  items: Scorecard[]
+}
+
 export interface Scorecard {
   id: string
   scope_key?: string
@@ -81,4 +103,68 @@ export async function listScorecards(token: string, fetchImpl?: typeof fetch): P
 export async function listTrends(token: string, fetchImpl?: typeof fetch): Promise<Scorecard[]> {
   const data = await get('/quality/trends', token, fetchImpl)
   return (data.items ?? []) as Scorecard[]
+}
+
+export async function getReleaseGate(
+  token: string,
+  id: string,
+  fetchImpl?: typeof fetch,
+): Promise<ReleaseGate> {
+  return await get(`/quality/release-gates/${encodeURIComponent(id)}`, token, fetchImpl) as unknown as ReleaseGate
+}
+
+export async function getGateEvidence(
+  token: string,
+  id: string,
+  fetchImpl?: typeof fetch,
+): Promise<GateEvidence[]> {
+  const data = await get(`/quality/release-gates/${encodeURIComponent(id)}/evidence`, token, fetchImpl)
+  return (data.items ?? []) as GateEvidence[]
+}
+
+export async function getGateApprovals(
+  token: string,
+  id: string,
+  fetchImpl?: typeof fetch,
+): Promise<GateApproval[]> {
+  const data = await get(`/quality/release-gates/${encodeURIComponent(id)}/approvals`, token, fetchImpl)
+  return (data.items ?? []) as GateApproval[]
+}
+
+export async function approveGate(
+  token: string,
+  id: string,
+  reason: string,
+  fetchImpl?: typeof fetch,
+): Promise<GateApproval> {
+  return await post(
+    `/quality/release-gates/${encodeURIComponent(id)}/approve`,
+    token,
+    { reason },
+    fetchImpl,
+  ) as unknown as GateApproval
+}
+
+export async function acceptGateRisk(
+  token: string,
+  id: string,
+  reason: string,
+  fetchImpl?: typeof fetch,
+): Promise<GateApproval> {
+  return await post(
+    `/quality/release-gates/${encodeURIComponent(id)}/accept-risk`,
+    token,
+    { reason },
+    fetchImpl,
+  ) as unknown as GateApproval
+}
+
+export async function compareEnvironments(
+  token: string,
+  scopeKey?: string,
+  fetchImpl?: typeof fetch,
+): Promise<EnvironmentComparison> {
+  const path = '/quality/environments/compare'
+    + (scopeKey ? `?scope_key=${encodeURIComponent(scopeKey)}` : '')
+  return await get(path, token, fetchImpl) as unknown as EnvironmentComparison
 }

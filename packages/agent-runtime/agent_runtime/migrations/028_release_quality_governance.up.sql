@@ -21,7 +21,8 @@ CREATE TABLE IF NOT EXISTS release_gates (
     decision                TEXT NOT NULL DEFAULT 'PENDING',
     reasons                 JSONB NOT NULL DEFAULT '[]'::jsonb,
     created_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
-    decided_at              TIMESTAMPTZ
+    decided_at              TIMESTAMPTZ,
+    UNIQUE (tenant_id, id)
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_release_gate_idempotency
@@ -34,13 +35,14 @@ CREATE INDEX IF NOT EXISTS idx_release_gates_candidate
 CREATE TABLE IF NOT EXISTS release_gate_evidence (
     id              TEXT PRIMARY KEY,
     tenant_id       TEXT NOT NULL DEFAULT '',
-    gate_id         TEXT NOT NULL REFERENCES release_gates(id) ON DELETE CASCADE,
+    gate_id         TEXT NOT NULL,
     evidence_type   TEXT NOT NULL,
     evidence_table  TEXT NOT NULL,
     evidence_id     TEXT NOT NULL,
     evidence_hash   TEXT NOT NULL DEFAULT '',
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-    UNIQUE (gate_id, evidence_type, evidence_table, evidence_id)
+    UNIQUE (gate_id, evidence_type, evidence_table, evidence_id),
+    FOREIGN KEY (tenant_id, gate_id) REFERENCES release_gates(tenant_id, id) ON DELETE CASCADE
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_release_gate_evidence_tenant
@@ -60,19 +62,20 @@ CREATE TABLE IF NOT EXISTS quality_scorecards (
     snapshot               JSONB NOT NULL DEFAULT '{}'::jsonb,
     source_run_ids         JSONB NOT NULL DEFAULT '[]'::jsonb,
     computed_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
-    UNIQUE (tenant_id, scope_key, environment, profile, window_start)
+    UNIQUE (tenant_id, scope_key, environment, profile, window_start, window_end)
 );
 
 CREATE TABLE IF NOT EXISTS quality_approvals (
     id            TEXT PRIMARY KEY,
     tenant_id     TEXT NOT NULL DEFAULT '',
-    gate_id       TEXT NOT NULL REFERENCES release_gates(id) ON DELETE CASCADE,
+    gate_id       TEXT NOT NULL,
     actor         TEXT NOT NULL,
     state         TEXT NOT NULL,
     reason        TEXT NOT NULL DEFAULT '',
     evidence_hash TEXT NOT NULL DEFAULT '',
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CHECK (state IN ('PENDING', 'APPROVED', 'REJECTED', 'ACCEPTED_WITH_RISK'))
+    CHECK (state IN ('PENDING', 'APPROVED', 'REJECTED', 'ACCEPTED_WITH_RISK')),
+    FOREIGN KEY (tenant_id, gate_id) REFERENCES release_gates(tenant_id, id) ON DELETE CASCADE
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_quality_approval_tenant
