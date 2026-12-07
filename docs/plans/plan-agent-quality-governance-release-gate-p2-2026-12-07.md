@@ -4,8 +4,8 @@
 > `docs/plans/roadmap-agent-evaluation-2026-12-04.md` §4、P1 Plan
 > `docs/plans/plan-evaluation-regression-p1-2026-12-06.md` 与 P0 Plan
 > `docs/plans/plan-evaluation-integrity-p0-2026-12-04.md`。
-> 状态：**方案阶段，未开工、未改代码、未部署、不调用真实模型**。
-> 当前基线：P0/P1 已完成并部署，当前工程 HEAD `d939eeed`。
+> 状态：**方案 v2，已按审计意见修订；未开工、未部署、不调用真实模型**。
+> 当前基线：P0 已部署验证；P1 原始版（`c682731f`）已部署验证；P1 两轮审计修复（`2bcf0b89`、`90a994a2`、`df58a006`）已提交、本地审核通过，修复版真环境尚未重新验证。P2 方案已编制，尚未开工。
 
 ## 0. 结论与边界
 
@@ -89,7 +89,20 @@ Release Manager 消费判决 → 发布 / 阻断 / 风险接受审批
 | 未知 Profile / 不可比 / baseline 缺失且策略要求 baseline | INCONCLUSIVE |
 | P0 Gate=FAIL 或 P1 Compare=FAIL | FAIL |
 | Evaluator / Provider / DB 异常 | ERROR |
-| 全部必需 Gate PASS，证据齐全，审批记录完整 | PASS |
+| 全部必需 Gate PASS，证据齐全 | PASS |
+
+### 3.1.1 Release Gate 与 Release Approval 状态分离
+
+| 状态族 | 取值 | 回答的问题 |
+|---|---|---|
+| Release Gate | PASS / FAIL / INCONCLUSIVE / ERROR | 这个候选版本的**质量是否达标** |
+| Release Approval | PENDING / APPROVED / REJECTED / ACCEPTED_WITH_RISK | 组织是否**批准发布** |
+
+两者独立保存：
+
+- 未产生 PASS Gate 时，审批可以是 PENDING / REJECTED，但不得是 APPROVED。
+- `ACCEPTED_WITH_RISK` 只能记录在 Approval 状态中，**不得反向修改 Release Gate**。
+- Release Manager 同时消费 Gate 与 Approval；Evaluation 模块不直接发布。
 
 **重要：**
 
@@ -104,31 +117,35 @@ Release Manager 消费判决 → 发布 / 阻断 / 风险接受审批
 - 同步 Spec。
 - 不写代码。
 
-### P2-1 迁移 026：发布准入与评分卡数据模型
+### P2-1 迁移 027：发布准入与评分卡数据模型
 
-新增 `026_release_quality_governance.up/down.sql`。
+新增 `027_release_quality_governance.up/down.sql`。026 已用于 P1 审计修复，P2 不得占用。
 
 `release_gates`：
 
 - `id`, `tenant_id`
 - `release_id`, `candidate_git_rev`, `image_digest`
 - `profile`, `dataset_sha256`, `evaluator_version`
-- `candidate_run_id`, `baseline_run_id`, `compare_run_id`
+- `candidate_run_id`, `baseline_run_id`, `compare_result_id`
+- `environment`, `deployment_id`, `deployment_timestamp`, `service_config_version`
 - `decision`, `reasons JSONB`
 - `created_at`, `decided_at`
+
+`compare_result_id` 指向 `evaluation_gate_results` 中 `result_type='COMPARE'` 的记录，不是 Evaluation Run。
 
 `release_gate_evidence`：
 
 - `id`, `tenant_id`, `gate_id` FK
-- `evidence_type`（RUN / SCORE / METRIC / GATE / COMPARE / POLICY / IMAGE）
-- `evidence_ref`, `evidence_hash`
+- `evidence_type`（RUN / SCORE / METRIC / RUN_GATE / COMPARE / POLICY / IMAGE / DEPLOYMENT）
+- `evidence_table`, `evidence_id`, `evidence_hash`
 - `created_at`
-- 唯一键 `(gate_id, evidence_type, evidence_ref)`
+- 唯一键 `(gate_id, evidence_type, evidence_table, evidence_id)`
 
 `quality_scorecards`：
 
 - `id`, `tenant_id`
 - `scope_key`, `environment`, `profile`
+- `deployment_id`, `image_digest`, `service_config_version`
 - `window_start`, `window_end`
 - `snapshot JSONB`
 - `source_run_ids JSONB`
@@ -138,12 +155,15 @@ Release Manager 消费判决 → 发布 / 阻断 / 风险接受审批
 `quality_approvals`：
 
 - `id`, `tenant_id`, `gate_id` FK
-- `actor`, `action`（APPROVE / REJECT / ACCEPT_RISK）
+- `actor`, `state`（PENDING / APPROVED / REJECTED / ACCEPTED_WITH_RISK）
 - `reason`, `evidence_hash`, `created_at`
 
 要求：
 
 - 全部子表使用 `(tenant_id, gate_id)` 复合外键。
+- `evidence_table` 必须是白名单表；服务层在写入前校验 `evidence_id` 与 `tenant_id` 在源表中真实存在。
+- `evidence_hash` 使用规范化 JSON 的 sha256，不含密钥字段。
+- 环境身份不可只靠 `environment` 字符串；必须同时有 `deployment_id`、`deployment_timestamp`、`image_digest` 与服务配置版本。
 - down 只删除 026 新增对象。
 - evidence_hash 使用规范化 JSON 的 sha256，不含密钥字段。
 

@@ -2,8 +2,8 @@
 
 > 类型：Plan（怎么做 / 分几步 / 验收），对应 `docs/plans/roadmap-agent-evaluation-2026-12-04.md` §3、
 > `docs/specs/spec-evaluation-integration-2026-12-04.md` 与 P0 Plan `docs/plans/plan-evaluation-integrity-p0-2026-12-04.md`。
-> 状态：**审计修复完成（本地审核通过），修复版真实环境验证待授权**。P1 实施放行条件见 §0.3。
-> 实现分支：`feat/evaluation-integration-2026-12-04` @ `2bcf0b89`（审计收尾；前一部署版 `c682731f`）。
+> 状态：**第二轮审计修复完成（本地审核通过），修复版真实环境验证待授权**。P1 实施放行条件见 §0.3。
+> 实现分支：`feat/evaluation-integration-2026-12-04` @ `df58a006`（第二轮审计收尾；前一部署版 `c682731f`）。
 > 阶段定位：P0 保证"一次评测的 PASS 有真实证据"；P1 让"多次评测可以持续比较 Agent 版本质量"。
 
 ## 0. 结论与边界
@@ -331,4 +331,20 @@ POST /evaluations  → 202 + run_id（立即返回）
 本地审核：专项 65/65，全量 `1294 passed / 34 skipped / 5 skill_live 外网超时（已忽略）`，ruff / 架构 / 前端门禁全绿。
 
 **待办：修复版真环境验证后，才能再次冻结 P1。** P2 Plan 已编制，但不得在 P1 修复版验证前开工。
+
+### 9.3 第二轮审计修复（2026-12-07，本地审核通过）
+
+| 问题 | 修复 |
+|---|---|
+| Baseline 切换在 autocommit 下先清旧失败会导致无基线 | `set_baseline()` 改为显式事务：先校验资格，再 `pg_advisory_xact_lock`，最后清旧/设新 |
+| Compare 只比较两边已有 Score 集合，共同缺失不可见 | Compare 从当前 golden 推导预期样本与应评分样本，要求两边样本集合、Score 集合、Metric 版本完全一致 |
+| Compare 无法识别重复/未关联 Score | 逐 Case Score 返回 `score_id` / `langfuse_score_id` / `persist_status`；Compare 校验重复与关联状态 |
+| Regression 启用但无 Baseline 时语义隐含 | `RegressionRule.baseline_required` 显式配置；Gate 输出 `regression_status`，要求 Baseline 但缺失时 INCONCLUSIVE |
+| 指纹回填 0 行仍继续执行 | Orchestrator 检查 `update_run_fingerprints()` 行数，0 行立即 Fail Closed |
+| 026 down 在跨租户 Baseline 情况下不可逆 | down 增加冲突预检，存在重复 active baseline 时拒绝回滚并给出明确错误 |
+| P2 Plan 状态与命名不严谨 | 修正 P0/P1 状态、分离 Release Gate 与 Approval、改用 `compare_result_id`、补充环境与部署身份 |
+
+本地审核：专项 68/68，全量 `1297 passed / 34 skipped / 5 skill_live 外网超时（已忽略）`，ruff / 架构 / 前端门禁全绿。
+
+**仍未完成：** 修复版真环境验证、真实 Baseline 切换失败回滚、真实 Candidate 退化触发 Regression FAIL、GitHub Actions 非 Evaluation 项（公开镜像文档门禁、HA schema）。
 
