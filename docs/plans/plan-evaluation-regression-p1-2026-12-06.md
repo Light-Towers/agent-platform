@@ -33,7 +33,7 @@
 
 P0 的真实环境证据已于 2026-12-07 闭环（P0 Plan §9.5：P1 实施放行 = YES）：
 
-1. 控制面集群基线完成；知识库依赖与 `192.168.100.9` 单独登记为环境债。
+1. 控制面集群基线完成；知识库依赖与 `<internal-host>` 单独登记为环境债。
 2. rev `c1ccd188` 完成构建 / 分发 / rollout，Pod `agent-platform-5dc98484c6-x7zmw`、digest `0314d6be...` 留档。
 3. 完整 15 条 golden E2E 完成：12 success + 3 skipped（`code_execution` 有副作用能力，Profile 排除），`route_accuracy=1.0`、`evidence_status=COMPLETE`、Gate=PASS。
 4. 023 存量预检与 024 隔离库 up/down / 跨租户 FK 校验全部通过。
@@ -309,7 +309,7 @@ POST /evaluations  → 202 + run_id（立即返回）
 | E2E 数据 | 15 样本：12 success + 3 skipped（`code_execution`）；12 Score / 1 Run Metric；`evidence_status=COMPLETE`；Gate=PASS |
 | baseline / compare | 同一 Run 设为 active baseline：`is_baseline=true`；`GET /evaluations/compare` 返回 `comparable=true`、`decision=PASS` |
 | 模型额度 | 只执行 1 次完整评测；没有为每次修复重复调用真实模型 |
-| 忽略项 | `skill_live_check` 连 `192.168.100.9:80` 超时按用户指示忽略；Milvus / 知识库依赖仍单独登记为环境债 |
+| 忽略项 | `skill_live_check` 连 `<internal-host>:80` 超时按用户指示忽略；Milvus / 知识库依赖仍单独登记为环境债 |
 
 **结论：P1 在 `c682731f` 完成首轮真环境验证。** 后续审计发现异步状态、Baseline 准入、Compare 结果混写等问题，已由 `2bcf0b89` 修复；修复版尚未重新部署验证。
 

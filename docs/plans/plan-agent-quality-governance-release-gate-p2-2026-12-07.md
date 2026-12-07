@@ -117,9 +117,9 @@ Release Manager 消费判决 → 发布 / 阻断 / 风险接受审批
 - 同步 Spec。
 - 不写代码。
 
-### P2-1 迁移 027：发布准入与评分卡数据模型
+### P2-1 迁移 028：发布准入与评分卡数据模型
 
-新增 `027_release_quality_governance.up/down.sql`。026 已用于 P1 审计修复，P2 不得占用。
+新增 `028_release_quality_governance.up/down.sql`。026 已用于 P1 审计修复，027 已用于 HA schema 修复，P2 不得占用。
 
 `release_gates`：
 
