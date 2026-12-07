@@ -53,7 +53,9 @@ def _new_id() -> str:
 
 
 def _dump(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return json.dumps(
+        value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str
+    )
 
 
 def _load(value: Any, default: Any) -> Any:
@@ -147,6 +149,13 @@ async def create_release_gate(**fields: Any) -> dict[str, Any]:
     )
     if existing is not None:
         return _row(existing, GATE_FIELDS)
+    conflict = await _fetchone(
+        "SELECT id FROM release_gates "
+        "WHERE tenant_id=%s AND release_id=%s AND profile=%s AND candidate_fingerprint<>%s LIMIT 1",
+        (tenant, release_id, profile, fingerprint),
+    )
+    if conflict is not None:
+        raise DataIntegrityError("release_id 已绑定另一份候选指纹；请新建 release_id")
 
     values = (
         fields.get("id") or _new_id(), tenant, release_id,
@@ -187,13 +196,35 @@ async def list_release_gates(
     return [_row(row, GATE_FIELDS) or {} for row in rows], int(total_row[0] if total_row else 0)
 
 
-async def add_evidence(
-    *, gate_id: str, tenant_id: str, evidence_type: str, evidence_table: str, evidence_id: str,
-    evidence_payload: Any,
-) -> dict[str, Any]:
+async def get_gate_result_id(*, run_id: str, tenant_id: str, result_type: str) -> str:
+    row = await _fetchone(
+        "SELECT id FROM evaluation_gate_results "
+        "WHERE run_id=%s AND tenant_id=%s AND result_type=%s ORDER BY created_at DESC LIMIT 1",
+        (run_id, tenant_id, result_type),
+    )
+    return str(row[0]) if row else ""
+
+
+async def load_evidence_payload(*, evidence_table: str, evidence_id: str, tenant_id: str) -> Any:
     if evidence_table not in EVIDENCE_TABLES:
         raise DataIntegrityError(f"evidence_table 不在白名单：{evidence_table}")
-    digest = canonical_hash(evidence_payload)
+    row = await _fetchone(
+        f"SELECT * FROM {evidence_table} WHERE id=%s AND tenant_id=%s",
+        (evidence_id, tenant_id),
+    )
+    if row is None:
+        raise DataIntegrityError(f"证据不存在或租户不匹配：{evidence_table}/{evidence_id}")
+    return list(row)
+
+
+async def add_evidence(
+    *, gate_id: str, tenant_id: str, evidence_type: str, evidence_table: str, evidence_id: str,
+    evidence_payload: Any = None,
+) -> dict[str, Any]:
+    payload = await load_evidence_payload(
+        evidence_table=evidence_table, evidence_id=evidence_id, tenant_id=tenant_id
+    )
+    digest = canonical_hash(payload)
     values = (
         _new_id(), tenant_id, gate_id, evidence_type, evidence_table, evidence_id,
         digest, datetime.now(timezone.utc),
@@ -217,6 +248,15 @@ async def decide_release_gate(*, gate_id: str, tenant_id: str) -> dict[str, Any]
     )
     if not evidence_rows:
         raise DataIntegrityError("release gate 缺少证据引用")
+    for evidence in evidence_rows:
+        typed = _row(evidence, EVIDENCE_FIELDS) or {}
+        payload = await load_evidence_payload(
+            evidence_table=str(typed.get("evidence_table") or ""),
+            evidence_id=str(typed.get("evidence_id") or ""),
+            tenant_id=tenant_id,
+        )
+        if canonical_hash(payload) != typed.get("evidence_hash"):
+            raise DataIntegrityError("证据 hash 与源记录不一致")
 
     run_gate = await _fetchone(
         "SELECT decision, result_detail FROM evaluation_gate_results "

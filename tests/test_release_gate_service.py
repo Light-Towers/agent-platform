@@ -79,11 +79,29 @@ def test_create_release_gate_is_idempotent(monkeypatch):
     assert "candidate_fingerprint" in pool.calls[0][0]
 
 
+def test_create_release_gate_rejects_fingerprint_conflict(monkeypatch):
+    pool = _FakePool(
+        responses=[_Cursor(row=None), _Cursor(row=("old-gate",))]
+    )
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+
+    with pytest.raises(service.DataIntegrityError, match="候选指纹"):
+        asyncio.run(
+            service.create_release_gate(
+                tenant_id="default", release_id="release-1",
+                candidate_run_id="run-2", candidate_fingerprint="fp-2",
+            )
+        )
+
+
 def test_decide_release_gate_takes_worst_of_run_gate_and_compare(monkeypatch):
+    source_row = _gate_row("PASS")
+    source_hash = service.canonical_hash(list(source_row))
     pool = _FakePool(
         responses=[
             _Cursor(row=_gate_row("PASS")),
-            _Cursor(rows=[("e1", "default", "gate-1", "RUN_GATE", "evaluation_gate_results", "run-1", "hash", None)]),
+            _Cursor(rows=[("e1", "default", "gate-1", "RUN_GATE", "evaluation_gate_results", "run-1", source_hash, None)]),
+            _Cursor(row=source_row),
             _Cursor(row=("FAIL", "{}")),
             _Cursor(row=("PASS", "{}")),
             _Cursor(rowcount=1),
@@ -95,6 +113,35 @@ def test_decide_release_gate_takes_worst_of_run_gate_and_compare(monkeypatch):
     result = asyncio.run(service.decide_release_gate(gate_id="gate-1", tenant_id="default"))
     assert result["decision"] == "FAIL"
     assert "compare=PASS" in result["reasons"]
+
+
+def test_add_evidence_rejects_missing_source_record(monkeypatch):
+    pool = _FakePool(row=None)
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+
+    with pytest.raises(service.DataIntegrityError, match="证据不存在"):
+        asyncio.run(
+            service.add_evidence(
+                gate_id="gate-1", tenant_id="default", evidence_type="RUN",
+                evidence_table="evaluation_runs", evidence_id="missing",
+            )
+        )
+
+
+def test_decide_rejects_evidence_hash_mismatch(monkeypatch):
+    source_row = _gate_row("PASS")
+    pool = _FakePool(
+        responses=[
+            _Cursor(row=_gate_row("PASS")),
+            _Cursor(rows=[("e1", "default", "gate-1", "RUN_GATE", "evaluation_gate_results", "run-1", "bad-hash", None)]),
+            _Cursor(row=source_row),
+        ]
+    )
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+
+    with pytest.raises(service.DataIntegrityError, match="hash"):
+        asyncio.run(service.decide_release_gate(gate_id="gate-1", tenant_id="default"))
+    assert len(pool.calls) == 3
 
 
 def test_approval_cannot_mark_non_pass_gate_approved(monkeypatch):

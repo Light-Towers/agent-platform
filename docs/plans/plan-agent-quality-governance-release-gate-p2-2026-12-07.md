@@ -305,7 +305,9 @@ P3 才回答：
 | API | `/quality/release-gates/*`、`/quality/scorecards`、`/quality/trends`、`/quality/environments/compare` 已注册 |
 | 前端 | 新增 `/quality` 页面：创建 Gate、Gate 列表、Scorecard、趋势 |
 | 开关 | `release_gate_enabled` 默认 False，部署态显式开启 |
-| 本地审核 | P2 专项 10/10；全量 `1308 passed / 34 skipped / 5 skill_live 外网超时（已忽略）`；ruff / 架构 / 公开镜像 / 前端门禁全绿 |
+| 证据完整性 | `add_evidence()` 校验证据表白名单、源记录存在性与租户归属；hash 按源记录规范化 JSON SHA-256 计算；判决前重新校验 hash |
+| CI/CD | `scripts/release_gate_check.py` 可作为流水线准入脚本；非 PASS 时返回非零退出码；不执行部署 |
+| 本地审核 | P2 专项 13/13；全量 `1311 passed / 34 skipped / 5 skill_live 外网超时（已忽略）`；ruff / 架构 / 公开镜像 / 前端门禁全绿 |
 
 **未做：** 修复版尚未部署，尚未执行 028 真 PG 迁移和 Release Gate 端到端真环境验证。
 
