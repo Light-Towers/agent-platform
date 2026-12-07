@@ -1,0 +1,126 @@
+"""P2 Release Gate 服务层守门：幂等、证据判决、审批状态分离。"""
+
+import asyncio
+import json
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+
+import pytest
+from agent_server.api import release_gate_service as service
+
+
+class _Cursor:
+    def __init__(self, row=None, rows=None, rowcount=1):
+        self.row = row
+        self.rows = rows or []
+        self.rowcount = rowcount
+
+    async def fetchone(self):
+        return self.row
+
+    async def fetchall(self):
+        return self.rows
+
+
+class _FakePool:
+    def __init__(self, *, row=None, rows=None, responses=None, rowcount=1):
+        self.row = row
+        self.rows = rows
+        self.responses = list(responses or [])
+        self.rowcount = rowcount
+        self.calls = []
+
+    @asynccontextmanager
+    async def connection(self):
+        yield self
+
+    async def execute(self, sql, params):
+        self.calls.append((sql, params))
+        if self.responses:
+            return self.responses.pop(0)
+        return _Cursor(self.row, self.rows, self.rowcount)
+
+
+def _gate_row(decision="FAIL", compare_result_id="cmp-1", reasons=None):
+    return (
+        "gate-1", "default", "release-1", "git", "sha256:img", "router_quality_profile",
+        "sha", "eval-v1", "run-1", "base-1", compare_result_id, "staging", "dep-1",
+        datetime.now(timezone.utc), "cfg-v1", "fp-1", decision,
+        json.dumps(reasons or [], ensure_ascii=False, sort_keys=True),
+        datetime.now(timezone.utc), datetime.now(timezone.utc),
+    )
+
+
+def _approval_row(state):
+    return (
+        "approval-1", "default", "gate-1", "admin", state, "reason", "hash",
+        datetime.now(timezone.utc),
+    )
+
+
+def test_canonical_hash_ignores_key_order_and_sensitive_fields():
+    left = service.canonical_hash({"b": 2, "a": 1, "api_key": "secret"})
+    right = service.canonical_hash({"a": 1, "b": 2, "token": "other"})
+    assert left == right
+    assert len(left) == 64
+
+
+def test_create_release_gate_is_idempotent(monkeypatch):
+    pool = _FakePool(row=_gate_row())
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+
+    gate = asyncio.run(
+        service.create_release_gate(
+            tenant_id="default", release_id="release-1", candidate_run_id="run-1"
+        )
+    )
+    assert gate["id"] == "gate-1"
+    assert len(pool.calls) == 1
+    assert "candidate_fingerprint" in pool.calls[0][0]
+
+
+def test_decide_release_gate_takes_worst_of_run_gate_and_compare(monkeypatch):
+    pool = _FakePool(
+        responses=[
+            _Cursor(row=_gate_row("PASS")),
+            _Cursor(rows=[("e1", "default", "gate-1", "RUN_GATE", "evaluation_gate_results", "run-1", "hash", None)]),
+            _Cursor(row=("FAIL", "{}")),
+            _Cursor(row=("PASS", "{}")),
+            _Cursor(rowcount=1),
+            _Cursor(row=_gate_row("FAIL", reasons=["candidate RUN_GATE=PASS", "compare=PASS"])),
+        ]
+    )
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+
+    result = asyncio.run(service.decide_release_gate(gate_id="gate-1", tenant_id="default"))
+    assert result["decision"] == "FAIL"
+    assert "compare=PASS" in result["reasons"]
+
+
+def test_approval_cannot_mark_non_pass_gate_approved(monkeypatch):
+    pool = _FakePool(row=_gate_row("FAIL"))
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+
+    with pytest.raises(service.DataIntegrityError):
+        asyncio.run(
+            service.record_approval(
+                gate_id="gate-1", tenant_id="default", actor="admin",
+                state="APPROVED", reason="",
+            )
+        )
+    assert len(pool.calls) == 1
+
+
+def test_risk_acceptance_is_separate_from_gate_decision(monkeypatch):
+    pool = _FakePool(
+        responses=[_Cursor(row=_gate_row("FAIL")), _Cursor(row=_approval_row("ACCEPTED_WITH_RISK"))]
+    )
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+
+    approval = asyncio.run(
+        service.record_approval(
+            gate_id="gate-1", tenant_id="default", actor="admin",
+            state="ACCEPTED_WITH_RISK", reason="known regression",
+        )
+    )
+    assert approval["state"] == "ACCEPTED_WITH_RISK"

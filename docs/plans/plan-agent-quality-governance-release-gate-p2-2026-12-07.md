@@ -4,7 +4,7 @@
 > `docs/plans/roadmap-agent-evaluation-2026-12-04.md` §4、P1 Plan
 > `docs/plans/plan-evaluation-regression-p1-2026-12-06.md` 与 P0 Plan
 > `docs/plans/plan-evaluation-integrity-p0-2026-12-04.md`。
-> 状态：**方案 v2，已按审计意见修订；未开工、未部署、不调用真实模型**。
+> 状态：**方案 v3，P2 实现完成（本地审核通过），真实环境验证待授权；未部署、不调用真实模型**。
 > 当前基线：P0 与 P1 均已完成并部署验证；P1 最终 rev `2dc09c4b`，Baseline 事务回滚、Regression FAIL、026/027 schema 真 PG 验证通过。P2 Plan v2 已编制，待评审冻结后实施。
 
 ## 0. 结论与边界
@@ -42,6 +42,7 @@ P2 产物是**发布准入判决与证据链**，不是自动发布器。
 | 回滚 | 本轮提供 Gate=FAIL 信号与证据包，不自动执行回滚 | Release Management 职责；避免越界 |
 | 分支 | 继续当前 `feat/evaluation-integration-2026-12-04`，按提交粒度回滚 | 与 P0/P1 一致 |
 | 开关 | `release_gate_enabled` 默认 False，部署态显式开启 | 发布准入默认不应静默生效 |
+| Release Gate 幂等键 | `(tenant_id, release_id, profile, candidate_fingerprint)`；相同键重复请求返回既有 Gate，不新建记录；若关键证据引用变化则 409 | CI/CD 重试不能制造重复发布准入记录，也不能静默改写既有判决 |
 
 ## 2. 现状基线
 
@@ -160,12 +161,11 @@ Release Manager 消费判决 → 发布 / 阻断 / 风险接受审批
 
 要求：
 
-- 全部子表使用 `(tenant_id, gate_id)` 复合外键。
+- `release_gate_evidence` / `quality_approvals` 使用 `(tenant_id, gate_id)` 复合外键；`quality_scorecards` 是租户级聚合快照，不带 `gate_id`，以 `(tenant_id, scope_key, environment, profile, window_start)` 唯一约束幂等。
 - `evidence_table` 必须是白名单表；服务层在写入前校验 `evidence_id` 与 `tenant_id` 在源表中真实存在。
-- `evidence_hash` 使用规范化 JSON 的 sha256，不含密钥字段。
+- `evidence_hash` 统一定义为：对证据对象做键排序、剔除密钥字段后的规范化 JSON 取 SHA-256。
 - 环境身份不可只靠 `environment` 字符串；必须同时有 `deployment_id`、`deployment_timestamp`、`image_digest` 与服务配置版本。
-- down 只删除 026 新增对象。
-- evidence_hash 使用规范化 JSON 的 sha256，不含密钥字段。
+- down 只回滚 028 本次新增对象，不影响 026/027。
 
 ### P2-2 服务层
 
@@ -221,7 +221,7 @@ CI 规则：
 
 | 验收项 | 通过标准 |
 |---|---|
-| 数据模型 | 026 up/down 正确；复合外键、唯一键、evidence hash 验证通过 |
+| 数据模型 | 028 up/down 正确；复合外键、唯一键、evidence hash 验证通过 |
 | 判决真实性 | 缺证据、不可比、未知 Profile 均不 PASS |
 | 人工审批 | 不能把 FAIL/INCONCLUSIVE/ERROR 改成 Gate PASS |
 | 风险接受 | 必须记录 actor / reason / evidence_hash，并在 Scorecard 标记 |
@@ -292,5 +292,21 @@ P2 结束时应能回答：
 P3 才回答：
 
 > 线上真实质量是否仍然满足？哪些线上问题应进入下一轮评测集？
+
+## 11. 实现记录（2026-12-07）
+
+| 项 | 状态 |
+|---|---|
+| P2-0 | 决策冻结完成；Plan v3 修正迁移编号、FK、hash 描述与幂等键 |
+| 迁移 028 | `release_gates`、`release_gate_evidence`、`quality_scorecards`、`quality_approvals` 已新增 |
+| 服务层 | `release_gate_service.py` 实现幂等创建、证据引用、Gate 判决、审批、Scorecard、趋势聚合 |
+| Gate 判决 | 只消费 P0/P1 的 `RUN_GATE` 与 `COMPARE` 结果；不重新评分；取更差判决 |
+| 审批状态 | `APPROVED` / `ACCEPTED_WITH_RISK` 与 Gate 判决分离；非 PASS 不得 APPROVED |
+| API | `/quality/release-gates/*`、`/quality/scorecards`、`/quality/trends`、`/quality/environments/compare` 已注册 |
+| 前端 | 新增 `/quality` 页面：创建 Gate、Gate 列表、Scorecard、趋势 |
+| 开关 | `release_gate_enabled` 默认 False，部署态显式开启 |
+| 本地审核 | P2 专项 10/10；全量 `1308 passed / 34 skipped / 5 skill_live 外网超时（已忽略）`；ruff / 架构 / 公开镜像 / 前端门禁全绿 |
+
+**未做：** 修复版尚未部署，尚未执行 028 真 PG 迁移和 Release Gate 端到端真环境验证。
 
 P2 不提前建设 P3 的在线反馈闭环。
