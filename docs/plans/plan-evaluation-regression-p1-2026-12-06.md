@@ -29,16 +29,16 @@
 - 任务级并发控制与调度（本轮仅有界并发，不做队列 / 取消重试策略）。
 - 新 Evaluator 接入（含 Safety Evaluator）。
 
-### 0.3 实施放行条件（硬约束）
+### 0.3 实施放行条件（已满足）
 
-P0 的真实环境证据尚未闭环（P0 Plan §9.5：P1 实施放行 = NO）。**本 Plan 允许编制与评审，但实施必须等 P0 放行**：
+P0 的真实环境证据已于 2026-12-07 闭环（P0 Plan §9.5：P1 实施放行 = YES）：
 
-1. 控制面集群基线通过（`probe_cluster.sh` 全绿，知识库依赖单独登记）。
-2. 当前 rev 完成构建 / 分发 / rollout，Pod 与 digest 有留档。
-3. 完整 15 条 golden E2E 通过且证据完整。
-4. 023 真存量兼容预检通过。
+1. 控制面集群基线完成；知识库依赖与 `192.168.100.9` 单独登记为环境债。
+2. rev `c1ccd188` 完成构建 / 分发 / rollout，Pod `agent-platform-5dc98484c6-x7zmw`、digest `0314d6be...` 留档。
+3. 完整 15 条 golden E2E 完成：12 success + 3 skipped（`code_execution` 有副作用能力，Profile 排除），`route_accuracy=1.0`、`evidence_status=COMPLETE`、Gate=PASS。
+4. 023 存量预检与 024 隔离库 up/down / 跨租户 FK 校验全部通过。
 
-以上任一不满足，不得按本 Plan 开工；也不得把 P0 基础问题顺延到 P1。
+实施前仍需确认本 Plan §1 P1-0 决策；不得把 P0 基础问题顺延到 P1。
 
 ## 1. P1-0：设计决策冻结（开工前）
 
