@@ -2,8 +2,8 @@
 
 > 类型：Plan（怎么做 / 分几步 / 验收），对应 `docs/plans/roadmap-agent-evaluation-2026-12-04.md` §3、
 > `docs/specs/spec-evaluation-integration-2026-12-04.md` 与 P0 Plan `docs/plans/plan-evaluation-integrity-p0-2026-12-04.md`。
-> 状态：**第二轮审计修复完成（本地审核通过），修复版真实环境验证待授权**。P1 实施放行条件见 §0.3。
-> 实现分支：`feat/evaluation-integration-2026-12-04` @ `df58a006`（第二轮审计收尾；前一部署版 `c682731f`）。
+> 状态：**完成并完成修复版真实环境验证；P1 冻结**。P1 实施放行条件见 §0.3。
+> 实现分支：`feat/evaluation-integration-2026-12-04` @ `2dc09c4b`（含两轮审计修复与 CI 修复）。
 > 阶段定位：P0 保证"一次评测的 PASS 有真实证据"；P1 让"多次评测可以持续比较 Agent 版本质量"。
 
 ## 0. 结论与边界
@@ -347,4 +347,21 @@ POST /evaluations  → 202 + run_id（立即返回）
 本地审核：专项 68/68，全量 `1297 passed / 34 skipped / 5 skill_live 外网超时（已忽略）`，ruff / 架构 / 前端门禁全绿。
 
 **仍未完成：** 修复版真环境验证、真实 Baseline 切换失败回滚、真实 Candidate 退化触发 Regression FAIL、GitHub Actions 非 Evaluation 项（公开镜像文档门禁、HA schema）。
+
+### 9.4 修复版真环境验证（2026-12-07）
+
+| 项 | 读数 |
+|---|---|
+| 部署 rev | `2dc09c4b9fb3579e0a4a97d5fd5679145f678366` |
+| 镜像 digest | `sha256:72e6a1b64ce0a502bf2f76645fadc2b1d4122497f53ba9ff4b74e14b630f33d4` |
+| Pod | `agent-platform-69bbd5795-l2rs8` Running/Ready |
+| 026 schema | `evaluation_gate_results.result_type` 存在；baseline 唯一索引含 `tenant_id` |
+| 027 schema | `episodic_memories.capability_names jsonb DEFAULT '[]'::jsonb` 存在 |
+| Baseline 事务 | 有效 baseline `72f14f407b624533adf9dca084f92606`；尝试用真实 `INCOMPLETE` Run `e2e-7c46d199` 切换失败后，旧 baseline 保持，结果 `ROLLED_BACK` |
+| Regression FAIL | Candidate `audit-regression-candidate`：`route_accuracy=0.667`、`evidence_status=COMPLETE`、自身 Gate=FAIL；compare `comparable=true`、`decision=FAIL`、`max_drop=0.05` |
+| 模型额度 | 回归验证使用 fake provider + degraded adapter；**未调用真实模型** |
+| 文档门禁 | `lint_public_mirror.py` 0 violation（1 个既有 WARN） |
+| skill_live | 内网主机超时按用户指示忽略 |
+
+**结论：P1 冻结。** 下一步进入 P2 Plan 评审冻结与实施准备。
 

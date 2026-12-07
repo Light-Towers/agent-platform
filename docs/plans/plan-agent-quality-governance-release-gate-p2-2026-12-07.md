@@ -5,7 +5,7 @@
 > `docs/plans/plan-evaluation-regression-p1-2026-12-06.md` 与 P0 Plan
 > `docs/plans/plan-evaluation-integrity-p0-2026-12-04.md`。
 > 状态：**方案 v2，已按审计意见修订；未开工、未部署、不调用真实模型**。
-> 当前基线：P0 已部署验证；P1 原始版（`c682731f`）已部署验证；P1 两轮审计修复（`2bcf0b89`、`90a994a2`、`df58a006`）已提交、本地审核通过，修复版真环境尚未重新验证。P2 方案已编制，尚未开工。
+> 当前基线：P0 与 P1 均已完成并部署验证；P1 最终 rev `2dc09c4b`，Baseline 事务回滚、Regression FAIL、026/027 schema 真 PG 验证通过。P2 Plan v2 已编制，待评审冻结后实施。
 
 ## 0. 结论与边界
 
