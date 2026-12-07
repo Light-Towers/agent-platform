@@ -392,8 +392,8 @@ uv run python scripts/lint_public_mirror.py    # exit 1（2 违规 + 1 WARN，�
 | Pod | `agent-platform-5dc98484c6-x7zmw` Running/Ready |
 | 024 真 PG | 隔离库 023 up → 024 up → 跨租户插入被拒 → 024 down → 023 存量可读，全部通过 |
 | 现网存量 | 10 runs / 76 cases / 8 scores / 9 gates；重复 Score 键 0、外部 Score ID 重复 0、租户错配 0 |
-| 全量测试 | `1274 passed / 34 skipped / 5 failed`，5 项均为 `skill_live_check` 连 `192.168.100.9:80` 超时（既有环境债） |
+| 全量测试 | `1274 passed / 34 skipped / 5 failed`，5 项均为 `skill_live_check` 连 `<internal-host>:80` 超时（既有环境债） |
 | 完整 golden E2E | `e2e-ed0e6d22`，15 条样本：12 success + 3 skipped（`code_execution` 有副作用能力，Profile 明确排除），12 Score / 12 Trace / 1 Run Metric，`route_accuracy=1.0`，`evidence_status=COMPLETE`，Gate=PASS |
 | 门禁 | ruff / 架构 / 前端 lint / typecheck / 三前端门禁全绿 |
 
-剩余环境债（知识库依赖、`192.168.100.9`）单独登记，不阻塞 P0 结果可信性。
+剩余环境债（知识库依赖、`<internal-host>`）单独登记，不阻塞 P0 结果可信性。
