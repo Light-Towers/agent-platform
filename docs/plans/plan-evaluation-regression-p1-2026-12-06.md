@@ -2,8 +2,8 @@
 
 > 类型：Plan（怎么做 / 分几步 / 验收），对应 `docs/plans/roadmap-agent-evaluation-2026-12-04.md` §3、
 > `docs/specs/spec-evaluation-integration-2026-12-04.md` 与 P0 Plan `docs/plans/plan-evaluation-integrity-p0-2026-12-04.md`。
-> 状态：**方案 v1；范围决策已确认（§0.2），P1-0 细项决策待评审冻结；未开工**。P1 实施放行条件见 §0.3。
-> 基线分支：`feat/evaluation-integration-2026-12-04` @ `1f67a707`（P0 证据已落地到文档，但真实环境放行仍为 NO）。
+> 状态：**实现完成（本地审核通过），真实环境验证待用户授权**。P1 实施放行条件见 §0.3。
+> 实现分支：`feat/evaluation-integration-2026-12-04` @ `355732a4f272163aa3d4075efc8919b516192c75`（P0 已放行）。
 > 阶段定位：P0 保证"一次评测的 PASS 有真实证据"；P1 让"多次评测可以持续比较 Agent 版本质量"。
 
 ## 0. 结论与边界
@@ -284,3 +284,18 @@ POST /evaluations  → 202 + run_id（立即返回）
 - 新 Evaluator 接入（含完整 Safety Evaluator）——`full_agent_profile` 只保留配置位。
 - 版本注册表 / 版本提升审批流——P2 候选。
 - 把 P0 未闭环的真实环境证据顺延到 P1。
+
+## 9. 实现记录（2026-12-07）
+
+| 项 | 状态 |
+|---|---|
+| 迁移 025 | 已新增：版本字段、baseline 部分唯一索引、取消/超时字段；静态守门测试绿 |
+| 服务层 | 已实现 `set_baseline` / `get_baseline` / `request_cancel` / `is_cancel_requested` / `mark_orphan_runs` / `list_case_scores` |
+| Profile 配置化 | `GatePolicy.profiles` + `eval/gate_policy.json` 两 Profile；未知 Profile Fail Closed |
+| Baseline Regression | `GET /evaluations/compare` 接 `paired_regression()`，不可比 → INCONCLUSIVE；候选 Run 自动取 baseline 证据 |
+| 真异步 | `POST /evaluations` 立即返回 202 + run_id；`asyncio.Task` 注册表 + `Semaphore`；状态机含 PREPARING/RUNNING/SCORING/TIMEOUT/CANCELLED |
+| API | 新增 compare / baseline / cancel；cases 支持 `case_status` 筛选；写端点仍受 `evaluation.view` 保护 |
+| 前端 | 创建表单、轮询、失败筛选、设为基线、取消、对比页接真后端 |
+| 本地审核 | ruff / 架构 / 前端 lint / typecheck / 三前端门禁全绿；专项 57/57；全量 1286 passed / 34 skipped / 5 skill_live 外网超时 |
+
+**真实环境验证未执行**（按用户要求：先由用户审核改动，再决定是否验证；避免免费额度模型 key 被重复消耗）。
