@@ -337,6 +337,9 @@ def test_set_baseline_switches_old_and_sets_new_in_transaction(monkeypatch):
     assert "is_baseline=false" in pool.calls[0][0]
     assert "is_baseline=true" in pool.calls[1][0]
     assert "evidence_status='COMPLETE'" in pool.calls[1][0]
+    assert "run_status='COMPLETED'" in pool.calls[1][0]
+    assert "result_type" in pool.calls[1][0]
+    assert "='PASS'" in pool.calls[1][0]
 
 
 def test_request_cancel_and_orphan_marking_use_status_guard(monkeypatch):
@@ -359,3 +362,41 @@ def test_list_case_scores_maps_rows(monkeypatch):
     assert rows == [
         {"case_id": "1", "name": "route_accuracy", "value": 1.0, "metric_version": "v1"}
     ]
+
+
+def test_update_run_fingerprints_writes_server_fields(monkeypatch):
+    pool = _FakePool(rowcount=1)
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+
+    updated = asyncio.run(
+        service.update_run_fingerprints(
+            run_id="run-1",
+            tenant_id="admin",
+            config_fingerprint="fp",
+            policy_version="1",
+            policy_hash="hash",
+            evaluator_config_version="eval-v1",
+            evaluator_version="route-exact-match.v1",
+            agent_version="git-rev",
+            image_digest="sha256:abc",
+        )
+    )
+    assert updated == 1
+    sql, args = pool.calls[0]
+    assert "config_fingerprint=%s" in sql
+    assert "evaluator_version=%s" in sql
+    assert "fp" in args and "hash" in args and "sha256:abc" in args
+
+
+def test_get_gate_reads_only_run_gate(monkeypatch):
+    pool = _FakePool(
+        row=("g1", "admin", "run-1", "1", "PASS", "{}", None, "RUN_GATE")
+    )
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+
+    gate = asyncio.run(service.get_gate(run_id="run-1", tenant_id="admin"))
+    assert gate["decision"] == "PASS"
+    assert gate["result_type"] == "RUN_GATE"
+    sql, args = pool.calls[0]
+    assert "result_type=%s" in sql
+    assert service.RUN_GATE in args

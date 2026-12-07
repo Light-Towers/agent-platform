@@ -267,6 +267,17 @@ class EvaluationOrchestrator:
                 **snap,
             )
         else:
+            await svc.update_run_fingerprints(
+                run_id=spec.run_id,
+                tenant_id=spec.tenant_id,
+                config_fingerprint=fps["run_fingerprint"],
+                policy_version=policy.version,
+                policy_hash=policy_hash,
+                evaluator_config_version=EVALUATOR_CONFIG_VERSION,
+                evaluator_version=spec.evaluator_version,
+                agent_version=spec.agent_version or spec.git_commit,
+                image_digest=spec.image_digest,
+            )
             await svc.update_run_status(
                 spec.run_id, "PREPARING", tenant_id=spec.tenant_id
             )
