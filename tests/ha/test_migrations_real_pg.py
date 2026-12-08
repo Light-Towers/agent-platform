@@ -246,6 +246,33 @@ async def test_v31_down_up_is_idempotent_on_real_pg(scratch_pool):
             ("release-row-a", "tenant-a", "release-a", "artifact-a", "staging", "gate-a", "DRAFT"),
         )
         await conn.execute(
+            "INSERT INTO release_deployments "
+            "(id, tenant_id, release_id, deployment_id, kind, environment) "
+            "VALUES (%s,%s,%s,%s,%s,%s)",
+            ("dep-a", "tenant-a", "release-row-a", "dep-deploy", "DEPLOY", "staging"),
+        )
+        await conn.execute(
+            "INSERT INTO release_deployments "
+            "(id, tenant_id, release_id, deployment_id, kind, environment) "
+            "VALUES (%s,%s,%s,%s,%s,%s)",
+            ("dep-b", "tenant-a", "release-row-a", "dep-rollback", "ROLLBACK", "staging"),
+        )
+        from psycopg.errors import ForeignKeyViolation
+        with pytest.raises(ForeignKeyViolation):
+            await conn.execute(
+                "INSERT INTO release_deployments "
+                "(id, tenant_id, release_id, deployment_id, kind, environment) "
+                "VALUES (%s,%s,%s,%s,%s,%s)",
+                ("dep-bad-env", "tenant-a", "release-row-a", "dep-bad-env", "DEPLOY", "production"),
+            )
+        with pytest.raises(ForeignKeyViolation):
+            await conn.execute(
+                "INSERT INTO release_deployments "
+                "(id, tenant_id, release_id, deployment_id, kind, environment) "
+                "VALUES (%s,%s,%s,%s,%s,%s)",
+                ("dep-bad-release", "tenant-a", "missing-release", "dep-bad-release", "DEPLOY", "staging"),
+            )
+        await conn.execute(
             "INSERT INTO release_audit_events "
             "(id, tenant_id, release_id, environment, event_type, payload_hash) "
             "VALUES (%s,%s,%s,%s,%s,%s)",
@@ -253,37 +280,33 @@ async def test_v31_down_up_is_idempotent_on_real_pg(scratch_pool):
         )
 
 
-async def test_v31_concurrent_create_is_idempotent_on_real_pg(scratch_pool):
-    """真 PG 并发创建：相同幂等键只产生一个 Release / Artifact。"""
+async def test_v31_concurrent_create_is_idempotent_on_real_pg(scratch_pool, monkeypatch):
+    """真 PG 并发创建：直接调用 create_release 服务，验证服务级幂等。"""
     from agent_runtime.migrations import runner
+    from agent_server.api import release_gate_service as gate_service
+    from agent_server.api import release_service as service
 
     await runner.run_migrations(scratch_pool)
+    monkeypatch.setattr(service, "get_pool", lambda: scratch_pool)
+    monkeypatch.setattr(gate_service, "get_pool", lambda: scratch_pool)
 
-    async def create_once() -> None:
-        async with scratch_pool.connection() as conn:
-            async with conn.transaction():
-                await conn.execute(
-                    "SELECT pg_advisory_xact_lock(hashtext(%s))",
-                    ("release-create:tenant-a:release-concurrent:staging",),
-                )
-                await conn.execute(
-                    "INSERT INTO release_artifacts "
-                    "(id, tenant_id, release_id, artifact_hash) VALUES (%s,%s,%s,%s) "
-                    "ON CONFLICT (tenant_id, release_id, artifact_hash) DO NOTHING",
-                    ("artifact-concurrent", "tenant-a", "release-concurrent", "hash-concurrent"),
-                )
-                await conn.execute(
-                    "INSERT INTO releases "
-                    "(id, tenant_id, release_id, artifact_id, environment, gate_id, status) "
-                    "VALUES (%s,%s,%s,%s,%s,%s,%s) "
-                    "ON CONFLICT (tenant_id, release_id, environment) DO NOTHING",
-                    (
-                        "release-concurrent-row", "tenant-a", "release-concurrent",
-                        "artifact-concurrent", "staging", "gate-concurrent", "DRAFT",
-                    ),
-                )
+    async with scratch_pool.connection() as conn:
+        await conn.execute(
+            "INSERT INTO release_gates "
+            "(id, tenant_id, release_id, profile, candidate_fingerprint, decision) "
+            "VALUES (%s,%s,%s,%s,%s,%s)",
+            ("gate-concurrent", "tenant-a", "gate-release", "router_quality_profile", "fp-concurrent", "PASS"),
+        )
 
-    await asyncio.gather(create_once(), create_once())
+    base = dict(
+        tenant_id="tenant-a", release_id="release-concurrent", environment="staging",
+        gate_id="gate-concurrent", git_rev="git", image_digest="sha256:img",
+        config_version="cfg-v1", source="test", actor="tester",
+    )
+    results = await asyncio.gather(
+        service.create_release(**base), service.create_release(**base)
+    )
+    assert results[0]["id"] == results[1]["id"]
 
     async with scratch_pool.connection() as conn:
         releases = await (await conn.execute(
@@ -294,8 +317,24 @@ async def test_v31_concurrent_create_is_idempotent_on_real_pg(scratch_pool):
             "SELECT COUNT(*) FROM release_artifacts WHERE tenant_id=%s AND release_id=%s",
             ("tenant-a", "release-concurrent"),
         )).fetchone()
+        audits = await (await conn.execute(
+            "SELECT COUNT(*) FROM release_audit_events "
+            "WHERE tenant_id=%s AND release_id=%s AND event_type='RELEASE_CREATED'",
+            ("tenant-a", results[0]["id"]),
+        )).fetchone()
         assert releases[0] == 1
         assert artifacts[0] == 1
+        assert audits[0] == 1
+
+    with pytest.raises(service.DataIntegrityError):
+        await service.create_release(**{**base, "git_rev": "different-git"})
+
+    async with scratch_pool.connection() as conn:
+        artifacts_after = await (await conn.execute(
+            "SELECT COUNT(*) FROM release_artifacts WHERE tenant_id=%s AND release_id=%s",
+            ("tenant-a", "release-concurrent"),
+        )).fetchone()
+        assert artifacts_after[0] == 1
 
 
 async def test_checksum_detects_drift_on_real_pg(scratch_pool):

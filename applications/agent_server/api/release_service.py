@@ -35,6 +35,7 @@ AUDIT_FIELDS = (
     "id", "tenant_id", "release_id", "environment", "event_type", "actor",
     "payload_hash", "created_at",
 )
+VALIDATABLE_STATES = frozenset({"DRAFT", "BLOCKED", "READY"})
 
 
 class DataIntegrityError(RuntimeError):
@@ -336,6 +337,10 @@ async def validate_release(*, release_id: str, tenant_id: str, actor: str) -> di
             release = _row(row, RELEASE_FIELDS)
             if release is None:
                 raise DataIntegrityError("Release 不存在")
+            if release["status"] not in VALIDATABLE_STATES:
+                raise DataIntegrityError(
+                    f"当前状态 {release['status']} 不允许重新 Validate"
+                )
             gate = await _get_gate_for_update(
                 gate_id=release["gate_id"], tenant_id=tenant_id, conn=conn
             )

@@ -3,7 +3,7 @@
 > 类型：Plan（做什么 / 边界 / 验收），对应
 > `docs/plans/roadmap-agent-evaluation-2026-12-04.md` 与 P2 Spec
 > `docs/specs/spec-agent-quality-governance-2026-12-07.md`。
-> 状态：**Final Hardening 完成本地审核、CI 与真环境 E2E 复核；P3 正式冻结**。
+> 状态：**Final Hardening 2 完成本地审核；旧冻结证据作废，待 CI / 真 PG 复核后重新冻结**。
 > 实施前提已满足：**P2 Freeze Evidence 已完成**（rev `7542cc04`，Final Audit 2 CI / 真 PG / E2E 通过）。
 
 ## 0. 结论与边界
@@ -402,4 +402,15 @@ CI：`d0180c0a` 的 agent-platform-ci / ha / ha-assembly 三条工作流均成�
 | Validate 返回 | 返回提交后的 READY 状态，不再返回旧 DRAFT |
 | 模型额度 | 未调用真实模型 |
 
-**结论：P3 Release Management 正式冻结。** P4 在线质量反馈仍需单独 Plan，不在本阶段开工。
+**阶段性结论：** 当时完成冻结；后续审核发现 Validate 可重置终态，冻结作废。
+
+## 20. Final Hardening 2（2026-12-08）
+
+| 优先级 | 问题 | 修复 |
+|---|---|---|
+| P1 | Validate 可将 DEPLOYED / ROLLED_BACK 等终态重置为 READY | 限制只允许 `DRAFT` / `BLOCKED` / `READY` 重新 Validate；其他状态拒绝 |
+| P2 | 真 PG 并发测试未调用真实 Service | HA 真 PG 测试改为并发调用 `service.create_release()`，校验单 Release / 单 Artifact / 单 Audit，并验证不同 Artifact 冲突 |
+| P2 | 031 Down/Up 未覆盖 deployment 写入 | 补 DEPLOY / ROLLBACK 插入、错误 environment / release_id 外键拒绝 |
+| P2 | 终态矩阵 | 补 AUTHORIZED / DEPLOYING / DEPLOYED / FAILED / ROLLING_BACK / ROLLED_BACK / CANCELLED 的 Validate 拒绝测试 |
+
+本地审核：专项 18 passed / 7 skipped（HA 真 PG 由 CI 覆盖）；全量 `1350 passed / 37 skipped / 5 skill_live 外网超时（已忽略）`；ruff / 架构 / 迁移静态门禁全绿。等待新 CI 真 PG 验证后重新冻结。

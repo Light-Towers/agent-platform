@@ -183,6 +183,23 @@ def test_duplicate_conflicting_deployment_result_rejected(monkeypatch):
         )
 
 
+@pytest.mark.parametrize(
+    "status",
+    ["AUTHORIZED", "DEPLOYING", "DEPLOYED", "FAILED", "ROLLING_BACK", "ROLLED_BACK", "CANCELLED"],
+)
+def test_validate_release_rejects_non_validatable_states(monkeypatch, status):
+    pool = _FakePool(row=_release_row(status))
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+
+    with pytest.raises(service.DataIntegrityError, match="不允许重新 Validate"):
+        asyncio.run(
+            service.validate_release(
+                release_id="release-row-1", tenant_id="default", actor="admin"
+            )
+        )
+    assert len(pool.calls) == 1
+
+
 def test_validate_release_ready_when_gate_pass_and_approval(monkeypatch):
     pool = _FakePool(
         responses=[
