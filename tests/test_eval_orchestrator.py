@@ -114,7 +114,7 @@ class _Service:
         if self.runs:
             self.runs[-1]["metadata_snapshot"] = metadata_snapshot
 
-    async def update_run_external_ids(self, run_id, *, experiment_id, experiment_url):
+    async def update_run_external_ids(self, run_id, *, experiment_id, experiment_url, tenant_id=None):
         if self.runs:
             self.runs[-1]["langfuse_experiment_id"] = experiment_id
             self.runs[-1]["langfuse_experiment_url"] = experiment_url

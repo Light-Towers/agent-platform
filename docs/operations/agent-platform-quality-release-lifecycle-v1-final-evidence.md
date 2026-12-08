@@ -124,7 +124,7 @@ validated_status: READY
 - P4 在线质量反馈未立项。
 - 生产 CI/CD 签名回调、nonce 防重放未实现；P3 为 manual-only callback。
 - Audit 为 append-only 业务审计，不是防篡改 Hash Chain。
-- P0 证据冻结覆盖 Score / Run Metric；Run Metadata / Forensic Snapshot 未做 DB 级不可变。
+- P0 证据写入已在服务层对 Score / Run Metric / Case / Metadata / Evidence Status / External IDs / Fingerprints 做事务内 Run 行锁；DB 级 trigger 不可变仍未实现。
 - Evaluation Worker 已实现 worker_id / lease_until / heartbeat_at 租约与过期回收；全局并发上限仍是单进程 semaphore，不是集群级配额。
 
 ## 7. 最终结论

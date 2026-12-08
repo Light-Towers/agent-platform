@@ -233,21 +233,25 @@ async def update_run_fingerprints(
     image_digest: str = "",
 ) -> int:
     """异步路径回填服务端指纹；字段与同步 create_run 路径保持一致。"""
-    return await _execute_rowcount(
-        """
-        UPDATE evaluation_runs
-        SET config_fingerprint=%s, policy_version=%s, policy_hash=%s,
-            evaluator_config_version=%s, evaluator_version=%s,
-            agent_version=CASE WHEN %s='' THEN agent_version ELSE %s END,
-            image_digest=CASE WHEN %s='' THEN image_digest ELSE %s END
-        WHERE id=%s AND tenant_id=%s
-        """,
-        (
-            config_fingerprint, policy_version, policy_hash, evaluator_config_version,
-            evaluator_version, agent_version, agent_version, image_digest, image_digest,
-            run_id, tenant_id,
-        ),
-    )
+    async with _pool().connection() as conn:
+        async with conn.transaction():
+            await _assert_run_writable_conn(conn, run_id=run_id, tenant_id=tenant_id)
+            cursor = await conn.execute(
+                """
+                UPDATE evaluation_runs
+                SET config_fingerprint=%s, policy_version=%s, policy_hash=%s,
+                    evaluator_config_version=%s, evaluator_version=%s,
+                    agent_version=CASE WHEN %s='' THEN agent_version ELSE %s END,
+                    image_digest=CASE WHEN %s='' THEN image_digest ELSE %s END
+                WHERE id=%s AND tenant_id=%s
+                """,
+                (
+                    config_fingerprint, policy_version, policy_hash, evaluator_config_version,
+                    evaluator_version, agent_version, agent_version, image_digest, image_digest,
+                    run_id, tenant_id,
+                ),
+            )
+            return int(cursor.rowcount or 0)
 
 
 async def request_cancel(*, run_id: str, tenant_id: str) -> int:
@@ -403,13 +407,18 @@ async def list_case_scores(*, run_id: str, tenant_id: str) -> list[dict[str, Any
 async def update_run_metadata(
     run_id: str, metadata_snapshot: dict[str, Any], *, tenant_id: str | None = None
 ) -> int:
-    await _assert_score_writable(run_id=run_id, tenant_id=str(tenant_id or ""))
-    sql = "UPDATE evaluation_runs SET metadata_snapshot=%s WHERE id=%s"
-    params: tuple[Any, ...] = (_dump(metadata_snapshot), run_id)
-    if tenant_id is not None:
-        sql += " AND tenant_id=%s"
-        params += (tenant_id,)
-    return await _execute_rowcount(sql, params)
+    async with _pool().connection() as conn:
+        async with conn.transaction():
+            await _assert_run_writable_conn(
+                conn, run_id=run_id, tenant_id=str(tenant_id or "")
+            )
+            sql = "UPDATE evaluation_runs SET metadata_snapshot=%s WHERE id=%s"
+            params: tuple[Any, ...] = (_dump(metadata_snapshot), run_id)
+            if tenant_id is not None:
+                sql += " AND tenant_id=%s"
+                params += (tenant_id,)
+            cursor = await conn.execute(sql, params)
+            return int(cursor.rowcount or 0)
 
 
 async def update_run_external_ids(
@@ -417,11 +426,22 @@ async def update_run_external_ids(
     *,
     experiment_id: str,
     experiment_url: str,
+    tenant_id: str | None = None,
 ) -> None:
-    await _execute(
-        "UPDATE evaluation_runs SET langfuse_experiment_id=%s, langfuse_experiment_url=%s WHERE id=%s",
-        (experiment_id, experiment_url, run_id),
-    )
+    async with _pool().connection() as conn:
+        async with conn.transaction():
+            await _assert_run_writable_conn(
+                conn, run_id=run_id, tenant_id=str(tenant_id or "")
+            )
+            sql = (
+                "UPDATE evaluation_runs SET langfuse_experiment_id=%s, "
+                "langfuse_experiment_url=%s WHERE id=%s"
+            )
+            params: tuple[Any, ...] = (experiment_id, experiment_url, run_id)
+            if tenant_id is not None:
+                sql += " AND tenant_id=%s"
+                params += (tenant_id,)
+            await conn.execute(sql, params)
 
 
 async def update_evidence_status(
@@ -430,12 +450,18 @@ async def update_evidence_status(
     """独立更新证据完整性状态；返回实际更新行数（0 = run_id/tenant 不匹配）。"""
     if status not in _EVIDENCE_STATUSES:
         raise DataIntegrityError(f"未知 evidence_status：{status!r}")
-    sql = "UPDATE evaluation_runs SET evidence_status=%s WHERE id=%s"
-    params: tuple[Any, ...] = (status, run_id)
-    if tenant_id is not None:
-        sql += " AND tenant_id=%s"
-        params += (tenant_id,)
-    return await _execute_rowcount(sql, params)
+    async with _pool().connection() as conn:
+        async with conn.transaction():
+            await _assert_run_writable_conn(
+                conn, run_id=run_id, tenant_id=str(tenant_id or "")
+            )
+            sql = "UPDATE evaluation_runs SET evidence_status=%s WHERE id=%s"
+            params: tuple[Any, ...] = (status, run_id)
+            if tenant_id is not None:
+                sql += " AND tenant_id=%s"
+                params += (tenant_id,)
+            cursor = await conn.execute(sql, params)
+            return int(cursor.rowcount or 0)
 
 
 async def link_langfuse_ids(
@@ -516,17 +542,39 @@ async def create_case(**fields: Any) -> dict[str, Any]:
     )
     columns = ", ".join(_CASE_FIELDS)
     placeholders = ", ".join(["%s"] * len(values))
-    row = await _fetchone(f"INSERT INTO evaluation_cases ({columns}) VALUES ({placeholders}) RETURNING *", values)
+    async with _pool().connection() as conn:
+        async with conn.transaction():
+            await _assert_run_writable_conn(
+                conn,
+                run_id=str(fields.get("run_id") or ""),
+                tenant_id=str(fields.get("tenant_id", "") or ""),
+            )
+            cursor = await conn.execute(
+                f"INSERT INTO evaluation_cases ({columns}) VALUES ({placeholders}) RETURNING *",
+                values,
+            )
+            row = await cursor.fetchone()
     return _row(row, _CASE_FIELDS) or {"id": values[0]}
 
 
-async def _assert_score_writable(*, run_id: str, tenant_id: str) -> None:
-    row = await _fetchone(
-        "SELECT run_status FROM evaluation_runs WHERE id=%s AND tenant_id=%s",
-        (run_id, tenant_id),
-    )
+async def _assert_run_writable_conn(conn: Any, *, run_id: str, tenant_id: str) -> None:
+    sql = "SELECT run_status FROM evaluation_runs WHERE id=%s"
+    params: tuple[Any, ...] = (run_id,)
+    if tenant_id:
+        sql += " AND tenant_id=%s"
+        params += (tenant_id,)
+    cursor = await conn.execute(sql + " FOR UPDATE", params)
+    row = await cursor.fetchone()
     if row is not None and str(row[0] or "") in _TERMINAL_RUN_STATUSES:
-        raise DataIntegrityError("终态 Run 不允许写入或修改 Score")
+        raise DataIntegrityError("终态 Run 不允许写入或修改证据")
+
+
+async def _assert_score_writable(*, run_id: str, tenant_id: str) -> None:
+    async with _pool().connection() as owned:
+        async with owned.transaction():
+            await _assert_run_writable_conn(
+                owned, run_id=run_id, tenant_id=tenant_id
+            )
 
 
 async def record_score(**fields: Any) -> None:
@@ -535,10 +583,6 @@ async def record_score(**fields: Any) -> None:
     name = _nonempty(fields.get("name"), "name")
     metric_version = fields.get("metric_version") or "v1"
     _nonempty(metric_version, "metric_version")
-    await _assert_score_writable(
-        run_id=str(fields.get("run_id") or ""),
-        tenant_id=str(fields.get("tenant_id", "") or ""),
-    )
     values = (
         fields.get("id") or new_id(),
         _nonempty(fields.get("run_id"), "run_id"),
@@ -554,29 +598,32 @@ async def record_score(**fields: Any) -> None:
         fields.get("persist_status", "PENDING"),
         _dump(fields.get("metadata")),
     )
-    await _execute(
-        """
-        INSERT INTO evaluation_scores
-            (id, run_id, case_id, tenant_id, name, value, metric_version, evaluator_config_version,
-             langfuse_score_id, score_id, scored_at, persist_status, metadata)
-        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,COALESCE(%s, now()),%s,%s)
-        ON CONFLICT (run_id, case_id, name, metric_version) DO UPDATE SET
-            value=EXCLUDED.value, persist_status=EXCLUDED.persist_status,
-            metadata=EXCLUDED.metadata, langfuse_score_id=EXCLUDED.langfuse_score_id,
-            evaluator_config_version=EXCLUDED.evaluator_config_version
-        """,
-        values,
-    )
+    async with _pool().connection() as conn:
+        async with conn.transaction():
+            await _assert_run_writable_conn(
+                conn,
+                run_id=str(fields.get("run_id") or ""),
+                tenant_id=str(fields.get("tenant_id", "") or ""),
+            )
+            await conn.execute(
+                """
+                INSERT INTO evaluation_scores
+                    (id, run_id, case_id, tenant_id, name, value, metric_version, evaluator_config_version,
+                     langfuse_score_id, score_id, scored_at, persist_status, metadata)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,COALESCE(%s, now()),%s,%s)
+                ON CONFLICT (run_id, case_id, name, metric_version) DO UPDATE SET
+                    value=EXCLUDED.value, persist_status=EXCLUDED.persist_status,
+                    metadata=EXCLUDED.metadata, langfuse_score_id=EXCLUDED.langfuse_score_id,
+                    evaluator_config_version=EXCLUDED.evaluator_config_version
+                """,
+                values,
+            )
 
 
 async def create_run_metric(**fields: Any) -> dict[str, Any]:
     """写 Run 级汇总指标（无 case_id）；非法数值/负样本数/空名称一律拒绝。"""
     name = _nonempty(fields.get("name"), "name")
     metric_version = _nonempty(fields.get("metric_version") or "v1", "metric_version")
-    await _assert_score_writable(
-        run_id=str(fields.get("run_id") or ""),
-        tenant_id=str(fields.get("tenant_id", "") or ""),
-    )
     sample_count = fields.get("sample_count", 0)
     if isinstance(sample_count, bool) or not isinstance(sample_count, int) or sample_count < 0:
         raise DataIntegrityError(f"sample_count 必须为非负整数：{sample_count!r}")
@@ -594,17 +641,25 @@ async def create_run_metric(**fields: Any) -> dict[str, Any]:
     )
     columns = ", ".join(_METRIC_FIELDS)
     placeholders = ", ".join(["%s"] * len(values))
-    row = await _fetchone(
-        f"""
-        INSERT INTO evaluation_run_metrics ({columns}) VALUES ({placeholders})
-        ON CONFLICT (run_id, name, metric_version) DO UPDATE SET
-            aggregate_value=EXCLUDED.aggregate_value, sample_count=EXCLUDED.sample_count,
-            evaluator_config_version=EXCLUDED.evaluator_config_version,
-            statistics=EXCLUDED.statistics
-        RETURNING *
-        """,
-        values,
-    )
+    async with _pool().connection() as conn:
+        async with conn.transaction():
+            await _assert_run_writable_conn(
+                conn,
+                run_id=str(fields.get("run_id") or ""),
+                tenant_id=str(fields.get("tenant_id", "") or ""),
+            )
+            cursor = await conn.execute(
+                f"""
+                INSERT INTO evaluation_run_metrics ({columns}) VALUES ({placeholders})
+                ON CONFLICT (run_id, name, metric_version) DO UPDATE SET
+                    aggregate_value=EXCLUDED.aggregate_value, sample_count=EXCLUDED.sample_count,
+                    evaluator_config_version=EXCLUDED.evaluator_config_version,
+                    statistics=EXCLUDED.statistics
+                RETURNING *
+                """,
+                values,
+            )
+            row = await cursor.fetchone()
     return _row(row, _METRIC_FIELDS) or {"id": values[0], "name": name}
 
 
