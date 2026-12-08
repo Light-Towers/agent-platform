@@ -134,7 +134,7 @@ async def record_deployment_result(
     release_id: str,
     req: ReleaseDeploymentResultRequest,
     _auth=Depends(verify_api_key),
-    _feature=Depends(require_feature("release.deploy")),
+    _feature=Depends(require_feature("release.deployment_callback")),
 ):
     _require_enabled()
     try:
@@ -166,7 +166,7 @@ async def record_rollback_result(
     release_id: str,
     req: ReleaseDeploymentResultRequest,
     _auth=Depends(verify_api_key),
-    _feature=Depends(require_feature("release.rollback")),
+    _feature=Depends(require_feature("release.deployment_callback")),
 ):
     _require_enabled()
     try:

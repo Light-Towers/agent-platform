@@ -56,6 +56,7 @@ _MATRIX = {
     "release.view": (True, False, False),
     "release.deploy": (True, False, False),
     "release.rollback": (True, False, False),
+    "release.deployment_callback": (True, False, False),
 }
 
 

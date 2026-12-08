@@ -56,7 +56,8 @@ CREATE TABLE IF NOT EXISTS release_deployments (
     finished_at    TIMESTAMPTZ,
     UNIQUE (tenant_id, id),
     UNIQUE (tenant_id, release_id, deployment_id),
-    FOREIGN KEY (tenant_id, release_id) REFERENCES releases(tenant_id, release_id) ON DELETE CASCADE,
+    FOREIGN KEY (tenant_id, release_id, environment)
+        REFERENCES releases(tenant_id, release_id, environment) ON DELETE CASCADE,
     CHECK (kind IN ('DEPLOY','ROLLBACK','PROMOTE')),
     CHECK (status IN ('INTENTED','IN_PROGRESS','SUCCEEDED','FAILED','CANCELLED'))
 );
@@ -65,12 +66,14 @@ CREATE TABLE IF NOT EXISTS release_audit_events (
     id           TEXT PRIMARY KEY,
     tenant_id    TEXT NOT NULL DEFAULT '',
     release_id   TEXT NOT NULL,
+    environment  TEXT NOT NULL DEFAULT '',
     event_type   TEXT NOT NULL,
     actor        TEXT NOT NULL DEFAULT '',
     payload_hash TEXT NOT NULL,
     created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (tenant_id, id),
-    FOREIGN KEY (tenant_id, release_id) REFERENCES releases(tenant_id, release_id) ON DELETE CASCADE
+    FOREIGN KEY (tenant_id, release_id, environment)
+        REFERENCES releases(tenant_id, release_id, environment) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS idx_release_audit_scope

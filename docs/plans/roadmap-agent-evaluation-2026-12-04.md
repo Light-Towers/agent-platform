@@ -1,7 +1,7 @@
 # Roadmap：Agent Evaluation 演进路线 — 2026-12-04
 
 > 类型：Roadmap（阶段边界 / 依赖 / 进入条件），不是实施 Plan。
-> 当前状态：**P0/P1/P2 已完成并冻结；P3 Release Management 实现完成（本地审核通过），真环境验证待授权；P4 在线质量反馈仅保留方向。**
+> 当前状态：**P0/P1/P2 已完成并冻结；P3 Release Management Final Audit Fix 完成本地审核，真环境验证待授权；P4 在线质量反馈仅保留方向。**
 > 关联：`docs/plans/plan-evaluation-integrity-p0-2026-12-04.md`、`docs/plans/plan-evaluation-regression-p1-2026-12-06.md`、
 > `docs/plans/plan-agent-quality-governance-release-gate-p2-2026-12-07.md`、
 > `docs/plans/plan-release-management-p3-2026-12-07.md`。
@@ -21,7 +21,7 @@
 | P0 | 评测完整性与治理基础 | 评测结果可信，能证明一次评测是否真正完成 | **已完成并部署（rev `c1ccd188`，E2E PASS，P1 放行 = YES）** |
 | P1 | 评测能力闭环与回归体系 | 能发现版本退化、定位问题、驱动改进 | **已完成并冻结（rev `2dc09c4b`，Baseline 回滚与 Regression FAIL 真 PG 验证通过）** |
 | P2 | 质量治理与发布准入 | 接入 Agent 生命周期，形成发布准入和质量档案 | **已完成并冻结（rev `7542cc04`，Final Audit 2 真 PG / CI / E2E 通过）** |
-| P3 | Release Management & Quality Operations | 发布准入、授权、部署状态、人工回滚与发布审计闭环 | **实现完成（本地审核通过），真环境验证待授权** |
+| P3 | Release Management & Quality Operations | 发布准入、授权、部署状态、人工回滚与发布审计闭环 | **Final Audit Fix 完成本地审核，真环境验证待授权** |
 | P4 | 在线质量反馈与持续优化 | 离线评测与线上真实质量形成持续闭环 | 长期方向 |
 
 ## 2. P0 — Agent Evaluation Integrity & Governance Foundation
