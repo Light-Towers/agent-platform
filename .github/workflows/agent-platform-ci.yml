@@ -47,7 +47,8 @@ on:
 # 本 workflow 只守「轻量确定性门禁」—— lint + 单测 + 启发式路由评测 + 文档同步。
 # HA 是重量级基础设施验证，独立为 ha.yml：仅相关变更或手工触发。
 # LLM 质量评测依赖外部模型环境，独立为 eval-llm.yml：仅手工触发。
-# CI 直接复用 Makefile 的 make ci 单一真相，避免手写命令与本地漂移。
+# 外部网络 skill_live_check 独立为 ci-live.yml：仅手工触发、非阻塞。
+# CI 直接复用 Makefile 的 make ci 单一真相；make ci 走 test-core，排除 HA 真 PG 与外网 live。
 # 最小权限（CodeQL actions/missing-workflow-permissions）：本 workflow 全程只读仓库
 # （checkout + make ci + doc sync），无 PR 写 / 无 package 推送 / 无 id-token。
 permissions:

@@ -1,7 +1,7 @@
 # Agent Platform 本地/CI 工程门禁
 # 统一任务入口，避免各脚本分散调用；所有目标零业务副作用。
 
-.PHONY: install lint format mutation-cache mutation type test test-cache-contract valkey-up valkey-down bench-cache eval eval-probe eval-probe-langfuse eval-probe-db eval-probe-entry eval-probe-cluster eval-llm-required eval-llm-memory eval-rag eval-rag-routes eval-rag-retrieval eval-rag-e2e eval-rag-gate eval-rag-baseline eval-rag-meta-ui ci ci-web compose-smoke
+.PHONY: install lint format mutation-cache mutation type test test-core test-live test-cache-contract valkey-up valkey-down bench-cache eval eval-probe eval-probe-langfuse eval-probe-db eval-probe-entry eval-probe-cluster eval-llm-required eval-llm-memory eval-rag eval-rag-routes eval-rag-retrieval eval-rag-e2e eval-rag-gate eval-rag-baseline eval-rag-meta-ui ci ci-web compose-smoke
 
 install:
 	uv sync --all-packages --extra dev
@@ -54,8 +54,10 @@ type:
 # S3 真 SDK 补盲（观测方案 §3.3）：末行以 --extra otel 单独解析环境跑 tests/observability
 # 真 SDK 钉用例（旁路 span/traceparent 父子/三态）；不计入 check_doc_sync 的
 # 「\tuv run pytest」标准 session 计数（仍为 9），根 session 无 SDK 时同目录自动 skip。
-test:
-	uv run pytest -q -m "not requires_pg"
+# 确定性主门禁：排除 HA 真 PG 与依赖外部网络的 skill_live_check。
+# skill_live_check 由 ci-live.yml 手动、非阻塞执行，不再让网络抖动卡住 push。
+test-core:
+	uv run pytest -q -m "not requires_pg" --ignore=tests/skill_live_check
 	uv run pytest packages/shared-schemas/tests -q
 	uv run pytest packages/agent-runtime/tests -q
 	uv run pytest applications/agent_server/tests -q
@@ -65,6 +67,13 @@ test:
 	uv run pytest applications/knowledge-service/tests -q
 	uv run pytest applications/nl2sql-service/tests -q
 	uv run --extra otel pytest tests/observability -q
+
+# 兼容旧入口：本地 `make test` 仍指确定性门禁；外网 live 用 `make test-live`。
+test: test-core
+	@true
+
+test-live:
+	uv run pytest tests/skill_live_check -q
 
 # 语义缓存开发/测试底座（ADR-0013 C）：开发/测试与生产同一 Valkey 实现。
 # bundle 镜像含 Search 模块，缺它则 L2 向量检索不可用。
@@ -168,7 +177,7 @@ eval-rag-meta-ui:
 	cd applications/knowledge-service && uv run python eval/make_adjudication_ui.py
 
 # CI 串联：lock 校验 + lint + 单测 + 评测门禁；任一失败即中断。
-ci: lint test eval
+ci: lint test-core eval
 	uv lock --check
 
 # 前端面门禁（刀⑲，工单件 §12-A = 形状二）。为什么不并进 ci：`ci = lint test eval` 从此

@@ -1,0 +1,29 @@
+name: agent-platform-ci-live
+
+# 第 4 层：外部依赖 live 检查（非阻塞）。
+# tests/skill_live_check 依赖内网服务与外部网络，超时不能代表平台代码回归。
+# 因此从主 agent-platform-ci 中移出，仅 workflow_dispatch 手动触发；失败不影响 push 合并。
+# 主 CI 只跑确定性测试（make ci → make test-core）。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ci-live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Install (all workspace packages + dev tools)
+        run: make install
+      - name: Skill live checks (external dependency, non-blocking)
+        run: make test-live
