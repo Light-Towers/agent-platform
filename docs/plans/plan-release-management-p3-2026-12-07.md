@@ -380,3 +380,7 @@ CI：`d0180c0a` 的 agent-platform-ci / ha / ha-assembly 三条工作流均成�
 | P2 | 时间格式边界 | UTC、偏移时区、无时区、非法时间测试补齐 |
 
 本地审核：专项 66/66；全量 `1343 passed / 37 skipped / 5 skill_live 外网超时（已忽略）`；ruff / 架构 / 迁移静态 / 前端门禁全绿。
+
+### 18.1 HA 失败修复（2026-12-08）
+
+`7e715b97` 的 HA #366 暴露 031 外键目标错配：子表写入的是 `releases.id`，但外键引用 `releases(release_id)`。修复为 `releases(tenant_id, id, environment)`，并增加对应唯一键；真 PG HA 测试插入路径已同步。
