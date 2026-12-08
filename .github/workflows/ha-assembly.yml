@@ -14,6 +14,7 @@ on:
       - "packages/**"
       - "pyproject.toml"
       - "uv.lock"
+      - ".github/workflows/ha-assembly.yml"
   pull_request:
     paths:
       - "Dockerfile"
@@ -23,6 +24,7 @@ on:
       - "packages/**"
       - "pyproject.toml"
       - "uv.lock"
+      - ".github/workflows/ha-assembly.yml"
   workflow_dispatch:
 
 # 最小权限（CodeQL actions/missing-workflow-permissions）：checkout + compose 本地构建/起服务
@@ -33,7 +35,7 @@ permissions:
 jobs:
   assembly:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     env:
       POSTGRES_PASSWORD: agent_platform_dev
     steps:
