@@ -1,0 +1,322 @@
+# Plan：Agent Release Management & Quality Operations（P3）— 2026-12-07
+
+> 类型：Plan（做什么 / 边界 / 验收），对应
+> `docs/plans/roadmap-agent-evaluation-2026-12-04.md` 与 P2 Spec
+> `docs/specs/spec-agent-quality-governance-2026-12-07.md`。
+> 状态：**方案阶段，未开工、未改代码、未部署**。
+> 实施前提已满足：**P2 Freeze Evidence 已完成**（rev `7542cc04`，Final Audit 2 CI / 真 PG / E2E 通过）。P3 可进入实施准备。
+
+## 0. 结论与边界
+
+P0 让评测结果可信，P1 让版本比较可信，P2 让发布准入判决可信。P3 只做一件事：
+
+> **把 P2 的 Release Gate 与 Approval 变成受控发布流程，并把发布结果、部署事实和质量证据绑定成可审计闭环。**
+
+P3 不重新评测，不重新评分，不重复建设 Approval。
+
+职责链：
+
+```text
+Agent 开发 / 提交
+   ↓
+Evaluation（P0/P1）执行评测
+   ↓
+Quality Governance（P2）生成 Release Gate + Approval
+   ↓
+Release Management（P3）消费 Gate / Approval
+   ↓
+部署（受控、可审计）
+   ↓
+线上观察与人工回滚（P3 v1 只做人工闭环）
+```
+
+## 1. P3-0：设计决策冻结（开工前）
+
+| 决策项 | 推荐结论 | 理由 |
+|---|---|---|
+| 实施依赖 | P2 Freeze Evidence 完成后才进入 P3 实现 | P3 消费 P2 Gate；P2 未冻结会污染发布决策 |
+| 发布对象 | `release_id + artifact_id + git_rev + image_digest + config_version` | 不虚构语义版本；以可验证指纹为准 |
+| 质量前置 | P2 Gate 必须 PASS 或显式 ACCEPTED_WITH_RISK，且证据新鲜 | 不允许过期 Gate 放行新部署 |
+| 审批边界 | P2 Approval 是质量治理审批；P3 Release Authorization 是发布执行授权 | 两者不混用 |
+| 部署方式 | v1 先做 manual-only adapter + deployment callback | 先可信，后自动化 |
+| 回滚方式 | v1 只做人工回滚意图 + 人工回滚结果登记 | 不做自动回滚执行器 |
+| 灰度 | v1 支持 canary 状态与人工 promote / rollback，不自动决策 | 避免在线质量反馈尚未建设时自动判断 |
+| 审计 | append-only 审计事件，写入后不可修改 | 发布审计必须可追溯 |
+| 幂等键 | `(tenant_id, release_id, environment)` | CI/CD 重试不能创建重复 Release |
+| 迁移编号 | 从 031 起，避免占用 P2 的 028-030 | 保持迁移链清晰 |
+| 分支 | 当前 `feat/evaluation-integration-2026-12-04`，按提交粒度回滚 | 与 P0-P2 一致 |
+
+## 2. 当前基线
+
+### 2.1 已完成
+
+- P0：评测完整性、ExecutionPolicy、Gate 防假通过、Langfuse 精确关联。
+- P1：版本字段、Baseline、Compare、回归判定、异步任务、前端任务闭环。
+- P2：Release Gate、Approval、Evidence Contract、Scorecard、Environment Compare。
+- P2 Final Audit 2：代码与 CI 已完成，真环境复核待完成。
+
+### 2.2 P3 必须等待的条件
+
+- P2 真环境复核完成。
+- 029/030 真 PG up/down 通过。
+- Release Gate PASS / FAIL / 风险接受 / Scorecard / Approval 权限验证通过。
+- P2 Freeze Evidence 落库并提交。
+
+## 3. 目标架构
+
+```text
+Release Request
+   ↓
+Release Preflight
+   ├─ 校验 P2 Gate 新鲜度
+   ├─ 校验 Gate.candidate_fingerprint 与 Release Artifact 一致
+   ├─ 校验 P2 Approval 状态和权限
+   ├─ 校验 environment / deployment identity
+   └─ 校验当前无更新版本漂移
+   ↓
+Release Authorization
+   ├─ 人工授权
+   └─ 记录 actor / reason / evidence hash
+   ↓
+Deployment Adapter（manual-only）
+   ├─ 生成 deployment intent
+   └─ 接收 deployment result callback
+   ↓
+Release State Machine
+   ├─ DEPLOYING
+   ├─ DEPLOYED
+   ├─ FAILED
+   ├─ ROLLED_BACK
+   └─ CANCELLED
+   ↓
+Release Audit Trail
+```
+
+## 4. 状态模型
+
+### 4.1 Release Status
+
+| 状态 | 含义 |
+|---|---|
+| DRAFT | 已创建 Release，但未做 preflight |
+| VALIDATING | 正在校验 Gate / Approval / Artifact |
+| BLOCKED | Gate / Approval / Artifact 不满足前置条件 |
+| READY | 可发布，等待授权 |
+| AUTHORIZED | 已授权，等待部署执行 |
+| DEPLOYING | 部署进行中 |
+| DEPLOYED | 部署成功 |
+| FAILED | 部署失败 |
+| ROLLING_BACK | 人工回滚进行中 |
+| ROLLED_BACK | 人工回滚完成 |
+| CANCELLED | 发布取消 |
+
+### 4.2 Release Authorization
+
+- 独立于 P2 Approval。
+- 只能由具备 `release.deploy` 权限的 admin 执行。
+- 必须引用：
+  - gate_id
+  - approval_id
+  - artifact_id
+  - environment
+  - actor
+  - reason
+  - evidence_hash
+- 不通过 Release Authorization 不得进入 DEPLOYING。
+
+## 5. 数据模型（建议迁移 031）
+
+### 5.1 `release_artifacts`
+
+- `id`, `tenant_id`
+- `release_id`
+- `git_rev`, `image_digest`, `config_version`
+- `artifact_hash`
+- `source`, `created_by`, `created_at`
+- 唯一键：`(tenant_id, release_id, artifact_hash)`
+
+### 5.2 `releases`
+
+- `id`, `tenant_id`
+- `release_id`
+- `artifact_id`
+- `environment`
+- `gate_id`, `approval_id`
+- `status`, `status_reason`
+- `requested_by`, `authorized_by`
+- `created_at`, `authorized_at`, `finished_at`
+- 唯一键：`(tenant_id, release_id, environment)`
+
+### 5.3 `release_deployments`
+
+- `id`, `tenant_id`, `release_id`
+- `deployment_id`
+- `kind`（DEPLOY / ROLLBACK / PROMOTE）
+- `status`, `provider`, `environment`
+- `image_digest`, `config_version`
+- `started_at`, `finished_at`
+- `result_detail JSONB`
+- 唯一键：`(tenant_id, release_id, deployment_id)`
+
+### 5.4 `release_audit_events`
+
+- `id`, `tenant_id`, `release_id`
+- `event_type`
+- `actor`, `payload_hash`
+- `created_at`
+- 只允许 INSERT，不提供 UPDATE / DELETE API。
+
+要求：
+
+- 全部表使用 `(tenant_id, release_id)` 复合外键。
+- `evidence_hash` 使用 P2 的规范化 JSON SHA-256 规则。
+- 审计事件不可变。
+
+## 6. 服务层
+
+### 6.1 Release Service
+
+- `create_release()`：幂等创建 Release。
+- `validate_release()`：
+  - 校验 Gate 状态与新鲜度。
+  - 校验 Approval 状态。
+  - 校验 artifact fingerprint。
+  - 校验 environment / deployment identity。
+  - 不满足时进入 BLOCKED。
+- `authorize_release()`：
+  - 服务端身份。
+  - 独立权限。
+  - 记录 Release Authorization。
+- `start_deployment()`：
+  - 生成 deployment intent。
+  - 状态进入 DEPLOYING。
+- `record_deployment_result()`：
+  - 成功 → DEPLOYED。
+  - 失败 → FAILED。
+- `record_rollback_intent/result()`：
+  - 人工回滚闭环。
+- `list_audit_events()`。
+
+### 6.2 Preflight 规则
+
+Release 必须满足：
+
+- P2 Gate decision = PASS 或 ACCEPTED_WITH_RISK 风险接受。
+- P2 Approval state = APPROVED 或 ACCEPTED_WITH_RISK。
+- Gate 与 Artifact 的 candidate fingerprint 一致。
+- Gate evidence_status 完整。
+- Gate 创建时间晚于 Artifact 生成时间。
+- Deployment environment 与 P2 trusted deployment registry 一致。
+- 不存在比当前 Artifact 更新的已验证 Release（可配置为 warning 或 block）。
+
+## 7. API
+
+- `POST /releases`
+- `GET /releases`
+- `GET /releases/{id}`
+- `POST /releases/{id}/validate`
+- `POST /releases/{id}/authorize`
+- `POST /releases/{id}/deploy`
+- `POST /releases/{id}/deployment-result`
+- `POST /releases/{id}/rollback-intent`
+- `POST /releases/{id}/rollback-result`
+- `GET /releases/{id}/audit`
+
+权限：
+
+- 查看：`evaluation.view` 或新增 `release.view`
+- 创建 / 验证 / 授权 / 部署：`release.deploy`
+- 回滚：`release.rollback`
+
+具体权限码需在 P3-0 冻结。
+
+## 8. 前端
+
+- Release 列表：
+  - Release ID
+  - Artifact
+  - Environment
+  - Gate 状态
+  - Approval 状态
+  - Release 状态
+- Release 详情：
+  - Gate / Approval 摘要
+  - Evidence 链接
+  - Preflight 结果
+  - Deployment 状态
+  - Audit Trail
+- 操作：
+  - Validate
+  - Authorize
+  - Start Deployment
+  - Record Deployment Result
+  - Manual Rollback
+- 不允许前端直接改 Release 状态。
+
+## 9. 验收矩阵
+
+| 验收项 | 通过标准 |
+|---|---|
+| P2 依赖 | P2 Freeze Evidence 已完成 |
+| Gate 消费 | Gate 非 PASS 且无风险接受时不得发布 |
+| Artifact 漂移 | Artifact fingerprint 与 Gate candidate fingerprint 不一致时 BLOCKED |
+| Approval | 无 P2 Approval 不得 AUTHORIZED |
+| 部署事实 | deployment_id / image_digest / config / environment 与可信注册表一致 |
+| 幂等 | 同 `(tenant_id, release_id, environment)` 重试返回同一 Release |
+| 审计 | 所有状态变化都有 append-only audit event |
+| 回滚 | v1 能记录人工回滚意图与结果，不自动执行 |
+| 权限 | viewer / editor 不得 authorize / deploy / rollback |
+| 租户 | 跨租户访问 Release / Audit 一律拒绝 |
+
+## 10. 故障注入
+
+| 场景 | 预期 |
+|---|---|
+| Gate=FAIL | BLOCKED，不得 authorize |
+| Gate=INCONCLUSIVE | BLOCKED |
+| Gate=ERROR | BLOCKED |
+| Approval 缺失 | BLOCKED |
+| Gate 过期 | BLOCKED |
+| Artifact 与 Gate fingerprint 不一致 | BLOCKED |
+| image_digest 不在可信注册表 | BLOCKED |
+| 重复 create_release | 返回同一 Release |
+| 重复 authorize | 幂等或 409，不产生重复授权事件 |
+| 部署 callback 失败 | FAILED，审计记录完整 |
+| 人工回滚结果缺失 | 状态保持 ROLLING_BACK |
+| 跨租户访问 | 404 |
+| 无权限 authorize | 403 |
+
+## 11. 执行顺序
+
+1. P3-0 决策冻结。
+2. Spec 编写：`docs/specs/spec-release-management-2026-12-07.md`。
+3. 迁移 031 + 服务层。
+4. API + 权限矩阵。
+5. 前端 Release 页面。
+6. 故障注入测试。
+7. 本地审核。
+8. P2 Freeze 后一次性真环境验证。
+9. P3 Freeze。
+
+## 12. 明确不做
+
+- 在线 Trace 采样与评测。
+- 用户反馈、人工标注、专家仲裁。
+- 自动回滚执行器。
+- 自动灰度决策。
+- 新评测器 / Judge 校准。
+- 第二套评分或质量门禁。
+- 语义化 Agent Version 树。
+- 在 P2 未冻结前修改 P2 代码。
+
+## 13. 与后续在线质量闭环的关系
+
+P3 v1 只回答：
+
+> 当前版本是否允许发布？谁授权？部署结果是什么？是否完成人工回滚？证据在哪里？
+
+下一步在线质量反馈阶段才回答：
+
+> 发布后线上质量是否下降？哪些线上问题应进入下一轮评测集？
+
+在线反馈不纳入本 Plan。
