@@ -240,11 +240,23 @@ async def create_release(
             return release
 
 
+async def _get_gate_for_update(*, gate_id: str, tenant_id: str, conn: Any) -> dict[str, Any]:
+    row = await _fetchone(
+        "SELECT * FROM release_gates WHERE id=%s AND tenant_id=%s FOR UPDATE",
+        (gate_id, tenant_id), conn=conn,
+    )
+    gate = gate_service._row(row, gate_service.GATE_FIELDS)
+    if gate is None:
+        raise DataIntegrityError("P2 Release Gate 不存在")
+    return gate
+
+
 async def _gate_approval_state(
-    *, release: dict[str, Any], tenant_id: str, conn: Any
+    *, release: dict[str, Any], tenant_id: str, conn: Any,
+    locked_gate: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    gate = await gate_service.get_release_gate(
-        gate_id=release["gate_id"], tenant_id=tenant_id
+    gate = locked_gate or await _get_gate_for_update(
+        gate_id=release["gate_id"], tenant_id=tenant_id, conn=conn
     )
     if gate is None:
         raise DataIntegrityError("P2 Release Gate 不存在")
@@ -283,9 +295,16 @@ async def _gate_approval_state(
             binding_ok = binding_ok and approval_at >= decided_at
 
     gate_decision = str(gate.get("decision") or "")
+    if gate_decision in {"PASS", "FAIL", "INCONCLUSIVE"}:
+        decided_at = _as_utc(gate.get("decided_at"))
+        if decided_at is None:
+            binding_ok = False
     state_ok = (
         (gate_decision == "PASS" and approval_state == "APPROVED")
-        or (gate_decision != "PASS" and approval_state == "ACCEPTED_WITH_RISK")
+        or (
+            gate_decision in {"FAIL", "INCONCLUSIVE"}
+            and approval_state == "ACCEPTED_WITH_RISK"
+        )
     )
     if not (state_ok and binding_ok):
         reason = (
@@ -317,7 +336,12 @@ async def validate_release(*, release_id: str, tenant_id: str, actor: str) -> di
             release = _row(row, RELEASE_FIELDS)
             if release is None:
                 raise DataIntegrityError("Release 不存在")
-            binding = await _gate_approval_state(release=release, tenant_id=tenant_id, conn=conn)
+            gate = await _get_gate_for_update(
+                gate_id=release["gate_id"], tenant_id=tenant_id, conn=conn
+            )
+            binding = await _gate_approval_state(
+                release=release, tenant_id=tenant_id, conn=conn, locked_gate=gate
+            )
             approval_id = str(binding["approval_id"] or "")
             ready = binding["state_ok"] and binding["binding_ok"]
             reason = str(binding["reason"])
@@ -348,7 +372,12 @@ async def authorize_release(*, release_id: str, tenant_id: str, actor: str, reas
                 raise DataIntegrityError("Release 不存在")
             if release["status"] != "READY":
                 raise DataIntegrityError("只有 READY 的 Release 可以授权")
-            binding = await _gate_approval_state(release=release, tenant_id=tenant_id, conn=conn)
+            gate = await _get_gate_for_update(
+                gate_id=release["gate_id"], tenant_id=tenant_id, conn=conn
+            )
+            binding = await _gate_approval_state(
+                release=release, tenant_id=tenant_id, conn=conn, locked_gate=gate
+            )
             if not (binding["state_ok"] and binding["binding_ok"]):
                 raise DataIntegrityError("Gate/Approval 证据已变化，需重新 Validate")
             if str(binding["approval_id"] or "") != str(release["approval_id"] or ""):

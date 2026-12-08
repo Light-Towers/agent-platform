@@ -568,8 +568,11 @@ async def record_approval(
                 raise DataIntegrityError("release gate 不存在")
             if state == "APPROVED" and gate["decision"] != "PASS":
                 raise DataIntegrityError("Gate 非 PASS，不得 APPROVED")
-            if state == "ACCEPTED_WITH_RISK" and gate["decision"] == "ERROR":
-                raise DataIntegrityError("ERROR 状态不得风险接受")
+            if (
+                state == "ACCEPTED_WITH_RISK"
+                and gate["decision"] not in {"FAIL", "INCONCLUSIVE"}
+            ):
+                raise DataIntegrityError("只有 FAIL / INCONCLUSIVE 状态可以风险接受")
 
             evidence_rows = await _fetchall(
                 "SELECT evidence_type, evidence_id, evidence_hash FROM release_gate_evidence "
