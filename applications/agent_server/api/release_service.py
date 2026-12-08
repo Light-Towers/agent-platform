@@ -1,0 +1,422 @@
+# -*- coding: utf-8 -*-
+"""P3 Release Management 服务层。
+
+消费 P2 Gate / Approval；不重新评测、不直接部署，只记录授权、部署结果与审计事实。
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timezone
+from typing import Any
+
+from agent_core.logging import get_logger
+from agent_runtime.db import get_pool
+
+from agent_server.api import release_gate_service as gate_service
+
+logger = get_logger(__name__)
+
+ARTIFACT_FIELDS = (
+    "id", "tenant_id", "release_id", "git_rev", "image_digest", "config_version",
+    "artifact_hash", "source", "created_by", "created_at",
+)
+RELEASE_FIELDS = (
+    "id", "tenant_id", "release_id", "artifact_id", "environment", "gate_id",
+    "approval_id", "gate_fingerprint", "status", "status_reason", "requested_by",
+    "authorized_by", "created_at", "authorized_at", "finished_at",
+)
+DEPLOYMENT_FIELDS = (
+    "id", "tenant_id", "release_id", "deployment_id", "kind", "status", "provider",
+    "environment", "image_digest", "config_version", "result_detail", "started_at",
+    "finished_at",
+)
+AUDIT_FIELDS = (
+    "id", "tenant_id", "release_id", "event_type", "actor", "payload_hash", "created_at",
+)
+
+
+class DataIntegrityError(RuntimeError):
+    """发布前置不满足、状态非法或证据不一致。"""
+
+
+def _new_id() -> str:
+    return uuid.uuid4().hex
+
+
+def _load(value: Any, default: Any) -> Any:
+    if not value:
+        return default
+    if isinstance(value, (dict, list)):
+        return value
+    try:
+        import json
+        return json.loads(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _row(row, fields):
+    if row is None:
+        return None
+    data = dict(zip(fields, tuple(row)))
+    if "result_detail" in data:
+        data["result_detail"] = _load(data["result_detail"], {})
+    return data
+
+
+def _pool():
+    pool = get_pool()
+    if pool is None:
+        raise RuntimeError("连接池不可用")
+    return pool
+
+
+async def _fetchone(sql: str, params: tuple[Any, ...] = (), conn: Any = None):
+    if conn is not None:
+        cursor = await conn.execute(sql, params)
+        return await cursor.fetchone()
+    async with _pool().connection() as owned:
+        cursor = await owned.execute(sql, params)
+        return await cursor.fetchone()
+
+
+async def _fetchall(sql: str, params: tuple[Any, ...] = (), conn: Any = None):
+    if conn is not None:
+        cursor = await conn.execute(sql, params)
+        return await cursor.fetchall()
+    async with _pool().connection() as owned:
+        cursor = await owned.execute(sql, params)
+        return await cursor.fetchall()
+
+
+async def _execute(sql: str, params: tuple[Any, ...] = (), conn: Any = None) -> int:
+    if conn is not None:
+        cursor = await conn.execute(sql, params)
+        return int(cursor.rowcount or 0)
+    async with _pool().connection() as owned:
+        cursor = await owned.execute(sql, params)
+        return int(cursor.rowcount or 0)
+
+
+async def _audit(
+    *, conn: Any, tenant_id: str, release_id: str, event_type: str,
+    actor: str, payload: dict[str, Any],
+) -> None:
+    payload_hash = gate_service.canonical_hash(payload)
+    values = (
+        _new_id(), tenant_id, release_id, event_type, actor, payload_hash,
+        datetime.now(timezone.utc),
+    )
+    columns = ", ".join(AUDIT_FIELDS)
+    placeholders = ", ".join(["%s"] * len(values))
+    await _execute(
+        f"INSERT INTO release_audit_events ({columns}) VALUES ({placeholders})",
+        values, conn=conn,
+    )
+
+
+async def get_release(*, release_id: str, tenant_id: str) -> dict[str, Any] | None:
+    row = await _fetchone(
+        "SELECT * FROM releases WHERE id=%s AND tenant_id=%s", (release_id, tenant_id)
+    )
+    return _row(row, RELEASE_FIELDS)
+
+
+async def list_releases(
+    *, tenant_id: str, limit: int = 50, offset: int = 0, environment: str | None = None
+) -> tuple[list[dict[str, Any]], int]:
+    where = "WHERE tenant_id=%s AND (%s::text IS NULL OR environment=%s)"
+    params = (tenant_id, environment, environment)
+    rows = await _fetchall(
+        f"SELECT * FROM releases {where} ORDER BY created_at DESC LIMIT %s OFFSET %s",
+        params + (min(max(limit, 1), 200), max(offset, 0)),
+    )
+    total = await _fetchone(f"SELECT COUNT(*) FROM releases {where}", params)
+    return [_row(row, RELEASE_FIELDS) or {} for row in rows], int(total[0] if total else 0)
+
+
+async def list_audit_events(*, release_id: str, tenant_id: str) -> list[dict[str, Any]]:
+    rows = await _fetchall(
+        "SELECT * FROM release_audit_events WHERE release_id=%s AND tenant_id=%s "
+        "ORDER BY created_at DESC",
+        (release_id, tenant_id),
+    )
+    return [_row(row, AUDIT_FIELDS) or {} for row in rows]
+
+
+async def create_release(
+    *, tenant_id: str, release_id: str, environment: str, gate_id: str,
+    git_rev: str, image_digest: str, config_version: str,
+    source: str = "manual", actor: str = "",
+) -> dict[str, Any]:
+    gate = await gate_service.get_release_gate(gate_id=gate_id, tenant_id=tenant_id)
+    if gate is None:
+        raise DataIntegrityError("P2 Release Gate 不存在")
+    artifact_hash = gate_service.canonical_hash({
+        "git_rev": git_rev, "image_digest": image_digest, "config_version": config_version,
+    })
+    async with _pool().connection() as conn:
+        async with conn.transaction():
+            artifact_values = (
+                _new_id(), tenant_id, release_id, git_rev, image_digest, config_version,
+                artifact_hash, source, actor, datetime.now(timezone.utc),
+            )
+            columns = ", ".join(ARTIFACT_FIELDS)
+            placeholders = ", ".join(["%s"] * len(artifact_values))
+            artifact_row = await _fetchone(
+                f"INSERT INTO release_artifacts ({columns}) VALUES ({placeholders}) "
+                "ON CONFLICT (tenant_id, release_id, artifact_hash) DO NOTHING RETURNING *",
+                artifact_values, conn=conn,
+            )
+            if artifact_row is None:
+                artifact_row = await _fetchone(
+                    "SELECT * FROM release_artifacts "
+                    "WHERE tenant_id=%s AND release_id=%s AND artifact_hash=%s",
+                    (tenant_id, release_id, artifact_hash), conn=conn,
+                )
+            artifact = _row(artifact_row, ARTIFACT_FIELDS) or {}
+
+            release_values = (
+                _new_id(), tenant_id, release_id, artifact["id"], environment, gate_id,
+                "", str(gate.get("candidate_fingerprint") or ""), "DRAFT", "", actor,
+                "", datetime.now(timezone.utc), None, None,
+            )
+            columns = ", ".join(RELEASE_FIELDS)
+            placeholders = ", ".join(["%s"] * len(release_values))
+            release_row = await _fetchone(
+                f"INSERT INTO releases ({columns}) VALUES ({placeholders}) "
+                "ON CONFLICT (tenant_id, release_id, environment) DO NOTHING RETURNING *",
+                release_values, conn=conn,
+            )
+            if release_row is None:
+                release_row = await _fetchone(
+                    "SELECT * FROM releases WHERE tenant_id=%s AND release_id=%s AND environment=%s",
+                    (tenant_id, release_id, environment), conn=conn,
+                )
+            release = _row(release_row, RELEASE_FIELDS) or {}
+            await _audit(
+                conn=conn, tenant_id=tenant_id, release_id=release["id"],
+                event_type="RELEASE_CREATED", actor=actor,
+                payload={"gate_id": gate_id, "artifact_id": artifact["id"], "environment": environment},
+            )
+            return release
+
+
+async def validate_release(*, release_id: str, tenant_id: str, actor: str) -> dict[str, Any]:
+    async with _pool().connection() as conn:
+        async with conn.transaction():
+            row = await _fetchone(
+                "SELECT * FROM releases WHERE id=%s AND tenant_id=%s FOR UPDATE",
+                (release_id, tenant_id), conn=conn,
+            )
+            release = _row(row, RELEASE_FIELDS)
+            if release is None:
+                raise DataIntegrityError("Release 不存在")
+            gate = await gate_service.get_release_gate(
+                gate_id=release["gate_id"], tenant_id=tenant_id
+            )
+            if gate is None:
+                raise DataIntegrityError("P2 Release Gate 不存在")
+            if str(gate.get("candidate_fingerprint") or "") != release["gate_fingerprint"]:
+                raise DataIntegrityError("Artifact 与 Gate 候选指纹不一致")
+
+            approval_rows = await _fetchall(
+                "SELECT id, state FROM quality_approvals WHERE gate_id=%s AND tenant_id=%s "
+                "ORDER BY created_at DESC LIMIT 1",
+                (release["gate_id"], tenant_id), conn=conn,
+            )
+            approval_id = str(approval_rows[0][0]) if approval_rows else ""
+            approval_state = str(approval_rows[0][1]) if approval_rows else ""
+            gate_decision = str(gate.get("decision") or "")
+            ready = (
+                (gate_decision == "PASS" and approval_state == "APPROVED")
+                or (gate_decision != "PASS" and approval_state == "ACCEPTED_WITH_RISK")
+            )
+            status = "READY" if ready else "BLOCKED"
+            reason = (
+                "gate=PASS approval=APPROVED"
+                if gate_decision == "PASS" and approval_state == "APPROVED"
+                else f"gate={gate_decision} approval={approval_state or 'NONE'}"
+                if not ready else f"gate={gate_decision} risk accepted"
+            )
+            await _execute(
+                "UPDATE releases SET status=%s, status_reason=%s, approval_id=%s WHERE id=%s AND tenant_id=%s",
+                (status, reason, approval_id, release_id, tenant_id), conn=conn,
+            )
+            await _audit(
+                conn=conn, tenant_id=tenant_id, release_id=release_id,
+                event_type="RELEASE_VALIDATED", actor=actor,
+                payload={"gate_id": release["gate_id"], "approval_id": approval_id, "status": status},
+            )
+            updated = await get_release(release_id=release_id, tenant_id=tenant_id)
+            return updated or {"id": release_id, "status": status, "status_reason": reason}
+
+
+async def authorize_release(*, release_id: str, tenant_id: str, actor: str, reason: str) -> dict[str, Any]:
+    async with _pool().connection() as conn:
+        async with conn.transaction():
+            row = await _fetchone(
+                "SELECT * FROM releases WHERE id=%s AND tenant_id=%s FOR UPDATE",
+                (release_id, tenant_id), conn=conn,
+            )
+            release = _row(row, RELEASE_FIELDS)
+            if release is None:
+                raise DataIntegrityError("Release 不存在")
+            if release["status"] != "READY":
+                raise DataIntegrityError("只有 READY 的 Release 可以授权")
+            now = datetime.now(timezone.utc)
+            await _execute(
+                "UPDATE releases SET status='AUTHORIZED', authorized_by=%s, authorized_at=%s, "
+                "status_reason=%s WHERE id=%s AND tenant_id=%s",
+                (actor, now, reason, release_id, tenant_id), conn=conn,
+            )
+            await _audit(
+                conn=conn, tenant_id=tenant_id, release_id=release_id,
+                event_type="RELEASE_AUTHORIZED", actor=actor,
+                payload={"reason": reason, "approval_id": release["approval_id"]},
+            )
+            return {"id": release_id, "status": "AUTHORIZED"}
+
+
+async def start_deployment(*, release_id: str, tenant_id: str, actor: str) -> dict[str, Any]:
+    async with _pool().connection() as conn:
+        async with conn.transaction():
+            row = await _fetchone(
+                "SELECT * FROM releases WHERE id=%s AND tenant_id=%s FOR UPDATE",
+                (release_id, tenant_id), conn=conn,
+            )
+            release = _row(row, RELEASE_FIELDS)
+            if release is None:
+                raise DataIntegrityError("Release 不存在")
+            if release["status"] != "AUTHORIZED":
+                raise DataIntegrityError("只有 AUTHORIZED 的 Release 可以部署")
+            deployment_id = _new_id()
+            values = (
+                deployment_id, tenant_id, release_id, _new_id(), "DEPLOY", "INTENTED",
+                "manual", release["environment"], "", "", _dump({}),
+                datetime.now(timezone.utc), None,
+            )
+            columns = ", ".join(DEPLOYMENT_FIELDS)
+            placeholders = ", ".join(["%s"] * len(values))
+            await _execute(
+                f"INSERT INTO release_deployments ({columns}) VALUES ({placeholders})",
+                values, conn=conn,
+            )
+            await _execute(
+                "UPDATE releases SET status='DEPLOYING' WHERE id=%s AND tenant_id=%s",
+                (release_id, tenant_id), conn=conn,
+            )
+            await _audit(
+                conn=conn, tenant_id=tenant_id, release_id=release_id,
+                event_type="DEPLOYMENT_INTENTED", actor=actor,
+                payload={"deployment_id": values[3], "kind": "DEPLOY"},
+            )
+            return {"id": release_id, "status": "DEPLOYING", "deployment_id": values[3]}
+
+
+def _dump(value: Any) -> str:
+    import json
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+
+
+async def record_deployment_result(
+    *, release_id: str, tenant_id: str, deployment_id: str,
+    success: bool, detail: dict[str, Any], actor: str,
+) -> dict[str, Any]:
+    async with _pool().connection() as conn:
+        async with conn.transaction():
+            row = await _fetchone(
+                "SELECT * FROM releases WHERE id=%s AND tenant_id=%s FOR UPDATE",
+                (release_id, tenant_id), conn=conn,
+            )
+            if row is None:
+                raise DataIntegrityError("Release 不存在")
+            status = "DEPLOYED" if success else "FAILED"
+            await _execute(
+                "UPDATE release_deployments SET status=%s, result_detail=%s, finished_at=%s "
+                "WHERE id=%s AND tenant_id=%s AND release_id=%s",
+                ("SUCCEEDED" if success else "FAILED", _dump(detail), datetime.now(timezone.utc),
+                 deployment_id, tenant_id, release_id), conn=conn,
+            )
+            await _execute(
+                "UPDATE releases SET status=%s, status_reason=%s, finished_at=%s "
+                "WHERE id=%s AND tenant_id=%s",
+                (status, "deployment callback", datetime.now(timezone.utc), release_id, tenant_id),
+                conn=conn,
+            )
+            await _audit(
+                conn=conn, tenant_id=tenant_id, release_id=release_id,
+                event_type="DEPLOYMENT_RESULT", actor=actor,
+                payload={"deployment_id": deployment_id, "success": success, "detail": detail},
+            )
+            return {"id": release_id, "status": status}
+
+
+async def rollback_intent(*, release_id: str, tenant_id: str, actor: str) -> dict[str, Any]:
+    async with _pool().connection() as conn:
+        async with conn.transaction():
+            row = await _fetchone(
+                "SELECT * FROM releases WHERE id=%s AND tenant_id=%s FOR UPDATE",
+                (release_id, tenant_id), conn=conn,
+            )
+            release = _row(row, RELEASE_FIELDS)
+            if release is None:
+                raise DataIntegrityError("Release 不存在")
+            if release["status"] not in {"DEPLOYED", "FAILED"}:
+                raise DataIntegrityError("当前状态不允许人工回滚")
+            deployment_id = _new_id()
+            values = (
+                deployment_id, tenant_id, release_id, _new_id(), "ROLLBACK", "INTENTED",
+                "manual", release["environment"], "", "", _dump({}),
+                datetime.now(timezone.utc), None,
+            )
+            columns = ", ".join(DEPLOYMENT_FIELDS)
+            placeholders = ", ".join(["%s"] * len(values))
+            await _execute(
+                f"INSERT INTO release_deployments ({columns}) VALUES ({placeholders})",
+                values, conn=conn,
+            )
+            await _execute(
+                "UPDATE releases SET status='ROLLING_BACK' WHERE id=%s AND tenant_id=%s",
+                (release_id, tenant_id), conn=conn,
+            )
+            await _audit(
+                conn=conn, tenant_id=tenant_id, release_id=release_id,
+                event_type="ROLLBACK_INTENTED", actor=actor,
+                payload={"deployment_id": values[3], "kind": "ROLLBACK"},
+            )
+            return {"id": release_id, "status": "ROLLING_BACK", "deployment_id": values[3]}
+
+
+async def record_rollback_result(
+    *, release_id: str, tenant_id: str, deployment_id: str,
+    success: bool, detail: dict[str, Any], actor: str,
+) -> dict[str, Any]:
+    async with _pool().connection() as conn:
+        async with conn.transaction():
+            row = await _fetchone(
+                "SELECT * FROM releases WHERE id=%s AND tenant_id=%s FOR UPDATE",
+                (release_id, tenant_id), conn=conn,
+            )
+            if row is None:
+                raise DataIntegrityError("Release 不存在")
+            status = "ROLLED_BACK" if success else "FAILED"
+            await _execute(
+                "UPDATE release_deployments SET status=%s, result_detail=%s, finished_at=%s "
+                "WHERE id=%s AND tenant_id=%s AND release_id=%s",
+                ("SUCCEEDED" if success else "FAILED", _dump(detail), datetime.now(timezone.utc),
+                 deployment_id, tenant_id, release_id), conn=conn,
+            )
+            await _execute(
+                "UPDATE releases SET status=%s, status_reason=%s, finished_at=%s "
+                "WHERE id=%s AND tenant_id=%s",
+                (status, "rollback callback", datetime.now(timezone.utc), release_id, tenant_id),
+                conn=conn,
+            )
+            await _audit(
+                conn=conn, tenant_id=tenant_id, release_id=release_id,
+                event_type="ROLLBACK_RESULT", actor=actor,
+                payload={"deployment_id": deployment_id, "success": success, "detail": detail},
+            )
+            return {"id": release_id, "status": status}

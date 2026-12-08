@@ -53,6 +53,9 @@ _MATRIX = {
     # P2 Release Gate：查看质量数据与批准发布分离，审批 / 风险接受仅 admin。
     "release_gate.approve": (True, False, False),
     "release_gate.accept_risk": (True, False, False),
+    "release.view": (True, False, False),
+    "release.deploy": (True, False, False),
+    "release.rollback": (True, False, False),
 }
 
 

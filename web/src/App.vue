@@ -29,10 +29,11 @@ const showRoleGate = computed(() =>
 const showKb = computed(() => hasFeature('kb.upload') || hasFeature('kb.publish'))
 const showDatasource = computed(() => hasFeature('datasource.manage'))
 const showEvaluation = computed(() => hasFeature('evaluation.view'))
+const showRelease = computed(() => hasFeature('release.view'))
 const showHealth = computed(() => true)
 
 const VIEW_LABELS: Record<string, string> = {
-  chat: '对话页', role: '角色页', kb: '知识库页', datasource: '数据源页', evaluations: '评估记录', quality: '质量治理', health: '平台健康',
+  chat: '对话页', role: '角色页', kb: '知识库页', datasource: '数据源页', evaluations: '评估记录', quality: '质量治理', releases: '发布管理', health: '平台健康',
 }
 const viewLabel = computed(() => canChat.value ? (VIEW_LABELS[String(route.name ?? '')] ?? '对话页') : '登录面')
 
@@ -125,6 +126,14 @@ function onSignOut(): void {
           active-class="is-active"
         >
           质量治理
+        </RouterLink>
+        <RouterLink
+          v-if="showRelease"
+          to="/releases"
+          class="ry-menu-item"
+          active-class="is-active"
+        >
+          发布管理
         </RouterLink>
         <RouterLink
           v-if="showHealth"

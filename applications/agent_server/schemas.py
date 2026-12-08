@@ -12,7 +12,7 @@ app 的查询/健康契约统一接入联邦网关的 shared_schemas，成为唯
 """
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from agent_runtime.schemas import (
     AdmissionDecision as AdmissionDecision,
@@ -269,6 +269,26 @@ class ReleaseApprovalRequest(BaseModel):
     """审批人从服务端身份上下文获取，请求体只提供理由。"""
 
     reason: str = Field(default="", max_length=512)
+
+
+class ReleaseCreateRequest(BaseModel):
+    release_id: str = Field(min_length=1, max_length=128)
+    environment: str = Field(min_length=1, max_length=32)
+    gate_id: str = Field(min_length=1, max_length=128)
+    git_rev: str = Field(default="", max_length=128)
+    image_digest: str = Field(default="", max_length=256)
+    config_version: str = Field(default="", max_length=128)
+    source: str = Field(default="manual", max_length=32)
+
+
+class ReleaseActionRequest(BaseModel):
+    reason: str = Field(default="", max_length=512)
+
+
+class ReleaseDeploymentResultRequest(BaseModel):
+    deployment_id: str = Field(min_length=1, max_length=128)
+    success: bool
+    detail: dict[str, Any] = Field(default_factory=dict)
 
 
 class ScorecardBuildRequest(BaseModel):

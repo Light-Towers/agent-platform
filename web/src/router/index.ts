@@ -15,6 +15,7 @@ import DatasourceConfig from '../components/DatasourceConfig.vue'
 import HealthView from '../components/HealthView.vue'
 import EvaluationView from '../components/EvaluationView.vue'
 import QualityView from '../components/QualityView.vue'
+import ReleaseView from '../components/ReleaseView.vue'
 import { useSessionStore } from '../stores/session.ts'
 
 const ROLE_FEATURES = ['kb.upload', 'datasource.manage', 'execution.control', 'human_task.decide']
@@ -45,6 +46,10 @@ export const router = createRouter({
     {
       path: '/quality', name: 'quality', component: QualityView,
       meta: { feature: 'evaluation.view' },
+    },
+    {
+      path: '/releases', name: 'releases', component: ReleaseView,
+      meta: { feature: 'release.view' },
     },
     { path: '/health', name: 'health', component: HealthView },
   ],
