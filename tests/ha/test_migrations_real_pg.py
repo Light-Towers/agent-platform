@@ -342,6 +342,34 @@ async def test_v31_concurrent_create_is_idempotent_on_real_pg(scratch_pool, monk
         assert artifacts_after[0] == 1
 
 
+async def test_terminal_run_rejects_langfuse_link_on_real_pg(scratch_pool, monkeypatch):
+    """H-11 真 PG：终态 Run 后 Langfuse 关联回填必须 fail-closed。"""
+    from agent_server.api import evaluation_service as eval_service
+
+    monkeypatch.setattr(eval_service, "get_pool", lambda: scratch_pool)
+    run = await eval_service.create_run(tenant_id="tenant-a", git_commit="git-a")
+    case = await eval_service.create_case(
+        tenant_id="tenant-a", run_id=run["id"], dataset_item_id="item-1"
+    )
+    await eval_service.record_score(
+        tenant_id="tenant-a", run_id=run["id"], case_id=case["id"],
+        name="route_accuracy", value=0.9,
+    )
+    assert await eval_service.link_langfuse_ids(
+        run_id=run["id"], case_id=case["id"], tenant_id="tenant-a",
+        trace_id="trace-1", langfuse_score_id="score-1",
+    ) == 1
+
+    await eval_service.update_run_status(
+        run["id"], "COMPLETED", tenant_id="tenant-a"
+    )
+    with pytest.raises(eval_service.DataIntegrityError, match="终态 Run"):
+        await eval_service.link_langfuse_ids(
+            run_id=run["id"], case_id=case["id"], tenant_id="tenant-a",
+            trace_id="trace-2", langfuse_score_id="score-2",
+        )
+
+
 async def test_checksum_detects_drift_on_real_pg(scratch_pool):
     """真实 PG 上篡改已应用版本的 checksum → run_migrations 必须拒绝。"""
     from agent_runtime.migrations.runner import MigrationError, run_migrations
