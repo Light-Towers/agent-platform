@@ -2,7 +2,7 @@
 
 > 类型：Spec（P3 做什么 / 对外契约 / 不变量）。
 > 对应 Plan：`docs/plans/plan-release-management-p3-2026-12-07.md`。
-> 状态：Final Audit Fix 完成本地审核，真环境验证待授权；`RELEASE_MANAGEMENT_ENABLED` 默认 False。
+> 状态：Final Audit Fix + 并发/时间绑定收口完成本地审核，真环境验证待授权；`RELEASE_MANAGEMENT_ENABLED` 默认 False。
 
 ## 1. 职责
 
@@ -58,7 +58,7 @@ CANCELLED 可由人工显式取消
 - `release_deployments`：部署 / 回滚意图与结果。
 - `release_audit_events`：append-only 审计。
 
-全部使用 tenant 复合外键与唯一键；审计 hash 使用规范化 JSON SHA-256。
+全部使用 tenant 复合外键与唯一键；审计 hash 使用规范化 JSON SHA-256。P3 v1 的审计为 append-only 业务审计，不提供防篡改 Hash 链、外部不可变存储或受限 DB Role；这些属于后续企业审计增强。
 
 ## 7. 明确不做
 

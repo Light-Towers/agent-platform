@@ -3,7 +3,7 @@
 > 类型：Plan（做什么 / 边界 / 验收），对应
 > `docs/plans/roadmap-agent-evaluation-2026-12-04.md` 与 P2 Spec
 > `docs/specs/spec-agent-quality-governance-2026-12-07.md`。
-> 状态：**Final Audit Fix 完成本地审核，真环境验证待授权；未部署**。
+> 状态：**Final Audit Fix + 并发/时间绑定收口完成本地审核；真环境验证待授权，未部署**。
 > 实施前提已满足：**P2 Freeze Evidence 已完成**（rev `7542cc04`，Final Audit 2 CI / 真 PG / E2E 通过）。
 
 ## 0. 结论与边界
@@ -346,3 +346,14 @@ P3 v1 只回答：
 | P1 | 回调权限不足 | 新增 `release.deployment_callback`，部署 / 回滚结果回调与普通业务写权限分离 |
 
 本地审核：Final Audit 专项 44/44；全量 `1338 passed / 35 skipped / 5 skill_live 外网超时（已忽略）`；迁移静态门禁 0 违规；ruff / 架构 / 前端门禁全绿。真 PG 031 up/down 与 Release Management E2E 待授权验证。
+
+## 16. 并发与时间绑定收口（2026-12-08）
+
+| 问题 | 修复 |
+|---|---|
+| Release 创建并发幂等 | 创建事务加 `pg_advisory_xact_lock(hashtext(...))`，避免并发请求同时通过预检后触发唯一键异常 |
+| Approval 时间绑定 | `approval.created_at` 与 `gate.decided_at` 改为 timezone-aware UTC datetime 比较，避免字符串比较在格式 / 时区下的误判 |
+| 审计链增强 | P3 v1 仍为 append-only 业务审计；前序 Hash 链 / 外部不可变存储 / 受限 DB Role 记为后续企业审计增强，不在本版本范围 |
+
+CI：`d0180c0a` 的 agent-platform-ci / ha / ha-assembly 三条工作流均成功。  
+本地审核：专项 45/45；全量 `1339 passed / 35 skipped / 5 skill_live 外网超时（已忽略）`；ruff / 架构 / 前端门禁全绿。

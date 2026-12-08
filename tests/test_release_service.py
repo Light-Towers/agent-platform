@@ -59,10 +59,10 @@ def _release_row(status="DRAFT"):
     )
 
 
-def _gate(decision="PASS"):
+def _gate(decision="PASS", decided_at=None):
     return {
         "id": "gate-1", "tenant_id": "default", "decision": decision,
-        "candidate_fingerprint": "fp-1",
+        "candidate_fingerprint": "fp-1", "decided_at": decided_at,
     }
 
 
@@ -75,6 +75,7 @@ async def _fake_get_gate(decision="PASS"):
 def test_create_release_is_idempotent_and_binds_gate_fingerprint(monkeypatch):
     pool = _FakePool(
         responses=[
+            _Cursor(rowcount=1),
             _Cursor(row=None),
             _Cursor(row=_artifact_row()),
             _Cursor(row=_release_row()),
@@ -96,12 +97,15 @@ def test_create_release_is_idempotent_and_binds_gate_fingerprint(monkeypatch):
     assert release["id"] == "release-row-1"
     assert any("WHERE tenant_id=%s AND release_id=%s AND environment=%s" in sql for sql, _ in pool.calls)
     assert not any("ON CONFLICT" in sql for sql, _ in pool.calls)
+    assert any("pg_advisory_xact_lock" in sql for sql, _ in pool.calls)
     assert any("RELEASE_CREATED" in str(params) for _, params in pool.calls)
 
 
 def test_create_release_rejects_same_key_different_artifact(monkeypatch):
     pool = _FakePool(
-        responses=[_Cursor(row=_release_row()), _Cursor(row=_artifact_row())]
+        responses=[
+            _Cursor(rowcount=1), _Cursor(row=_release_row()), _Cursor(row=_artifact_row())
+        ]
     )
     monkeypatch.setattr(service, "get_pool", lambda: pool)
 
@@ -185,6 +189,30 @@ def test_validate_release_ready_when_gate_pass_and_approval(monkeypatch):
     )
     assert result["status"] == "READY"
     assert any("FOR UPDATE" in sql for sql, _ in pool.calls)
+
+
+def test_validate_release_blocks_when_approval_predates_gate_decision(monkeypatch):
+    pool = _FakePool(
+        responses=[
+            _Cursor(row=_release_row("DRAFT")),
+            _Cursor(row=("approval-1", "APPROVED", "admin", "", "2026-12-08T00:00:00Z", "hash")),
+            _Cursor(rows=[]),
+            _Cursor(rowcount=1),
+            _Cursor(rowcount=1),
+            _Cursor(row=_release_row("BLOCKED")),
+        ]
+    )
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+    monkeypatch.setattr(gate_service, "canonical_hash", lambda payload: "hash")
+
+    async def fake_get_gate(**kwargs):
+        return _gate("PASS", decided_at="2026-12-08T01:00:00+00:00")
+    monkeypatch.setattr(gate_service, "get_release_gate", fake_get_gate)
+
+    result = asyncio.run(
+        service.validate_release(release_id="release-row-1", tenant_id="default", actor="admin")
+    )
+    assert result["status"] == "BLOCKED"
 
 
 def test_validate_release_blocks_when_gate_fail_without_risk(monkeypatch):

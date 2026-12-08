@@ -45,6 +45,21 @@ def _new_id() -> str:
     return uuid.uuid4().hex
 
 
+def _as_utc(value: Any) -> datetime | None:
+    if value in (None, ""):
+        return None
+    if isinstance(value, datetime):
+        dt = value
+    else:
+        try:
+            dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
 def _load(value: Any, default: Any) -> Any:
     if not value:
         return default
@@ -159,6 +174,10 @@ async def create_release(
     })
     async with _pool().connection() as conn:
         async with conn.transaction():
+            await _execute(
+                "SELECT pg_advisory_xact_lock(hashtext(%s))",
+                (f"release-create:{tenant_id}:{release_id}:{environment}",), conn=conn,
+            )
             existing = _row(
                 await _fetchone(
                     "SELECT * FROM releases "
@@ -265,7 +284,10 @@ async def validate_release(*, release_id: str, tenant_id: str, actor: str) -> di
                 }
                 binding_ok = gate_service.canonical_hash(approval_payload) == str(approval_row[5] or "")
                 if gate.get("decided_at") is not None:
-                    binding_ok = binding_ok and str(approval_row[4] or "") >= str(gate["decided_at"])
+                    approval_at = _as_utc(approval_row[4])
+                    decided_at = _as_utc(gate["decided_at"])
+                    binding_ok = binding_ok and approval_at is not None and decided_at is not None
+                    binding_ok = binding_ok and approval_at >= decided_at
 
             gate_decision = str(gate.get("decision") or "")
             state_ok = (
