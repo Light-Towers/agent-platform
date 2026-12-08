@@ -95,6 +95,16 @@ validated_status: READY
 
 详见：`docs/operations/ci-layering.md`
 
+冻结语义必须按层区分：
+
+- Deterministic CI：必须绿，代码冻结硬条件。
+- HA / PostgreSQL：仅当变更涉及 runtime / migration / HA 测试时是硬条件。
+- Assembly：仅当变更涉及镜像、compose、装配路径时是硬条件。
+- Live External：补充证据，手动、非阻断。
+- LLM Evaluation：独立质量雷达，手动、非阻断。
+
+主 CI 绿灯不再代表外网 live 或 LLM 评测通过。
+
 ## 5. 已回答的核心问题
 
 | 问题 | 当前回答 |
@@ -115,7 +125,7 @@ validated_status: READY
 - 生产 CI/CD 签名回调、nonce 防重放未实现；P3 为 manual-only callback。
 - Audit 为 append-only 业务审计，不是防篡改 Hash Chain。
 - P0 证据冻结覆盖 Score / Run Metric；Run Metadata / Forensic Snapshot 未做 DB 级不可变。
-- Evaluation Worker 启动会回收孤儿 Run，但未实现完整 lease / heartbeat / 全局并发上限。
+- Evaluation Worker 已实现 worker_id / lease_until / heartbeat_at 租约与过期回收；全局并发上限仍是单进程 semaphore，不是集群级配额。
 
 ## 7. 最终结论
 
