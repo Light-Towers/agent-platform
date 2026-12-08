@@ -52,6 +52,24 @@ def _artifact_row():
     )
 
 
+def _bypass_cross_stage_checks(monkeypatch):
+    async def noop(**kwargs):
+        return None
+
+    async def evidence_ok(**kwargs):
+        return True
+
+    monkeypatch.setattr(service, "_assert_artifact_matches_gate", noop)
+    monkeypatch.setattr(gate_service, "verify_gate_evidence_sources", evidence_ok)
+
+
+def _artifact_row():
+    return (
+        "artifact-1", "default", "release-1", "git", "sha256:img", "cfg-v1",
+        "hash-1", "manual", "admin", datetime.now(timezone.utc),
+    )
+
+
 def _release_row(status="DRAFT"):
     return (
         "release-row-1", "default", "release-1", "artifact-1", "staging", "gate-1",
@@ -89,7 +107,59 @@ def test_as_utc_handles_time_boundaries():
     assert service._as_utc("invalid") is None
 
 
+def test_assert_artifact_matches_gate_rejects_mismatch():
+    gate = {
+        "release_id": "release-1", "environment": "staging",
+        "candidate_git_rev": "git-a", "image_digest": "sha256:a",
+        "service_config_version": "cfg-a",
+    }
+    with pytest.raises(service.DataIntegrityError, match="Artifact 与 P2 Gate Candidate"):
+        asyncio.run(
+            service._assert_artifact_matches_gate(
+                gate=gate, artifact=None, conn=None, release_id="release-1",
+                environment="staging", git_rev="git-b", image_digest="sha256:a",
+                config_version="cfg-a",
+            )
+        )
+
+
+def test_validate_blocks_when_evidence_source_changed(monkeypatch):
+    pool = _FakePool(
+        responses=[
+            _Cursor(row=_release_row("DRAFT")),
+            _Cursor(row=_gate_row("PASS", datetime.now(timezone.utc))),
+            _Cursor(row=_artifact_row()),
+            _Cursor(row=("approval-1", "APPROVED", "admin", "", datetime.now(timezone.utc), "hash")),
+            _Cursor(rows=[]),
+            _Cursor(rowcount=1),
+            _Cursor(rowcount=1),
+        ]
+    )
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+
+    async def noop(**kwargs):
+        return None
+
+    async def broken(**kwargs):
+        return False
+
+    monkeypatch.setattr(service, "_assert_artifact_matches_gate", noop)
+    monkeypatch.setattr(gate_service, "verify_gate_evidence_sources", broken)
+    monkeypatch.setattr(gate_service, "canonical_hash", lambda payload: "hash")
+
+    async def fake_get_gate(**kwargs):
+        return _gate("PASS")
+    monkeypatch.setattr(gate_service, "get_release_gate", fake_get_gate)
+
+    result = asyncio.run(
+        service.validate_release(release_id="release-row-1", tenant_id="default", actor="admin")
+    )
+    assert result["status"] == "BLOCKED"
+    assert result["status_reason"] == "evidence source changed"
+
+
 def test_create_release_is_idempotent_and_binds_gate_fingerprint(monkeypatch):
+    _bypass_cross_stage_checks(monkeypatch)
     pool = _FakePool(
         responses=[
             _Cursor(rowcount=1),
@@ -119,6 +189,7 @@ def test_create_release_is_idempotent_and_binds_gate_fingerprint(monkeypatch):
 
 
 def test_create_release_rejects_same_key_different_artifact(monkeypatch):
+    _bypass_cross_stage_checks(monkeypatch)
     pool = _FakePool(
         responses=[
             _Cursor(rowcount=1), _Cursor(row=_release_row()), _Cursor(row=_artifact_row())
@@ -201,10 +272,12 @@ def test_validate_release_rejects_non_validatable_states(monkeypatch, status):
 
 
 def test_validate_release_ready_when_gate_pass_and_approval(monkeypatch):
+    _bypass_cross_stage_checks(monkeypatch)
     pool = _FakePool(
         responses=[
             _Cursor(row=_release_row("DRAFT")),
             _Cursor(row=_gate_row("PASS", datetime.now(timezone.utc))),
+            _Cursor(row=_artifact_row()),
             _Cursor(row=("approval-1", "APPROVED", "admin", "", datetime.now(timezone.utc), "hash")),
             _Cursor(rows=[]),
             _Cursor(rowcount=1),
@@ -226,10 +299,12 @@ def test_validate_release_ready_when_gate_pass_and_approval(monkeypatch):
 
 
 def test_validate_release_blocks_when_approval_predates_gate_decision(monkeypatch):
+    _bypass_cross_stage_checks(monkeypatch)
     pool = _FakePool(
         responses=[
             _Cursor(row=_release_row("DRAFT")),
             _Cursor(row=_gate_row("PASS", "2026-12-08T01:00:00+00:00")),
+            _Cursor(row=_artifact_row()),
             _Cursor(row=("approval-1", "APPROVED", "admin", "", "2026-12-08T00:00:00Z", "hash")),
             _Cursor(rows=[]),
             _Cursor(rowcount=1),
@@ -250,10 +325,12 @@ def test_validate_release_blocks_when_approval_predates_gate_decision(monkeypatc
 
 
 def test_validate_release_blocks_when_gate_fail_without_risk(monkeypatch):
+    _bypass_cross_stage_checks(monkeypatch)
     pool = _FakePool(
         responses=[
             _Cursor(row=_release_row("DRAFT")),
             _Cursor(row=_gate_row("FAIL", datetime.now(timezone.utc))),
+            _Cursor(row=_artifact_row()),
             _Cursor(rows=[]),
             _Cursor(rowcount=1),
             _Cursor(rowcount=1),
@@ -271,10 +348,12 @@ def test_validate_release_blocks_when_gate_fail_without_risk(monkeypatch):
 
 
 def test_authorize_revalidates_approval_version(monkeypatch):
+    _bypass_cross_stage_checks(monkeypatch)
     pool = _FakePool(
         responses=[
             _Cursor(row=_release_row("READY")),
             _Cursor(row=_gate_row("PASS", datetime.now(timezone.utc))),
+            _Cursor(row=_artifact_row()),
             _Cursor(row=("approval-new", "APPROVED", "admin", "", datetime.now(timezone.utc), "hash")),
             _Cursor(rows=[]),
         ]

@@ -111,7 +111,7 @@ def test_record_score_uses_case_metric_identity_and_rejects_nonfinite(monkeypatc
         )
     )
 
-    sql, args = pool.calls[0]
+    sql, args = pool.calls[1]
     assert "ON CONFLICT (run_id, case_id, name, metric_version)" in sql
     assert "v1" in args
     assert json.loads(args[-1]) == {"evaluation_run_id": "run-1"}
@@ -145,7 +145,7 @@ def test_run_metric_write_rejects_bad_values_and_upserts(monkeypatch):
         )
     )
     assert created["name"] == "route_accuracy"
-    sql, args = pool.calls[0]
+    sql, args = pool.calls[1]
     assert "ON CONFLICT (run_id, name, metric_version)" in sql
     assert "evaluation_run_metrics" in sql
     assert len(args) == len(service._METRIC_FIELDS)

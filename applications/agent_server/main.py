@@ -284,6 +284,16 @@ async def lifespan(app: FastAPI):
         db_pool_max_size=settings.db_pool_max_size,
     )
     pool = get_pool()
+    if pool is not None:
+        from agent_runtime.workspace_registry import server_tenant_id
+
+        from agent_server.api import evaluation_service as eval_service
+
+        recovered = await eval_service.mark_orphan_runs(
+            tenant_id=server_tenant_id(settings.default_tenant_id)
+        )
+        if recovered:
+            logger.info("evaluation orphan runs marked ERROR: %d", recovered)
     checkpointer = await _build_checkpointer()
 
     # §20.1/20.2 + P3-1: 构建 PG 持久化后端

@@ -271,6 +271,11 @@ class ReleaseApprovalRequest(BaseModel):
     reason: str = Field(default="", max_length=512)
 
 
+class EvaluationCompareRequest(BaseModel):
+    baseline: str = Field(min_length=1, max_length=128)
+    candidate: str = Field(min_length=1, max_length=128)
+
+
 class ReleaseCreateRequest(BaseModel):
     release_id: str = Field(min_length=1, max_length=128)
     environment: str = Field(min_length=1, max_length=32)
@@ -300,6 +305,7 @@ class ScorecardBuildRequest(BaseModel):
     deployment_id: str = Field(default="", max_length=128)
     image_digest: str = Field(default="", max_length=256)
     service_config_version: str = Field(default="", max_length=128)
+    metric_version: str = Field(default="v1", max_length=32)
 
 
 class SessionInfo(BaseModel):

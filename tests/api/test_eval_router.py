@@ -8,7 +8,7 @@ from agent_server.api import evaluation_router as router_module
 from agent_server.api import evaluation_service as service
 from agent_server.api.evaluation_router import router
 from agent_server.evaluation.policy import GatePolicy, RegressionRule
-from agent_server.schemas import EvaluationCreateRequest
+from agent_server.schemas import EvaluationCompareRequest, EvaluationCreateRequest
 from fastapi import HTTPException
 
 
@@ -21,7 +21,7 @@ def test_p1_routes_are_registered():
     for path, method in (
         ("/evaluations", ("GET",)),
         ("/evaluations", ("POST",)),
-        ("/evaluations/compare", ("GET",)),
+        ("/evaluations/compare", ("POST",)),
         ("/evaluations/{run_id}/baseline", ("POST",)),
         ("/evaluations/{run_id}/cancel", ("POST",)),
         ("/evaluations/{run_id}/cases", ("GET",)),
@@ -129,7 +129,8 @@ def test_compare_requires_completed_runs_and_separates_result(monkeypatch):
 
     result = asyncio.run(
         router_module.compare_evaluations(
-            baseline="base", candidate="cand", _auth=None, _feature=None
+            EvaluationCompareRequest(baseline="base", candidate="cand"),
+            _auth=None, _feature=None,
         )
     )
     assert result["decision"] == "INCONCLUSIVE"

@@ -49,6 +49,7 @@ export interface GateResult {
 }
 
 export interface CompareResult {
+  compare_result_id: string
   baseline_run_id: string
   candidate_run_id: string
   comparable: boolean
@@ -159,8 +160,15 @@ export async function compareEvaluations(
   candidate: string,
   fetchImpl?: typeof fetch,
 ): Promise<CompareResult> {
-  const query = new URLSearchParams({ baseline, candidate })
-  const data = await get(`/evaluations/compare?${query.toString()}`, token, fetchImpl)
+  const doFetch = fetchImpl ?? globalThis.fetch
+  const h = headers(token)
+  h.set('Content-Type', 'application/json')
+  const data = await readResp(await doFetch('/evaluations/compare', {
+    method: 'POST',
+    headers: h,
+    body: JSON.stringify({ baseline, candidate }),
+    cache: 'no-store',
+  }), '评测对比')
   return data as unknown as CompareResult
 }
 

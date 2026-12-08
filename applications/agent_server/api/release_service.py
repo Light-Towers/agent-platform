@@ -162,6 +162,36 @@ async def list_audit_events(*, release_id: str, tenant_id: str) -> list[dict[str
     return [_row(row, AUDIT_FIELDS) or {} for row in rows]
 
 
+async def _assert_artifact_matches_gate(
+    *, gate: dict[str, Any], artifact: dict[str, Any] | None = None,
+    conn: Any, release_id: str, environment: str,
+    git_rev: str, image_digest: str, config_version: str,
+) -> None:
+    expected = {
+        "release_id": str(gate.get("release_id") or ""),
+        "environment": str(gate.get("environment") or ""),
+        "git_rev": str(gate.get("candidate_git_rev") or ""),
+        "image_digest": str(gate.get("image_digest") or ""),
+        "config_version": str(gate.get("service_config_version") or ""),
+    }
+    actual = {
+        "release_id": str(release_id or ""),
+        "environment": str(environment or ""),
+        "git_rev": str(git_rev or ""),
+        "image_digest": str(image_digest or ""),
+        "config_version": str(config_version or ""),
+    }
+    if artifact is not None:
+        actual.update({
+            "release_id": str(artifact.get("release_id") or ""),
+            "git_rev": str(artifact.get("git_rev") or ""),
+            "image_digest": str(artifact.get("image_digest") or ""),
+            "config_version": str(artifact.get("config_version") or ""),
+        })
+    if any(expected[key] and expected[key] != actual[key] for key in expected):
+        raise DataIntegrityError("Release Artifact 与 P2 Gate Candidate 不一致")
+
+
 async def create_release(
     *, tenant_id: str, release_id: str, environment: str, gate_id: str,
     git_rev: str, image_digest: str, config_version: str,
@@ -170,6 +200,12 @@ async def create_release(
     gate = await gate_service.get_release_gate(gate_id=gate_id, tenant_id=tenant_id)
     if gate is None:
         raise DataIntegrityError("P2 Release Gate 不存在")
+    async with _pool().connection() as precheck_conn:
+        await _assert_artifact_matches_gate(
+            gate=gate, conn=precheck_conn, release_id=release_id,
+            environment=environment, git_rev=git_rev,
+            image_digest=image_digest, config_version=config_version,
+        )
     artifact_hash = gate_service.canonical_hash({
         "git_rev": git_rev, "image_digest": image_digest, "config_version": config_version,
     })
@@ -263,7 +299,19 @@ async def _gate_approval_state(
         raise DataIntegrityError("P2 Release Gate 不存在")
     if str(gate.get("candidate_fingerprint") or "") != release["gate_fingerprint"]:
         raise DataIntegrityError("Artifact 与 Gate 候选指纹不一致")
+    artifact = await _fetchone(
+        "SELECT * FROM release_artifacts WHERE id=%s AND tenant_id=%s",
+        (release["artifact_id"], tenant_id), conn=conn,
+    )
+    await _assert_artifact_matches_gate(
+        gate=gate, artifact=_row(artifact, ARTIFACT_FIELDS), conn=conn,
+        release_id=release["release_id"], environment=release["environment"],
+        git_rev="", image_digest="", config_version="",
+    )
 
+    evidence_ok = await gate_service.verify_gate_evidence_sources(
+        gate_id=release["gate_id"], tenant_id=tenant_id, conn=conn
+    )
     approval_row = await _fetchone(
         "SELECT id, state, actor, reason, created_at, evidence_hash "
         "FROM quality_approvals WHERE gate_id=%s AND tenant_id=%s "
@@ -288,7 +336,9 @@ async def _gate_approval_state(
             "created_at": approval_row[4],
             "evidence": [list(item) for item in evidence_rows],
         }
-        binding_ok = gate_service.canonical_hash(approval_payload) == str(approval_row[5] or "")
+        binding_ok = evidence_ok and (
+            gate_service.canonical_hash(approval_payload) == str(approval_row[5] or "")
+        )
         if gate.get("decided_at") is not None:
             approval_at = _as_utc(approval_row[4])
             decided_at = _as_utc(gate["decided_at"])
@@ -309,7 +359,9 @@ async def _gate_approval_state(
     )
     if not (state_ok and binding_ok):
         reason = (
-            "approval binding mismatch"
+            "evidence source changed"
+            if not evidence_ok
+            else "approval binding mismatch"
             if state_ok and not binding_ok
             else f"gate={gate_decision} approval={approval_state or 'NONE'}"
         )

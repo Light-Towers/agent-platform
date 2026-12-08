@@ -14,7 +14,7 @@ import uuid
 
 from agent_core.guardrails.errors import mask_exception_for_client
 from agent_runtime.workspace_registry import server_tenant_id
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException
 
 from agent_server.api import evaluation_service as service
 from agent_server.api.auth import require_feature, verify_api_key
@@ -32,7 +32,7 @@ from agent_server.evaluation.orchestrator import (
 )
 from agent_server.evaluation.policy import load_policy
 from agent_server.evaluation.scoring import load_golden
-from agent_server.schemas import EvaluationCreateRequest
+from agent_server.schemas import EvaluationCompareRequest, EvaluationCreateRequest
 
 router = APIRouter(tags=["evaluation"])
 
@@ -103,14 +103,15 @@ async def list_evaluations(
     return {"items": rows, "total": rows.total, "page": offset // max(limit, 1) + 1, "limit": limit}
 
 
-@router.get("/evaluations/compare")
+@router.post("/evaluations/compare")
 async def compare_evaluations(
-    baseline: str = Query(..., min_length=1),
-    candidate: str = Query(..., min_length=1),
+    req: EvaluationCompareRequest,
     _auth=Depends(verify_api_key),
     _feature=Depends(require_feature("evaluation.view")),
 ):
     tenant = _tenant()
+    baseline = req.baseline
+    candidate = req.candidate
     base = await service.get_run(run_id=baseline, tenant_id=tenant)
     cand = await service.get_run(run_id=candidate, tenant_id=tenant)
     if base is None or cand is None:
@@ -189,7 +190,7 @@ async def compare_evaluations(
         decision = decision_obj.decision
         details = {**decision_obj.details, "reason": decision_obj.reasons, "max_drop": max_drop}
 
-    await service.save_gate_result(
+    compare_result = await service.save_gate_result(
         run_id=candidate,
         tenant_id=tenant,
         policy_version=str(cand.get("policy_version") or ""),
@@ -204,6 +205,7 @@ async def compare_evaluations(
         },
     )
     return {
+        "compare_result_id": str(compare_result.get("id") or ""),
         "baseline_run_id": baseline,
         "candidate_run_id": candidate,
         "comparable": comparable,
