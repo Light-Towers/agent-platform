@@ -187,6 +187,36 @@ async def test_v29_down_up_is_idempotent_on_real_pg(scratch_pool):
         assert row[0] == "evaluation_run_deployments"
 
 
+async def test_v31_down_up_is_idempotent_on_real_pg(scratch_pool):
+    """031 真 PG down/up 回归：Release Management 对象可回滚并重建。"""
+    from agent_runtime.migrations import runner
+
+    await runner.run_migrations(scratch_pool)
+    mig_dir = Path(runner.__file__).parent
+    down_sql = (mig_dir / "031_release_management.down.sql").read_text(encoding="utf-8")
+    up_sql = (mig_dir / "031_release_management.up.sql").read_text(encoding="utf-8")
+
+    async def _execute_script(sql: str) -> None:
+        async with scratch_pool.connection() as conn:
+            for statement in sql.split(";"):
+                if statement.strip():
+                    await conn.execute(statement)
+
+    await _execute_script(down_sql)
+    async with scratch_pool.connection() as conn:
+        row = await (await conn.execute(
+            "SELECT to_regclass('public.release_audit_events')"
+        )).fetchone()
+        assert row[0] is None
+
+    await _execute_script(up_sql)
+    async with scratch_pool.connection() as conn:
+        row = await (await conn.execute(
+            "SELECT to_regclass('public.release_audit_events')"
+        )).fetchone()
+        assert row[0] == "release_audit_events"
+
+
 async def test_checksum_detects_drift_on_real_pg(scratch_pool):
     """真实 PG 上篡改已应用版本的 checksum → run_migrations 必须拒绝。"""
     from agent_runtime.migrations.runner import MigrationError, run_migrations

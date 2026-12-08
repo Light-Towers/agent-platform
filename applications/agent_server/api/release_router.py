@@ -48,11 +48,14 @@ async def create_release(
     _feature=Depends(require_feature("release.deploy")),
 ):
     _require_enabled()
-    return await service.create_release(
-        tenant_id=_tenant(), release_id=req.release_id, environment=req.environment,
-        gate_id=req.gate_id, git_rev=req.git_rev, image_digest=req.image_digest,
-        config_version=req.config_version, source=req.source, actor=_actor(),
-    )
+    try:
+        return await service.create_release(
+            tenant_id=_tenant(), release_id=req.release_id, environment=req.environment,
+            gate_id=req.gate_id, git_rev=req.git_rev, image_digest=req.image_digest,
+            config_version=req.config_version, source=req.source, actor=_actor(),
+        )
+    except service.DataIntegrityError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.get("")

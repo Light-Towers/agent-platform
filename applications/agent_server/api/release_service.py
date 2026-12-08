@@ -240,6 +240,73 @@ async def create_release(
             return release
 
 
+async def _gate_approval_state(
+    *, release: dict[str, Any], tenant_id: str, conn: Any
+) -> dict[str, Any]:
+    gate = await gate_service.get_release_gate(
+        gate_id=release["gate_id"], tenant_id=tenant_id
+    )
+    if gate is None:
+        raise DataIntegrityError("P2 Release Gate 不存在")
+    if str(gate.get("candidate_fingerprint") or "") != release["gate_fingerprint"]:
+        raise DataIntegrityError("Artifact 与 Gate 候选指纹不一致")
+
+    approval_row = await _fetchone(
+        "SELECT id, state, actor, reason, created_at, evidence_hash "
+        "FROM quality_approvals WHERE gate_id=%s AND tenant_id=%s "
+        "ORDER BY created_at DESC LIMIT 1",
+        (release["gate_id"], tenant_id), conn=conn,
+    )
+    approval_id = str(approval_row[0]) if approval_row else ""
+    approval_state = str(approval_row[1]) if approval_row else ""
+    binding_ok = False
+    if approval_row is not None:
+        evidence_rows = await _fetchall(
+            "SELECT evidence_type, evidence_id, evidence_hash FROM release_gate_evidence "
+            "WHERE gate_id=%s AND tenant_id=%s ORDER BY evidence_type, evidence_id",
+            (release["gate_id"], tenant_id), conn=conn,
+        )
+        approval_payload = {
+            "gate_id": release["gate_id"],
+            "decision": str(gate.get("decision") or ""),
+            "state": approval_state,
+            "actor": str(approval_row[2] or ""),
+            "reason": str(approval_row[3] or ""),
+            "created_at": approval_row[4],
+            "evidence": [list(item) for item in evidence_rows],
+        }
+        binding_ok = gate_service.canonical_hash(approval_payload) == str(approval_row[5] or "")
+        if gate.get("decided_at") is not None:
+            approval_at = _as_utc(approval_row[4])
+            decided_at = _as_utc(gate["decided_at"])
+            binding_ok = binding_ok and approval_at is not None and decided_at is not None
+            binding_ok = binding_ok and approval_at >= decided_at
+
+    gate_decision = str(gate.get("decision") or "")
+    state_ok = (
+        (gate_decision == "PASS" and approval_state == "APPROVED")
+        or (gate_decision != "PASS" and approval_state == "ACCEPTED_WITH_RISK")
+    )
+    if not (state_ok and binding_ok):
+        reason = (
+            "approval binding mismatch"
+            if state_ok and not binding_ok
+            else f"gate={gate_decision} approval={approval_state or 'NONE'}"
+        )
+    elif gate_decision == "PASS":
+        reason = "gate=PASS approval=APPROVED"
+    else:
+        reason = f"gate={gate_decision} risk accepted"
+    return {
+        "approval_id": approval_id,
+        "approval_state": approval_state,
+        "gate_decision": gate_decision,
+        "state_ok": state_ok,
+        "binding_ok": binding_ok,
+        "reason": reason,
+    }
+
+
 async def validate_release(*, release_id: str, tenant_id: str, actor: str) -> dict[str, Any]:
     async with _pool().connection() as conn:
         async with conn.transaction():
@@ -250,61 +317,10 @@ async def validate_release(*, release_id: str, tenant_id: str, actor: str) -> di
             release = _row(row, RELEASE_FIELDS)
             if release is None:
                 raise DataIntegrityError("Release 不存在")
-            gate = await gate_service.get_release_gate(
-                gate_id=release["gate_id"], tenant_id=tenant_id
-            )
-            if gate is None:
-                raise DataIntegrityError("P2 Release Gate 不存在")
-            if str(gate.get("candidate_fingerprint") or "") != release["gate_fingerprint"]:
-                raise DataIntegrityError("Artifact 与 Gate 候选指纹不一致")
-
-            approval_row = await _fetchone(
-                "SELECT id, state, actor, reason, created_at, evidence_hash "
-                "FROM quality_approvals WHERE gate_id=%s AND tenant_id=%s "
-                "ORDER BY created_at DESC LIMIT 1",
-                (release["gate_id"], tenant_id), conn=conn,
-            )
-            approval_id = str(approval_row[0]) if approval_row else ""
-            approval_state = str(approval_row[1]) if approval_row else ""
-            binding_ok = False
-            if approval_row is not None:
-                evidence_rows = await _fetchall(
-                    "SELECT evidence_type, evidence_id, evidence_hash FROM release_gate_evidence "
-                    "WHERE gate_id=%s AND tenant_id=%s ORDER BY evidence_type, evidence_id",
-                    (release["gate_id"], tenant_id), conn=conn,
-                )
-                approval_payload = {
-                    "gate_id": release["gate_id"],
-                    "decision": str(gate.get("decision") or ""),
-                    "state": approval_state,
-                    "actor": str(approval_row[2] or ""),
-                    "reason": str(approval_row[3] or ""),
-                    "created_at": approval_row[4],
-                    "evidence": [list(item) for item in evidence_rows],
-                }
-                binding_ok = gate_service.canonical_hash(approval_payload) == str(approval_row[5] or "")
-                if gate.get("decided_at") is not None:
-                    approval_at = _as_utc(approval_row[4])
-                    decided_at = _as_utc(gate["decided_at"])
-                    binding_ok = binding_ok and approval_at is not None and decided_at is not None
-                    binding_ok = binding_ok and approval_at >= decided_at
-
-            gate_decision = str(gate.get("decision") or "")
-            state_ok = (
-                (gate_decision == "PASS" and approval_state == "APPROVED")
-                or (gate_decision != "PASS" and approval_state == "ACCEPTED_WITH_RISK")
-            )
-            ready = state_ok and binding_ok
-            if not ready:
-                reason = (
-                    "approval binding mismatch"
-                    if state_ok and not binding_ok
-                    else f"gate={gate_decision} approval={approval_state or 'NONE'}"
-                )
-            elif gate_decision == "PASS":
-                reason = "gate=PASS approval=APPROVED"
-            else:
-                reason = f"gate={gate_decision} risk accepted"
+            binding = await _gate_approval_state(release=release, tenant_id=tenant_id, conn=conn)
+            approval_id = str(binding["approval_id"] or "")
+            ready = binding["state_ok"] and binding["binding_ok"]
+            reason = str(binding["reason"])
             status = "READY" if ready else "BLOCKED"
             await _execute(
                 "UPDATE releases SET status=%s, status_reason=%s, approval_id=%s WHERE id=%s AND tenant_id=%s",
@@ -332,6 +348,11 @@ async def authorize_release(*, release_id: str, tenant_id: str, actor: str, reas
                 raise DataIntegrityError("Release 不存在")
             if release["status"] != "READY":
                 raise DataIntegrityError("只有 READY 的 Release 可以授权")
+            binding = await _gate_approval_state(release=release, tenant_id=tenant_id, conn=conn)
+            if not (binding["state_ok"] and binding["binding_ok"]):
+                raise DataIntegrityError("Gate/Approval 证据已变化，需重新 Validate")
+            if str(binding["approval_id"] or "") != str(release["approval_id"] or ""):
+                raise DataIntegrityError("Approval 已变化，需重新 Validate")
             now = datetime.now(timezone.utc)
             await _execute(
                 "UPDATE releases SET status='AUTHORIZED', authorized_by=%s, authorized_at=%s, "
