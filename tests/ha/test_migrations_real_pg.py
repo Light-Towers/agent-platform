@@ -18,6 +18,7 @@ FAIL，门禁策略单一来源见 conftest `pg_gate` fixture，W-3）。
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 from pathlib import Path
@@ -211,10 +212,90 @@ async def test_v31_down_up_is_idempotent_on_real_pg(scratch_pool):
 
     await _execute_script(up_sql)
     async with scratch_pool.connection() as conn:
-        row = await (await conn.execute(
-            "SELECT to_regclass('public.release_audit_events')"
+        for table in (
+            "release_artifacts", "releases", "release_deployments", "release_audit_events"
+        ):
+            row = await (await conn.execute(
+                f"SELECT to_regclass('public.{table}')"
+            )).fetchone()
+            assert row[0] == table
+        constraints = await (await conn.execute(
+            "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+            "WHERE connamespace='public'::regnamespace AND conrelid::regclass::text IN "
+            "('release_artifacts','releases','release_deployments','release_audit_events')"
+        )).fetchall()
+        definitions = "\n".join(str(row[0]) for row in constraints)
+        assert "UNIQUE (tenant_id, release_id, environment)" in definitions
+        assert "FOREIGN KEY (tenant_id, release_id, environment)" in definitions
+        indexes = await (await conn.execute(
+            "SELECT indexname FROM pg_indexes WHERE schemaname='public' "
+            "AND tablename IN ('releases','release_audit_events')"
+        )).fetchall()
+        names = {str(row[0]) for row in indexes}
+        assert {"idx_releases_scope", "idx_release_audit_scope"} <= names
+
+        await conn.execute(
+            "INSERT INTO release_artifacts "
+            "(id, tenant_id, release_id, artifact_hash) VALUES (%s,%s,%s,%s)",
+            ("artifact-a", "tenant-a", "release-a", "hash-a"),
+        )
+        await conn.execute(
+            "INSERT INTO releases "
+            "(id, tenant_id, release_id, artifact_id, environment, gate_id, status) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s)",
+            ("release-row-a", "tenant-a", "release-a", "artifact-a", "staging", "gate-a", "DRAFT"),
+        )
+        await conn.execute(
+            "INSERT INTO release_audit_events "
+            "(id, tenant_id, release_id, environment, event_type, payload_hash) "
+            "VALUES (%s,%s,%s,%s,%s,%s)",
+            ("audit-a", "tenant-a", "release-row-a", "staging", "RELEASE_CREATED", "hash-a"),
+        )
+
+
+async def test_v31_concurrent_create_is_idempotent_on_real_pg(scratch_pool):
+    """真 PG 并发创建：相同幂等键只产生一个 Release / Artifact。"""
+    from agent_runtime.migrations import runner
+
+    await runner.run_migrations(scratch_pool)
+
+    async def create_once() -> None:
+        async with scratch_pool.connection() as conn:
+            async with conn.transaction():
+                await conn.execute(
+                    "SELECT pg_advisory_xact_lock(hashtext(%s))",
+                    ("release-create:tenant-a:release-concurrent:staging",),
+                )
+                await conn.execute(
+                    "INSERT INTO release_artifacts "
+                    "(id, tenant_id, release_id, artifact_hash) VALUES (%s,%s,%s,%s) "
+                    "ON CONFLICT (tenant_id, release_id, artifact_hash) DO NOTHING",
+                    ("artifact-concurrent", "tenant-a", "release-concurrent", "hash-concurrent"),
+                )
+                await conn.execute(
+                    "INSERT INTO releases "
+                    "(id, tenant_id, release_id, artifact_id, environment, gate_id, status) "
+                    "VALUES (%s,%s,%s,%s,%s,%s,%s) "
+                    "ON CONFLICT (tenant_id, release_id, environment) DO NOTHING",
+                    (
+                        "release-concurrent-row", "tenant-a", "release-concurrent",
+                        "artifact-concurrent", "staging", "gate-concurrent", "DRAFT",
+                    ),
+                )
+
+    await asyncio.gather(create_once(), create_once())
+
+    async with scratch_pool.connection() as conn:
+        releases = await (await conn.execute(
+            "SELECT COUNT(*) FROM releases WHERE tenant_id=%s AND release_id=%s",
+            ("tenant-a", "release-concurrent"),
         )).fetchone()
-        assert row[0] == "release_audit_events"
+        artifacts = await (await conn.execute(
+            "SELECT COUNT(*) FROM release_artifacts WHERE tenant_id=%s AND release_id=%s",
+            ("tenant-a", "release-concurrent"),
+        )).fetchone()
+        assert releases[0] == 1
+        assert artifacts[0] == 1
 
 
 async def test_checksum_detects_drift_on_real_pg(scratch_pool):

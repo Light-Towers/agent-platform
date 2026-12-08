@@ -3,7 +3,7 @@
 > 类型：Plan（做什么 / 边界 / 验收），对应
 > `docs/plans/roadmap-agent-evaluation-2026-12-04.md` 与 P2 Spec
 > `docs/specs/spec-agent-quality-governance-2026-12-07.md`。
-> 状态：**Final Audit Fix + 并发/时间/授权重验收口完成本地审核；真环境验证待授权，未部署**。
+> 状态：**Final Hardening 完成本地审核；真环境验证待授权，未部署**。
 > 实施前提已满足：**P2 Freeze Evidence 已完成**（rev `7542cc04`，Final Audit 2 CI / 真 PG / E2E 通过）。
 
 ## 0. 结论与边界
@@ -367,3 +367,16 @@ CI：`d0180c0a` 的 agent-platform-ci / ha / ha-assembly 三条工作流均成�
 | 真 PG 031 回归 | HA 真 PG 测试新增 031 down/up 幂等用例 |
 
 本地审核：专项 47/47；全量 `1341 passed / 36 skipped / 5 skill_live 外网超时（已忽略）`；ruff / 架构 / 迁移静态 / 前端门禁全绿。真 PG 031 down/up 与 Release Management E2E 仍待授权执行。
+
+## 18. Final Hardening（2026-12-08）
+
+| 优先级 | 问题 | 修复 |
+|---|---|---|
+| P1 | Authorize 与 Approval 写入未共享 Gate 行锁 | Validate / Authorize 统一按 Release → Gate 顺序 `FOR UPDATE` 读取 Gate，与 `record_approval()` 共享 Gate 行锁 |
+| P1 | PENDING Gate 可被风险接受 | P2 `record_approval()` 只允许 FAIL / INCONCLUSIVE 风险接受；P3 状态判定同步收紧 |
+| P1 | Gate 最终状态缺 decided_at | PASS / FAIL / INCONCLUSIVE 无有效 decided_at 时 fail-closed，拒绝 READY |
+| P2 | 真 PG 并发创建未验证 | HA 真 PG 测试新增同幂等键并发创建，只产生一个 Release / Artifact |
+| P2 | 031 Down/Up 验证不完整 | 四张表、唯一约束、复合外键、索引与插入路径全部纳入真 PG 回归 |
+| P2 | 时间格式边界 | UTC、偏移时区、无时区、非法时间测试补齐 |
+
+本地审核：专项 66/66；全量 `1343 passed / 37 skipped / 5 skill_live 外网超时（已忽略）`；ruff / 架构 / 迁移静态 / 前端门禁全绿。

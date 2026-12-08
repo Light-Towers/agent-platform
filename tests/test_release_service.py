@@ -66,10 +66,27 @@ def _gate(decision="PASS", decided_at=None):
     }
 
 
+def _gate_row(decision="PASS", decided_at=None):
+    now = datetime.now(timezone.utc)
+    return (
+        "gate-1", "default", "release-1", "git", "sha256:img", "router_quality_profile",
+        "dataset", "eval-v1", "run-1", "base-1", "cmp-1", "staging", "dep-1",
+        decided_at or now, "cfg-v1", "fp-1", decision, "[]", now, decided_at,
+    )
+
+
 async def _fake_get_gate(decision="PASS"):
     def _inner(**kwargs):
         return _gate(decision)
     return _inner
+
+
+def test_as_utc_handles_time_boundaries():
+    expected = datetime(2026, 12, 8, tzinfo=timezone.utc)
+    assert service._as_utc("2026-12-08T00:00:00Z") == expected
+    assert service._as_utc("2026-12-08T08:00:00+08:00") == expected
+    assert service._as_utc("2026-12-08T00:00:00") == expected
+    assert service._as_utc("invalid") is None
 
 
 def test_create_release_is_idempotent_and_binds_gate_fingerprint(monkeypatch):
@@ -170,6 +187,7 @@ def test_validate_release_ready_when_gate_pass_and_approval(monkeypatch):
     pool = _FakePool(
         responses=[
             _Cursor(row=_release_row("DRAFT")),
+            _Cursor(row=_gate_row("PASS", datetime.now(timezone.utc))),
             _Cursor(row=("approval-1", "APPROVED", "admin", "", datetime.now(timezone.utc), "hash")),
             _Cursor(rows=[]),
             _Cursor(rowcount=1),
@@ -195,6 +213,7 @@ def test_validate_release_blocks_when_approval_predates_gate_decision(monkeypatc
     pool = _FakePool(
         responses=[
             _Cursor(row=_release_row("DRAFT")),
+            _Cursor(row=_gate_row("PASS", "2026-12-08T01:00:00+00:00")),
             _Cursor(row=("approval-1", "APPROVED", "admin", "", "2026-12-08T00:00:00Z", "hash")),
             _Cursor(rows=[]),
             _Cursor(rowcount=1),
@@ -219,6 +238,7 @@ def test_validate_release_blocks_when_gate_fail_without_risk(monkeypatch):
     pool = _FakePool(
         responses=[
             _Cursor(row=_release_row("DRAFT")),
+            _Cursor(row=_gate_row("FAIL", datetime.now(timezone.utc))),
             _Cursor(rows=[]),
             _Cursor(rowcount=1),
             _Cursor(rowcount=1),
@@ -240,6 +260,7 @@ def test_authorize_revalidates_approval_version(monkeypatch):
     pool = _FakePool(
         responses=[
             _Cursor(row=_release_row("READY")),
+            _Cursor(row=_gate_row("PASS", datetime.now(timezone.utc))),
             _Cursor(row=("approval-new", "APPROVED", "admin", "", datetime.now(timezone.utc), "hash")),
             _Cursor(rows=[]),
         ]

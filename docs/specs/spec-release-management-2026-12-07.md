@@ -11,9 +11,9 @@ Release Management 消费 P2 Gate / Approval，记录发布授权、部署意图
 ## 2. 核心不变量
 
 1. 无 P2 Gate 不得创建 Release。
-2. Gate 非 PASS 且无 `ACCEPTED_WITH_RISK` 审批时不得 READY。
+2. 只有 FAIL / INCONCLUSIVE Gate 可风险接受；PENDING / ERROR / 未知状态不得 READY。PASS / FAIL / INCONCLUSIVE 必须有有效 `decided_at`，否则 READY fail-closed。
 3. Gate `candidate_fingerprint` 必须与 Release 创建时绑定的指纹一致。
-4. 只有 READY 可 Authorize；Authorize 时必须重新验证 Gate/Approval 绑定，且当前 Approval ID 必须与 READY 时一致。只有 AUTHORIZED 可 Deploy。
+4. 只有 READY 可 Authorize；Authorize 时必须按 Release → Gate 顺序加锁，重新验证 Gate/Approval 绑定，且当前 Approval ID 必须与 READY 时一致。只有 AUTHORIZED 可 Deploy。
 5. 部署与回滚只记录事实，不自动决策。
 6. Audit Event 只追加，不提供 UPDATE / DELETE API。
 7. 幂等键 `(tenant_id, release_id, environment)`。

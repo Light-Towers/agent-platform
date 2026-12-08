@@ -297,6 +297,19 @@ def test_risk_acceptance_is_separate_from_gate_decision(monkeypatch):
     assert approval["state"] == "ACCEPTED_WITH_RISK"
 
 
+def test_pending_gate_cannot_be_risk_accepted(monkeypatch):
+    pool = _FakePool(row=_gate_row("PENDING"))
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+
+    with pytest.raises(service.DataIntegrityError, match="FAIL / INCONCLUSIVE"):
+        asyncio.run(
+            service.record_approval(
+                gate_id="gate-1", tenant_id="default", actor="server-admin",
+                state="ACCEPTED_WITH_RISK", reason="not decided",
+            )
+        )
+
+
 def test_evaluate_release_gate_idempotent_path_handles_db_tuples(monkeypatch):
     pool = _FakePool()
     monkeypatch.setattr(service, "get_pool", lambda: pool)
