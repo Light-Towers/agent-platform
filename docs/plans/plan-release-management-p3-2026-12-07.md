@@ -3,7 +3,7 @@
 > 类型：Plan（做什么 / 边界 / 验收），对应
 > `docs/plans/roadmap-agent-evaluation-2026-12-04.md` 与 P2 Spec
 > `docs/specs/spec-agent-quality-governance-2026-12-07.md`。
-> 状态：**Final Hardening 2 完成本地审核；旧冻结证据作废，待 CI / 真 PG 复核后重新冻结**。
+> 状态：**Final Hardening 2 完成本地审核、CI 与真环境复核；P3 重新冻结**。
 > 实施前提已满足：**P2 Freeze Evidence 已完成**（rev `7542cc04`，Final Audit 2 CI / 真 PG / E2E 通过）。
 
 ## 0. 结论与边界
@@ -414,3 +414,18 @@ CI：`d0180c0a` 的 agent-platform-ci / ha / ha-assembly 三条工作流均成�
 | P2 | 终态矩阵 | 补 AUTHORIZED / DEPLOYING / DEPLOYED / FAILED / ROLLING_BACK / ROLLED_BACK / CANCELLED 的 Validate 拒绝测试 |
 
 本地审核：专项 18 passed / 7 skipped（HA 真 PG 由 CI 覆盖）；全量 `1350 passed / 37 skipped / 5 skill_live 外网超时（已忽略）`；ruff / 架构 / 迁移静态门禁全绿。等待新 CI 真 PG 验证后重新冻结。
+
+## 21. P3 Re-Freeze Evidence（2026-12-08）
+
+| 项 | 读数 |
+|---|---|
+| 冻结 rev | `01bd5919d2c380205bc70edd6e58789b3d75aa2f` |
+| 镜像 digest | `sha256:a91ff2e5d7789568155fbc1c0933aefb0bf7b3522e33d6e6a5e04006dd1028fa` |
+| Pod | `agent-platform-5f44b95586-wgcjl` Running/Ready |
+| CI | agent-platform-ci / agent-platform-ha / agent-platform-ha-assembly 全部 success |
+| 真 PG 覆盖 | HA 通过真实 `service.create_release()` 并发创建测试；031 Down/Up 四表、约束、索引、DEPLOY / ROLLBACK 写入与外键拒绝均通过 |
+| 终态保护 E2E | DEPLOYED Release 再次 Validate 被拒绝，状态保持 DEPLOYED |
+| 既有 E2E | Release 并发幂等、409 冲突、Authorize 重验、Deploy / Rollback 状态机、审计事件均通过 |
+| 模型额度 | 未调用真实模型 |
+
+**结论：P3 Release Management 重新冻结。** P4 仍未立项。
