@@ -14,8 +14,9 @@
 |---|---|---|---|
 | L1 本地内循环 | `make ci`、`make ci-web` | 每次本地改动 | 是（本地） |
 | L2 主 CI | `agent-platform-ci` | push / PR，路径过滤 | 是 |
-| L3A 真 PG / HA | `agent-platform-ha` | runtime / migration / HA 测试变更，或手工 | 是（代码冻结） |
-| L3B 装配 | `agent-platform-ha-assembly` | Dockerfile / compose / 应用 / 包变更，或手工 | 是（部署冻结） |
+| L3A 真 PG / HA | `agent-platform-ha` | DB / migration / HA 测试窄路径，或手工 / freeze-check | 是（冻结时） |
+| L3B 装配 | `agent-platform-ha-assembly` | Dockerfile / compose / deploy recipe，或手工 / freeze-check | 是（部署冻结时） |
+| L3F 冻结总门禁 | `agent-platform-freeze-check` | 仅 `workflow_dispatch` | 是（手动冻结） |
 | L4 外网 live | `agent-platform-ci-live` | 仅 `workflow_dispatch` | 否 |
 | L4 LLM 评测 | `eval-llm` | 仅 `workflow_dispatch` | 否 |
 
@@ -28,8 +29,10 @@
 
 ## 冻结判据
 
-- 代码冻结：L2 必须绿；若变更涉及 migration / runtime / HA，则 L3A 必须绿。
-- 部署冻结：L3B 必须绿。
+- 日常 push：只要求 L2 主 CI 绿。
+- 代码冻结：在目标 rev 上跑 `agent-platform-freeze-check`，或确保 L2 + L3A 在同一 rev 绿。
+- 部署冻结：在目标 rev 上跑 `agent-platform-freeze-check`，或确保 L2 + L3A + L3B 在同一 rev 绿。
+- 同一 rev、同一 migration 集、同一部署装配，验证一次即可；旧 rev 证据不能继承给新 rev。
 - 外网 live 与 LLM 雷达失败只记录，不阻断冻结；可在发布评审中作为补充信号。
 
 ## 已知边界

@@ -42,6 +42,7 @@ on:
       - "Dockerfile"
       - ".env.example"
       - ".github/workflows/agent-platform-ci.yml"
+  workflow_call:
 
 # TB-8 分层门禁：
 # 本 workflow 只守「轻量确定性门禁」—— lint + 单测 + 启发式路由评测 + 文档同步。

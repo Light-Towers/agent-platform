@@ -3,37 +3,35 @@ name: agent-platform-ha
 # TB-8 分层门禁 · HA 重型基础设施验证。
 # 验证真实 PostgreSQL lease/checkpoint/side_effects 持久化、双进程 kill -9 接管，
 # 以及联邦 PG DSN 接线（#146 判据②，这条只有本 workflow 有 PG service 可跑）。
-# 默认仅在 HA/Runtime/联邦 DB 相关代码变更时触发；也支持 workflow_dispatch 手工执行。
+# 自动触发只覆盖 DB/migration/HA 本身；其余变更由 freeze-check 手工触发。
+# 同一 rev 验证一次即可；不支持把旧 rev 的 HA 证据继承给新 rev。
 on:
   push:
     paths:
-      - "packages/agent-runtime/**"
-      - "packages/agent-core/**"
-      - "packages/shared-schemas/**"
+      - "packages/agent-runtime/agent_runtime/migrations/**"
+      - "packages/agent-runtime/agent_runtime/db.py"
+      - "packages/agent-runtime/agent_runtime/admission.py"
+      - "packages/agent-runtime/agent_runtime/admission_gateway.py"
       - "tests/ha/**"
       - "applications/agent_federation/agent/db.py"
       - "applications/agent_federation/tests/test_db_integration.py"
       - "scripts/ha_real_kill_verify.py"
       - "docker-compose.ha.yml"
-      - "pyproject.toml"
-      - "uv.lock"
-      - "Makefile"
       - ".github/workflows/ha.yml"
   pull_request:
     paths:
-      - "packages/agent-runtime/**"
-      - "packages/agent-core/**"
-      - "packages/shared-schemas/**"
+      - "packages/agent-runtime/agent_runtime/migrations/**"
+      - "packages/agent-runtime/agent_runtime/db.py"
+      - "packages/agent-runtime/agent_runtime/admission.py"
+      - "packages/agent-runtime/agent_runtime/admission_gateway.py"
       - "tests/ha/**"
       - "applications/agent_federation/agent/db.py"
       - "applications/agent_federation/tests/test_db_integration.py"
       - "scripts/ha_real_kill_verify.py"
       - "docker-compose.ha.yml"
-      - "pyproject.toml"
-      - "uv.lock"
-      - "Makefile"
       - ".github/workflows/ha.yml"
   workflow_dispatch:
+  workflow_call:
 
 # 最小权限（CodeQL actions/missing-workflow-permissions）：checkout + 起 postgres service
 # + 跑 HA 测试，全程只读仓库。
