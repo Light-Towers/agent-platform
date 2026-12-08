@@ -1,0 +1,25 @@
+name: agent-platform-freeze-check
+
+# 手动冻结总门禁：对当前 ref 一次性跑确定性 CI、HA 真 PG 与装配冒烟。
+# 使用前提：一批功能已开发完成，准备形成 Freeze Evidence。
+# 同一 rev 验证一次即可；后续只改文档不需要重跑；改代码则需要新 rev 的新证据。
+on:
+  workflow_dispatch:
+    inputs:
+      reason:
+        description: "冻结检查原因（例如：P3 Final Hardening）"
+        required: false
+        default: "manual freeze check"
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/agent-platform-ci.yml
+
+  ha:
+    uses: ./.github/workflows/agent-platform-ha.yml
+
+  assembly:
+    uses: ./.github/workflows/ha-assembly.yml
