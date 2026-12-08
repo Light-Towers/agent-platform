@@ -344,8 +344,10 @@ async def test_v31_concurrent_create_is_idempotent_on_real_pg(scratch_pool, monk
 
 async def test_terminal_run_rejects_langfuse_link_on_real_pg(scratch_pool, monkeypatch):
     """H-11 真 PG：终态 Run 后 Langfuse 关联回填必须 fail-closed。"""
+    from agent_runtime.migrations import runner
     from agent_server.api import evaluation_service as eval_service
 
+    await runner.run_migrations(scratch_pool)
     monkeypatch.setattr(eval_service, "get_pool", lambda: scratch_pool)
     run = await eval_service.create_run(tenant_id="tenant-a", git_commit="git-a")
     case = await eval_service.create_case(
