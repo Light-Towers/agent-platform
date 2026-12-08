@@ -236,6 +236,29 @@ def test_validate_release_blocks_when_gate_fail_without_risk(monkeypatch):
     assert result["status"] == "BLOCKED"
 
 
+def test_authorize_revalidates_approval_version(monkeypatch):
+    pool = _FakePool(
+        responses=[
+            _Cursor(row=_release_row("READY")),
+            _Cursor(row=("approval-new", "APPROVED", "admin", "", datetime.now(timezone.utc), "hash")),
+            _Cursor(rows=[]),
+        ]
+    )
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+    monkeypatch.setattr(gate_service, "canonical_hash", lambda payload: "hash")
+
+    async def fake_get_gate(**kwargs):
+        return _gate("PASS")
+    monkeypatch.setattr(gate_service, "get_release_gate", fake_get_gate)
+
+    with pytest.raises(service.DataIntegrityError, match="Approval 已变化"):
+        asyncio.run(
+            service.authorize_release(
+                release_id="release-row-1", tenant_id="default", actor="admin", reason=""
+            )
+        )
+
+
 def test_authorize_requires_ready(monkeypatch):
     pool = _FakePool(row=_release_row("BLOCKED"))
     monkeypatch.setattr(service, "get_pool", lambda: pool)

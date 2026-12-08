@@ -1,9 +1,16 @@
 """P3 Release Management 路由注册守门。"""
 
+import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 
 import agent_server.api.routes as routes_module
+import pytest
+from agent_server.api import release_router as router_module
+from agent_server.api import release_service as service
 from agent_server.api.release_router import router as release_router
+from agent_server.schemas import ReleaseCreateRequest
+from fastapi import HTTPException
 
 
 def _paths(router):
@@ -42,3 +49,29 @@ def test_release_write_routes_require_feature_guard():
         }
         assert "verify_api_key" in names
         assert any(name.startswith("require_release_") for name in names)
+
+
+def test_create_release_maps_data_integrity_error_to_409(monkeypatch):
+    monkeypatch.setattr(
+        router_module,
+        "get_settings",
+        lambda: SimpleNamespace(release_management_enabled=True, default_tenant_id="default"),
+    )
+    monkeypatch.setattr(router_module, "_actor", lambda: "admin")
+
+    async def fake_create(**kwargs):
+        raise service.DataIntegrityError("artifact conflict")
+
+    monkeypatch.setattr(service, "create_release", fake_create)
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(
+            router_module.create_release(
+                ReleaseCreateRequest(
+                    release_id="release-1", environment="staging", gate_id="gate-1"
+                ),
+                _auth=None,
+                _feature=None,
+            )
+        )
+    assert exc.value.status_code == 409

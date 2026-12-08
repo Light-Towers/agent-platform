@@ -3,7 +3,7 @@
 > 类型：Plan（做什么 / 边界 / 验收），对应
 > `docs/plans/roadmap-agent-evaluation-2026-12-04.md` 与 P2 Spec
 > `docs/specs/spec-agent-quality-governance-2026-12-07.md`。
-> 状态：**Final Audit Fix + 并发/时间绑定收口完成本地审核；真环境验证待授权，未部署**。
+> 状态：**Final Audit Fix + 并发/时间/授权重验收口完成本地审核；真环境验证待授权，未部署**。
 > 实施前提已满足：**P2 Freeze Evidence 已完成**（rev `7542cc04`，Final Audit 2 CI / 真 PG / E2E 通过）。
 
 ## 0. 结论与边界
@@ -357,3 +357,13 @@ P3 v1 只回答：
 
 CI：`d0180c0a` 的 agent-platform-ci / ha / ha-assembly 三条工作流均成功。  
 本地审核：专项 45/45；全量 `1339 passed / 35 skipped / 5 skill_live 外网超时（已忽略）`；ruff / 架构 / 前端门禁全绿。
+
+## 17. 授权重验与错误映射收口（2026-12-08）
+
+| 问题 | 修复 |
+|---|---|
+| POST /releases 错误映射 | `DataIntegrityError` 统一映射为 HTTP 409 |
+| Authorize 证据新鲜度 | 授权时复用 Validate 的 Gate/Approval 绑定校验，并要求当前 Approval ID 与 READY 时一致 |
+| 真 PG 031 回归 | HA 真 PG 测试新增 031 down/up 幂等用例 |
+
+本地审核：专项 47/47；全量 `1341 passed / 36 skipped / 5 skill_live 外网超时（已忽略）`；ruff / 架构 / 迁移静态 / 前端门禁全绿。真 PG 031 down/up 与 Release Management E2E 仍待授权执行。
