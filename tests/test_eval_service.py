@@ -44,6 +44,40 @@ class _FakePool:
         return _Cursor(self.row, self.rows, self.rowcount)
 
 
+def test_mark_orphan_runs_only_reclaims_expired_leases(monkeypatch):
+    pool = _FakePool(rowcount=2)
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+
+    assert asyncio.run(service.mark_orphan_runs(tenant_id="admin")) == 2
+    sql, _ = pool.calls[0]
+    assert "lease_until IS NOT NULL AND lease_until < now()" in sql
+    assert "worker_id=''" in sql
+
+
+def test_acquire_and_renew_run_lease(monkeypatch):
+    pool = _FakePool(rowcount=1)
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+
+    assert asyncio.run(service.acquire_run_lease(
+        run_id="run-1", tenant_id="admin", worker_id="pod-a"
+    )) is True
+    assert asyncio.run(service.renew_run_lease(
+        run_id="run-1", tenant_id="admin", worker_id="pod-a"
+    )) is True
+    assert "worker_id=%s" in pool.calls[1][0]
+    assert "lease_until" in pool.calls[1][0]
+
+
+def test_update_run_metadata_rejects_terminal_run(monkeypatch):
+    pool = _FakePool(row=("COMPLETED",))
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+
+    with pytest.raises(service.DataIntegrityError, match="终态 Run"):
+        asyncio.run(service.update_run_metadata(
+            "run-1", {"fingerprint": "x"}, tenant_id="admin"
+        ))
+
+
 def test_create_run_writes_snapshot_and_returns_row(monkeypatch):
     snapshot = {"capabilities": {"rag": "v1"}}
     pool = _FakePool(

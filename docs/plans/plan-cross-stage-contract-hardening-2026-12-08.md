@@ -55,3 +55,14 @@
 | 模型额度 | 未调用真实模型 |
 
 结论：**P0～P3 横向契约验证通过。** 各阶段仍保留独立冻结证据；本轮不进入 P4。
+
+## 6. Final Hardening（H-07～H-10）
+
+| 编号 | 问题 | 修复 |
+|---|---|---|
+| H-07 | 多副本启动误杀其他 Pod 的 Run | 迁移 032 增加 `worker_id` / `lease_until` / `heartbeat_at`；启动时只回收租约已过期 Run；后台任务获取、续租、释放租约 |
+| H-08 | Gate 身份字段缺失可绕过比较 | 关键身份字段必须非空且逐项相等；create_release 在事务内重新锁定 Gate 并重验 |
+| H-09 | 终态 Run Metadata 可改 | `update_run_metadata()` 增加终态检查与 tenant 条件 |
+| H-10 | 主 CI 绿不等于 live / LLM 绿 | 最终证据明确 Deterministic / HA / Assembly / Live / LLM 五层语义 |
+
+本地审核：专项 50/50；确定性根套件 `1743 passed / 14 skipped / 32 deselected`；ruff / 架构 / 迁移静态门禁全绿。

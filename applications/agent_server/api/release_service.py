@@ -188,7 +188,9 @@ async def _assert_artifact_matches_gate(
             "image_digest": str(artifact.get("image_digest") or ""),
             "config_version": str(artifact.get("config_version") or ""),
         })
-    if any(expected[key] and expected[key] != actual[key] for key in expected):
+    if any(not value for value in expected.values()):
+        raise DataIntegrityError("P2 Gate Candidate 身份字段缺失，拒绝发布")
+    if any(expected[key] != actual[key] for key in expected):
         raise DataIntegrityError("Release Artifact 与 P2 Gate Candidate 不一致")
 
 
@@ -215,6 +217,21 @@ async def create_release(
                 "SELECT pg_advisory_xact_lock(hashtext(%s))",
                 (f"release-create:{tenant_id}:{release_id}:{environment}",), conn=conn,
             )
+            locked_gate = gate_service._row(
+                await _fetchone(
+                    "SELECT * FROM release_gates WHERE id=%s AND tenant_id=%s FOR UPDATE",
+                    (gate_id, tenant_id), conn=conn,
+                ),
+                gate_service.GATE_FIELDS,
+            )
+            if locked_gate is None:
+                raise DataIntegrityError("P2 Release Gate 不存在")
+            await _assert_artifact_matches_gate(
+                gate=locked_gate, conn=conn, release_id=release_id,
+                environment=environment, git_rev=git_rev,
+                image_digest=image_digest, config_version=config_version,
+            )
+            gate = locked_gate
             existing = _row(
                 await _fetchone(
                     "SELECT * FROM releases "

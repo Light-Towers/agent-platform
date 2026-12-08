@@ -42,6 +42,10 @@ _RUN_FIELDS = (
     "cancel_requested",
     "timeout_minutes",
     "completed_score_at",
+    # 032：Worker Lease 字段按 ADD COLUMN 顺序追加
+    "worker_id",
+    "lease_until",
+    "heartbeat_at",
 )
 _CASE_FIELDS = (
     "id", "tenant_id", "run_id", "dataset_item_id", "execution_id", "trace_id", "case_status",
@@ -184,6 +188,9 @@ async def create_run(**fields: Any) -> dict[str, Any]:
         bool(fields.get("cancel_requested", False)),
         int(fields.get("timeout_minutes", 30)),
         fields.get("completed_score_at"),
+        fields.get("worker_id", ""),
+        fields.get("lease_until"),
+        fields.get("heartbeat_at"),
     )
     columns = ", ".join(_RUN_FIELDS)  # 列序与字段表必须逐项对齐（含 024 新增列）
     placeholders = ", ".join(["%s"] * len(values))
@@ -262,11 +269,46 @@ async def is_cancel_requested(*, run_id: str, tenant_id: str) -> bool:
 
 
 async def mark_orphan_runs(*, tenant_id: str) -> int:
-    """启动时把非终态 Run 标 ERROR；本轮不自动恢复执行。"""
+    """只回收租约已过期的 Run，绝不误杀其他 Pod 正在执行的任务。"""
     return await _execute_rowcount(
-        "UPDATE evaluation_runs SET run_status='ERROR', completed_at=now() "
-        "WHERE tenant_id=%s AND NOT (run_status = ANY(%s))",
+        "UPDATE evaluation_runs SET run_status='ERROR', completed_at=now(), "
+        "worker_id='', lease_until=NULL, heartbeat_at=NULL "
+        "WHERE tenant_id=%s AND NOT (run_status = ANY(%s)) "
+        "AND lease_until IS NOT NULL AND lease_until < now()",
         (tenant_id, list(_TERMINAL_RUN_STATUSES)),
+    )
+
+
+async def acquire_run_lease(
+    *, run_id: str, tenant_id: str, worker_id: str, lease_seconds: int = 900
+) -> bool:
+    rowcount = await _execute_rowcount(
+        "UPDATE evaluation_runs SET worker_id=%s, lease_until=now() + (%s * interval '1 second'), "
+        "heartbeat_at=now() WHERE id=%s AND tenant_id=%s "
+        "AND NOT (run_status = ANY(%s)) "
+        "AND (worker_id='' OR worker_id=%s OR lease_until IS NULL OR lease_until < now())",
+        (worker_id, lease_seconds, run_id, tenant_id, list(_TERMINAL_RUN_STATUSES), worker_id),
+    )
+    return rowcount == 1
+
+
+async def renew_run_lease(
+    *, run_id: str, tenant_id: str, worker_id: str, lease_seconds: int = 900
+) -> bool:
+    rowcount = await _execute_rowcount(
+        "UPDATE evaluation_runs SET lease_until=now() + (%s * interval '1 second'), "
+        "heartbeat_at=now() WHERE id=%s AND tenant_id=%s AND worker_id=%s "
+        "AND NOT (run_status = ANY(%s))",
+        (lease_seconds, run_id, tenant_id, worker_id, list(_TERMINAL_RUN_STATUSES)),
+    )
+    return rowcount == 1
+
+
+async def release_run_lease(*, run_id: str, tenant_id: str, worker_id: str) -> None:
+    await _execute(
+        "UPDATE evaluation_runs SET worker_id='', lease_until=NULL, heartbeat_at=NULL "
+        "WHERE id=%s AND tenant_id=%s AND worker_id=%s",
+        (run_id, tenant_id, worker_id),
     )
 
 
@@ -358,11 +400,16 @@ async def list_case_scores(*, run_id: str, tenant_id: str) -> list[dict[str, Any
     ]
 
 
-async def update_run_metadata(run_id: str, metadata_snapshot: dict[str, Any]) -> None:
-    await _execute(
-        "UPDATE evaluation_runs SET metadata_snapshot=%s WHERE id=%s",
-        (_dump(metadata_snapshot), run_id),
-    )
+async def update_run_metadata(
+    run_id: str, metadata_snapshot: dict[str, Any], *, tenant_id: str | None = None
+) -> int:
+    await _assert_score_writable(run_id=run_id, tenant_id=str(tenant_id or ""))
+    sql = "UPDATE evaluation_runs SET metadata_snapshot=%s WHERE id=%s"
+    params: tuple[Any, ...] = (_dump(metadata_snapshot), run_id)
+    if tenant_id is not None:
+        sql += " AND tenant_id=%s"
+        params += (tenant_id,)
+    return await _execute_rowcount(sql, params)
 
 
 async def update_run_external_ids(

@@ -110,7 +110,7 @@ class _Service:
         self.fingerprint_updates.append(fields)
         return self.fingerprint_result
 
-    async def update_run_metadata(self, run_id, metadata_snapshot):
+    async def update_run_metadata(self, run_id, metadata_snapshot, *, tenant_id=None):
         if self.runs:
             self.runs[-1]["metadata_snapshot"] = metadata_snapshot
 

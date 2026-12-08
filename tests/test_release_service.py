@@ -123,6 +123,22 @@ def test_assert_artifact_matches_gate_rejects_mismatch():
         )
 
 
+def test_assert_artifact_matches_gate_rejects_missing_identity_field():
+    gate = {
+        "release_id": "release-1", "environment": "",
+        "candidate_git_rev": "git-a", "image_digest": "sha256:a",
+        "service_config_version": "cfg-a",
+    }
+    with pytest.raises(service.DataIntegrityError, match="身份字段缺失"):
+        asyncio.run(
+            service._assert_artifact_matches_gate(
+                gate=gate, artifact=None, conn=None, release_id="release-1",
+                environment="staging", git_rev="git-a", image_digest="sha256:a",
+                config_version="cfg-a",
+            )
+        )
+
+
 def test_validate_blocks_when_evidence_source_changed(monkeypatch):
     pool = _FakePool(
         responses=[
@@ -163,6 +179,7 @@ def test_create_release_is_idempotent_and_binds_gate_fingerprint(monkeypatch):
     pool = _FakePool(
         responses=[
             _Cursor(rowcount=1),
+            _Cursor(row=_gate_row("PASS", datetime.now(timezone.utc))),
             _Cursor(row=None),
             _Cursor(row=_artifact_row()),
             _Cursor(row=_release_row()),
@@ -192,7 +209,10 @@ def test_create_release_rejects_same_key_different_artifact(monkeypatch):
     _bypass_cross_stage_checks(monkeypatch)
     pool = _FakePool(
         responses=[
-            _Cursor(rowcount=1), _Cursor(row=_release_row()), _Cursor(row=_artifact_row())
+            _Cursor(rowcount=1),
+            _Cursor(row=_gate_row("PASS", datetime.now(timezone.utc))),
+            _Cursor(row=_release_row()),
+            _Cursor(row=_artifact_row()),
         ]
     )
     monkeypatch.setattr(service, "get_pool", lambda: pool)

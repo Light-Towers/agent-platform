@@ -448,6 +448,7 @@ class EvaluationOrchestrator:
                     "forensic_schema_version": FORENSIC_SCHEMA_VERSION,
                 }
             ),
+            tenant_id=spec.tenant_id,
         )
 
         case_ids: dict[str, str] = {}

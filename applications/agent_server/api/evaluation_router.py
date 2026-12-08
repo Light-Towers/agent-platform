@@ -10,6 +10,7 @@ P1：POST 真异步返回 202 + run_id；后台 asyncio.Task 持有引用并按 
 from __future__ import annotations
 
 import asyncio
+import os
 import uuid
 
 from agent_core.guardrails.errors import mask_exception_for_client
@@ -61,7 +62,24 @@ def _provider() -> LangfuseProvider:
     )
 
 
+async def _renew_lease(*, run_id: str, tenant: str, worker_id: str) -> None:
+    while True:
+        await asyncio.sleep(60)
+        await service.renew_run_lease(
+            run_id=run_id, tenant_id=tenant, worker_id=worker_id
+        )
+
+
 async def _execute_run(*, run_id: str, tenant: str, spec: RunSpec) -> None:
+    worker_id = f"{os.getenv('HOSTNAME', 'worker')}:{uuid.uuid4().hex[:8]}"
+    if not await service.acquire_run_lease(
+        run_id=run_id, tenant_id=tenant, worker_id=worker_id
+    ):
+        _TASKS.pop(run_id, None)
+        return
+    heartbeat = asyncio.create_task(
+        _renew_lease(run_id=run_id, tenant=tenant, worker_id=worker_id)
+    )
     try:
         async with _semaphore():
             orchestrator = EvaluationOrchestrator(
@@ -84,6 +102,14 @@ async def _execute_run(*, run_id: str, tenant: str, spec: RunSpec) -> None:
             },
         )
     finally:
+        heartbeat.cancel()
+        try:
+            await heartbeat
+        except asyncio.CancelledError:
+            pass
+        await service.release_run_lease(
+            run_id=run_id, tenant_id=tenant, worker_id=worker_id
+        )
         _TASKS.pop(run_id, None)
 
 
