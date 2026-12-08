@@ -1,7 +1,7 @@
 # Roadmap：Agent Evaluation 演进路线 — 2026-12-04
 
 > 类型：Roadmap（阶段边界 / 依赖 / 进入条件），不是实施 Plan。
-> 当前状态：**P0～P3 核心质量发布链路冻结；横向契约与 CI 分层验证通过；P4 未立项。**
+> 当前状态：**P0～P3 收官（rev `85c6fdd7`，CI / HA / Assembly 同 rev 通过）；P4 未立项。**
 > 关联：`docs/plans/plan-evaluation-integrity-p0-2026-12-04.md`、`docs/plans/plan-evaluation-regression-p1-2026-12-06.md`、
 > `docs/plans/plan-agent-quality-governance-release-gate-p2-2026-12-07.md`、
 > `docs/plans/plan-release-management-p3-2026-12-07.md`、
