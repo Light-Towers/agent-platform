@@ -293,9 +293,14 @@ async def test_v31_concurrent_create_is_idempotent_on_real_pg(scratch_pool, monk
     async with scratch_pool.connection() as conn:
         await conn.execute(
             "INSERT INTO release_gates "
-            "(id, tenant_id, release_id, profile, candidate_fingerprint, decision) "
-            "VALUES (%s,%s,%s,%s,%s,%s)",
-            ("gate-concurrent", "tenant-a", "gate-release", "router_quality_profile", "fp-concurrent", "PASS"),
+            "(id, tenant_id, release_id, profile, candidate_git_rev, image_digest, "
+            "service_config_version, environment, candidate_fingerprint, decision) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            (
+                "gate-concurrent", "tenant-a", "release-concurrent",
+                "router_quality_profile", "git", "sha256:img", "cfg-v1",
+                "staging", "fp-concurrent", "PASS",
+            ),
         )
 
     base = dict(
