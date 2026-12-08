@@ -2,7 +2,7 @@
 
 > 类型：Spec（P3 做什么 / 对外契约 / 不变量）。
 > 对应 Plan：`docs/plans/plan-release-management-p3-2026-12-07.md`。
-> 状态：实现完成（本地审核通过），真环境验证待授权；`RELEASE_MANAGEMENT_ENABLED` 默认 False。
+> 状态：Final Audit Fix 完成本地审核，真环境验证待授权；`RELEASE_MANAGEMENT_ENABLED` 默认 False。
 
 ## 1. 职责
 
@@ -32,8 +32,11 @@ CANCELLED 可由人工显式取消
 ## 4. 权限
 
 - `release.view`：查看 Release 与 Audit。
-- `release.deploy`：创建、Validate、Authorize、Deploy、记录部署结果。
+- `release.deploy`：创建、Validate、Authorize、Deploy、发起部署意图。
+- `release.deployment_callback`：部署 / 回滚结果回调，独立于普通业务写权限。
 - `release.rollback`：人工回滚意图与结果。
+
+结果回调只接受服务端身份，不接受请求体 actor；v1 为 manual-only callback，生产 CI/CD 签名回调与 nonce 防重放不在本版本范围。
 
 ## 5. API
 

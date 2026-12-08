@@ -3,7 +3,7 @@
 > 类型：Plan（做什么 / 边界 / 验收），对应
 > `docs/plans/roadmap-agent-evaluation-2026-12-04.md` 与 P2 Spec
 > `docs/specs/spec-agent-quality-governance-2026-12-07.md`。
-> 状态：**实现完成（本地审核通过），真环境验证待授权；未部署**。
+> 状态：**Final Audit Fix 完成本地审核，真环境验证待授权；未部署**。
 > 实施前提已满足：**P2 Freeze Evidence 已完成**（rev `7542cc04`，Final Audit 2 CI / 真 PG / E2E 通过）。
 
 ## 0. 结论与边界
@@ -322,7 +322,7 @@ Release 必须满足：
 
 **未做：** 未部署、未执行 031 真 PG up/down、未做 Release Management 端到端真环境验证。
 
-## 13. 与后续在线质量闭环的关系
+## 14. 与后续在线质量闭环的关系
 
 P3 v1 只回答：
 
@@ -333,3 +333,16 @@ P3 v1 只回答：
 > 发布后线上质量是否下降？哪些线上问题应进入下一轮评测集？
 
 在线反馈不纳入本 Plan。
+
+## 15. Final Audit Fix（2026-12-08）
+
+| 优先级 | 问题 | 修复 |
+|---|---|---|
+| P0 | 031 复合外键无匹配唯一键 | `release_deployments` / `release_audit_events` 外键改为 `(tenant_id, release_id, environment)`，审计表补 environment 列 |
+| P0 | 部署 ID 主键与业务 ID 错配 | 统一对外使用业务 `deployment_id`，结果回调按 `(tenant_id, release_id, deployment_id, kind)` 更新并检查 rowcount |
+| P0 | 部署结果状态机不严谨 | 条件 UPDATE 限制 INTENTED / IN_PROGRESS；重复同结果幂等，重复不同结果 409；终态不可覆盖 |
+| P1 | Release 幂等静默复用 | 同幂等键但 Artifact / Gate / Fingerprint 不一致时 409；一致时返回既有 Release，不创建孤立 Artifact |
+| P1 | Approval 过期复用 | Validate 重算 Approval Hash，并要求 approval.created_at >= gate.decided_at |
+| P1 | 回调权限不足 | 新增 `release.deployment_callback`，部署 / 回滚结果回调与普通业务写权限分离 |
+
+本地审核：Final Audit 专项 44/44；全量 `1338 passed / 35 skipped / 5 skill_live 外网超时（已忽略）`；迁移静态门禁 0 违规；ruff / 架构 / 前端门禁全绿。真 PG 031 up/down 与 Release Management E2E 待授权验证。

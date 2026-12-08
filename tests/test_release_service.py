@@ -75,6 +75,7 @@ async def _fake_get_gate(decision="PASS"):
 def test_create_release_is_idempotent_and_binds_gate_fingerprint(monkeypatch):
     pool = _FakePool(
         responses=[
+            _Cursor(row=None),
             _Cursor(row=_artifact_row()),
             _Cursor(row=_release_row()),
             _Cursor(rowcount=1),
@@ -93,21 +94,88 @@ def test_create_release_is_idempotent_and_binds_gate_fingerprint(monkeypatch):
         )
     )
     assert release["id"] == "release-row-1"
-    assert any("ON CONFLICT (tenant_id, release_id, environment) DO NOTHING" in sql for sql, _ in pool.calls)
+    assert any("WHERE tenant_id=%s AND release_id=%s AND environment=%s" in sql for sql, _ in pool.calls)
+    assert not any("ON CONFLICT" in sql for sql, _ in pool.calls)
     assert any("RELEASE_CREATED" in str(params) for _, params in pool.calls)
+
+
+def test_create_release_rejects_same_key_different_artifact(monkeypatch):
+    pool = _FakePool(
+        responses=[_Cursor(row=_release_row()), _Cursor(row=_artifact_row())]
+    )
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+
+    async def fake_get_gate(**kwargs):
+        return _gate()
+    monkeypatch.setattr(gate_service, "get_release_gate", fake_get_gate)
+
+    with pytest.raises(service.DataIntegrityError, match="Artifact/Gate 不同"):
+        asyncio.run(
+            service.create_release(
+                tenant_id="default", release_id="release-1", environment="staging",
+                gate_id="gate-1", git_rev="other-git", image_digest="other-image",
+                config_version="other-config", actor="admin",
+            )
+        )
+
+
+def test_record_deployment_result_uses_business_id_and_rowcount(monkeypatch):
+    pool = _FakePool(
+        responses=[
+            _Cursor(row=_release_row("DEPLOYING")),
+            _Cursor(row=None),
+            _Cursor(rowcount=1),
+            _Cursor(rowcount=1),
+            _Cursor(rowcount=1),
+        ]
+    )
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+
+    result = asyncio.run(
+        service.record_deployment_result(
+            release_id="release-row-1", tenant_id="default",
+            deployment_id="business-dep-1", success=True, detail={"ok": True}, actor="admin",
+        )
+    )
+    assert result["status"] == "DEPLOYED"
+    assert any(
+        "deployment_id=%s" in sql and "AND status IN ('INTENTED','IN_PROGRESS')" in sql
+        for sql, _ in pool.calls
+    )
+
+
+def test_duplicate_conflicting_deployment_result_rejected(monkeypatch):
+    pool = _FakePool(
+        responses=[
+            _Cursor(row=_release_row("DEPLOYED")),
+            _Cursor(row=("SUCCEEDED", '{"ok": true}')),
+        ]
+    )
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+
+    with pytest.raises(service.DataIntegrityError, match="不一致"):
+        asyncio.run(
+            service.record_deployment_result(
+                release_id="release-row-1", tenant_id="default",
+                deployment_id="business-dep-1", success=False, detail={"ok": False}, actor="admin",
+            )
+        )
 
 
 def test_validate_release_ready_when_gate_pass_and_approval(monkeypatch):
     pool = _FakePool(
         responses=[
             _Cursor(row=_release_row("DRAFT")),
-            _Cursor(rows=[("approval-1", "APPROVED")]),
+            _Cursor(row=("approval-1", "APPROVED", "admin", "", datetime.now(timezone.utc), "hash")),
+            _Cursor(rows=[]),
             _Cursor(rowcount=1),
             _Cursor(rowcount=1),
             _Cursor(row=_release_row("READY")),
         ]
     )
     monkeypatch.setattr(service, "get_pool", lambda: pool)
+    monkeypatch.setattr(gate_service, "canonical_hash", lambda payload: "hash")
+
     async def fake_get_gate(**kwargs):
         return _gate("PASS")
     monkeypatch.setattr(gate_service, "get_release_gate", fake_get_gate)

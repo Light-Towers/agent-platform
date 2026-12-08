@@ -21,8 +21,10 @@ def test_up_creates_release_management_objects():
         "UNIQUE (tenant_id, release_id, environment)",
         "FOREIGN KEY (tenant_id, artifact_id) REFERENCES release_artifacts(tenant_id, id)",
         "CREATE TABLE IF NOT EXISTS release_deployments",
-        "FOREIGN KEY (tenant_id, release_id) REFERENCES releases(tenant_id, release_id)",
+        "FOREIGN KEY (tenant_id, release_id, environment)",
+        "REFERENCES releases(tenant_id, release_id, environment)",
         "CREATE TABLE IF NOT EXISTS release_audit_events",
+        "environment  TEXT NOT NULL DEFAULT ''",
         "idx_release_audit_scope",
     ):
         assert fragment in UP, fragment
