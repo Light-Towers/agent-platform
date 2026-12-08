@@ -383,4 +383,4 @@ CI：`d0180c0a` 的 agent-platform-ci / ha / ha-assembly 三条工作流均成�
 
 ### 18.1 HA 失败修复（2026-12-08）
 
-`7e715b97` 的 HA #366 暴露 031 外键目标错配：子表写入的是 `releases.id`，但外键引用 `releases(release_id)`。修复为 `releases(tenant_id, id, environment)`，并增加对应唯一键；真 PG HA 测试插入路径已同步。
+`7e715b97` 的 HA #366 暴露 031 外键目标错配：子表写入的是 `releases.id`，但外键引用 `releases(release_id)`。修复为 `releases(tenant_id, id, environment)`，并增加对应唯一键；真 PG HA 测试插入路径已同步。`9e9169ab` 的 HA 再次暴露 `release_audit_events` 仍保留旧目标，后续提交修正第二个 FK，并把静态断言收紧为“两处 FK 都必须指向 id”。

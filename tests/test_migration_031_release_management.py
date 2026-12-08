@@ -29,6 +29,8 @@ def test_up_creates_release_management_objects():
         "idx_release_audit_scope",
     ):
         assert fragment in UP, fragment
+    assert UP.count("REFERENCES releases(tenant_id, id, environment)") == 2
+    assert "REFERENCES releases(tenant_id, release_id, environment)" not in UP
 
 
 def test_down_removes_only_release_objects():

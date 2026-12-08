@@ -74,7 +74,7 @@ CREATE TABLE IF NOT EXISTS release_audit_events (
     created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (tenant_id, id),
     FOREIGN KEY (tenant_id, release_id, environment)
-        REFERENCES releases(tenant_id, release_id, environment) ON DELETE CASCADE
+        REFERENCES releases(tenant_id, id, environment) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS idx_release_audit_scope
