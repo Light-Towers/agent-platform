@@ -4,7 +4,7 @@
 > `docs/plans/roadmap-agent-evaluation-2026-12-04.md` §4、P1 Plan
 > `docs/plans/plan-evaluation-regression-p1-2026-12-06.md` 与 P0 Plan
 > `docs/plans/plan-evaluation-integrity-p0-2026-12-04.md`。
-> 状态：**方案 v3 + P2 Final Audit 2 完成本地审核；旧的 P2 冻结再次作废，待真环境复核后重新冻结**。
+> 状态：**方案 v3 + P2 Final Audit 2 完成本地审核、CI 与真环境复核；P2 正式冻结**。
 > 当前基线：P0 与 P1 均已完成并部署验证；P2 Final Audit Fix rev `65435fcd` 已完成真环境复核并重新冻结。契约见 `docs/specs/spec-agent-quality-governance-2026-12-07.md`。
 
 ## 0. 结论与边界
@@ -375,6 +375,24 @@ P3 才回答：
 
 本地审核：专项 56/56；全量 `1326 passed / 35 skipped / 5 skill_live 外网超时（已忽略）`；迁移静态门禁 0 违规；ruff / 架构 / 前端门禁全绿。
 
-**下一步：** 重新部署 Final Audit 2，复核 029/030 真 PG up/down、可信部署注册表、Scorecard 过滤、审批并发与 Feature Matrix CI。通过后重新冻结 P2。
+### 13.1 P2 Final Audit 2 Freeze Evidence（2026-12-08）
 
-P2 不提前建设 P3 的在线反馈闭环。
+| 项 | 读数 |
+|---|---|
+| 部署 rev | `7542cc0448b4510885d391d516ea04cdea269eb1` |
+| 镜像 digest | `sha256:49f27d650a49ef56d188fbf8964d3ae5239ceca1fc09878228943aa5d51bab9e` |
+| Pod | `agent-platform-84cbf5fbf5-sg4rz` Running/Ready |
+| GitHub Actions | ci / ha / ha-assembly 全部 success |
+| 可信部署注册表 | `p2-audit` → `sha256:fa2-fixture` / `cfg-v1` / `staging` |
+| 029/030 现网 | release gate 表级唯一键、deployment 表、scorecard 部署身份唯一键均存在 |
+| 029/030 隔离库 | up / 跨租户拒绝 / 030 多部署快照共存 / down / up 全部通过 |
+| PASS Gate | `2adfbe9909c84cb8b58360778747ae0d`，decision=PASS，重复请求幂等，APPROVED 后仍 PASS |
+| FAIL Gate | decision=FAIL，ACCEPTED_WITH_RISK 后仍 FAIL |
+| Profile / 身份 / 部署 | profile mismatch=409，missing actor=401，untrusted deployment=INCONCLUSIVE |
+| 部署归属不可变 | 不同 deployment_id 复用同一 Run → 409 |
+| Scorecard | staging：4 runs / 4 samples / mean≈0.833；production：2 runs / 2 samples / mean=1.0 |
+| Environment Compare | API 返回 groups，分组数 1，按组可比 |
+
+**结论：P2 正式冻结。** P3 Release Management 可进入实施准备；P4 在线反馈仍未启动。
+
+P2 不提前建设 P4 的在线反馈闭环。

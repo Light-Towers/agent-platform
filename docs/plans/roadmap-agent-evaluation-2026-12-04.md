@@ -1,9 +1,10 @@
 # Roadmap：Agent Evaluation 演进路线 — 2026-12-04
 
 > 类型：Roadmap（阶段边界 / 依赖 / 进入条件），不是实施 Plan。
-> 当前状态：**P0/P1 已完成并部署；P2 已有详细 Plan，待 P2-0 决策冻结后实施；P3 只有方向。**
+> 当前状态：**P0/P1/P2 已完成并冻结；P3 Release Management Plan 已编制，可进入实施准备；P4 在线质量反馈仅保留方向。**
 > 关联：`docs/plans/plan-evaluation-integrity-p0-2026-12-04.md`、`docs/plans/plan-evaluation-regression-p1-2026-12-06.md`、
-> `docs/plans/plan-agent-quality-governance-release-gate-p2-2026-12-07.md`。
+> `docs/plans/plan-agent-quality-governance-release-gate-p2-2026-12-07.md`、
+> `docs/plans/plan-release-management-p3-2026-12-07.md`。
 
 ## 0. 总原则
 
@@ -19,8 +20,9 @@
 |---|---|---|---|
 | P0 | 评测完整性与治理基础 | 评测结果可信，能证明一次评测是否真正完成 | **已完成并部署（rev `c1ccd188`，E2E PASS，P1 放行 = YES）** |
 | P1 | 评测能力闭环与回归体系 | 能发现版本退化、定位问题、驱动改进 | **已完成并冻结（rev `2dc09c4b`，Baseline 回滚与 Regression FAIL 真 PG 验证通过）** |
-| P2 | 质量治理与发布准入 | 接入 Agent 生命周期，形成发布准入和质量档案 | **Final Audit 2 完成本地审核；旧冻结作废，待真环境复核** |
-| P3 | 在线质量反馈与持续优化 | 离线评测与线上真实质量形成持续闭环 | 长期方向 |
+| P2 | 质量治理与发布准入 | 接入 Agent 生命周期，形成发布准入和质量档案 | **已完成并冻结（rev `7542cc04`，Final Audit 2 真 PG / CI / E2E 通过）** |
+| P3 | Release Management & Quality Operations | 发布准入、授权、部署状态、人工回滚与发布审计闭环 | **Plan 已编制，P2 已冻结，可进入实施准备** |
+| P4 | 在线质量反馈与持续优化 | 离线评测与线上真实质量形成持续闭环 | 长期方向 |
 
 ## 2. P0 — Agent Evaluation Integrity & Governance Foundation
 
@@ -101,9 +103,40 @@
 
 ### 不做
 
-- 在线 Trace 自动评测、用户反馈闭环（P3）。
+- 在线 Trace 自动评测、用户反馈闭环（P4）。
 
-## 5. P3 — 在线质量反馈与持续优化
+## 5. P3 — Release Management & Quality Operations
+
+**目标**：把 P2 的 Release Gate 与 Approval 变成受控发布流程，并把发布结果与质量证据绑定成审计闭环。
+
+### 范围
+
+- Release Artifact / Version 管理。
+- Release Approval 消费 P2 Gate 与 Approval。
+- 发布前验证：Artifact 指纹、Gate 新鲜度、部署身份、环境一致性。
+- 部署状态管理与 manual-only deployment adapter。
+- 部署结果与质量证据关联。
+- 人工回滚意图与结果登记。
+- Release Audit Trail。
+
+### 当前产物
+
+- `docs/plans/plan-release-management-p3-2026-12-07.md`
+
+### 进入条件
+
+- P2 Freeze Evidence 完成。
+- P2 真环境复核通过。
+- 未满足前只能做 P3 Plan，不得进入 P3 代码实施。
+
+### 不做
+
+- 在线 Trace 自动采样与评测。
+- 用户反馈、人工标注、专家仲裁。
+- 自动回滚执行器。
+- 自动灰度决策。
+
+## 5.1 P4 — 在线质量反馈与持续优化
 
 **目标**：离线评测与线上真实质量形成持续闭环。
 
@@ -113,23 +146,23 @@
 - 用户反馈、人工标注、专家仲裁。
 - 在线质量监控及异常检测。
 - 失败样本自动进入 Dataset 候选集。
-- Dataset 持续演进与回归测试。
 - Evaluator / Judge 校准。
-- 质量问题定位与优化建议。
 
 ### 进入条件
 
-- P2 稳定后单独立项；本 roadmap 只记录方向，不展开实施细节。
+- P3 稳定后单独立项。
 
 ## 6. 当前下一步
 
-1. 冻结 P0 方案 §1 的决策项。
-2. 按 P0 Plan 在当前 `feat/evaluation-integration-2026-12-04` 分支实施（用户已确认不另开分支）。
-3. P0 完成后再启动 P1 Plan 编制。
-4. P1/P2 不得提前开工；不得把 P0 基础问题顺延。
+1. 完成 P2 Final Audit 2 的真环境一次性验证。
+2. 建立 P2 Freeze Evidence 并冻结 P2。
+3. P3 Plan 已编制，但不得在 P2 冻结前进入代码实施。
+4. P4 在线质量反馈仅保留方向，暂不立项。
 
 ## 7. 明确澄清
 
-- 当前**不是**已经有 P0/P1/P2 三套实施方案。
-- 当前只有：**P0 详细 Plan** + **P1/P2/P3 方向**。
-- P1/P2 的 Plan 需要在对应阶段开始前单独编制，并与本 roadmap 对齐。
+- P0、P1 已完成并冻结。
+- P2 Final Audit 2 代码与 CI 已完成，真环境复核待完成；因此 P2 尚未冻结。
+- P3 Release Management Plan 已形成，但实施依赖 P2 Freeze。
+- P4 在线质量反馈与持续优化仍只是方向。
+- 整个 Agent Platform Quality & Release Lifecycle v1.0 只有在 P2 冻结、P3 实现并完成全链路验收后才能宣布完成。
