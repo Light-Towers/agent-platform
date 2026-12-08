@@ -480,48 +480,72 @@ async def link_langfuse_ids(
     _nonempty(case_id, "case_id")
     _nonempty(langfuse_score_id, "langfuse_score_id")
 
-    owner_row = await _fetchone(
-        "SELECT case_id FROM evaluation_scores WHERE run_id=%s AND langfuse_score_id=%s",
-        (run_id, langfuse_score_id),
-    )
-    if owner_row is not None:
-        owner = owner_row[0] if not isinstance(owner_row, Mapping) else owner_row.get("case_id")
-        if str(owner) != str(case_id):
-            raise DataIntegrityError("langfuse_score_id 已关联到其他 Case（错绑）")
+    def _value(row: Any, key: str, index: int) -> Any:
+        return row.get(key) if isinstance(row, Mapping) else row[index]
 
-    rows = await _fetchall(
-        """
-        SELECT case_id, langfuse_score_id FROM evaluation_scores
-        WHERE run_id=%s AND case_id=%s
-        """,
-        (run_id, case_id),
-    )
-    if len(rows) != 1:
-        raise DataIntegrityError(
-            f"预期的 Case×Metric Score 必须恰好 1 条，实际 {len(rows)} 条"
-        )
-    current = rows[0][1] if not isinstance(rows[0], Mapping) else rows[0].get("langfuse_score_id")
-    if current and str(current) != langfuse_score_id:
-        raise DataIntegrityError("该 Score 已关联其他 langfuse_score_id（重复关联）")
+    async with _pool().connection() as conn:
+        async with conn.transaction():
+            await _assert_run_writable_conn(
+                conn, run_id=run_id, tenant_id=str(tenant_id or "")
+            )
 
-    if trace_id:
-        await _execute(
-            "UPDATE evaluation_cases SET trace_id=%s WHERE id=%s AND run_id=%s",
-            (trace_id, case_id, run_id),
-        )
-    sql = """
-        UPDATE evaluation_scores
-        SET langfuse_score_id=%s, persist_status='PERSISTED'
-        WHERE run_id=%s AND case_id=%s
-    """
-    params: tuple[Any, ...] = (langfuse_score_id, run_id, case_id)
-    if tenant_id is not None:
-        sql += " AND tenant_id=%s"
-        params += (tenant_id,)
-    updated = await _execute_rowcount(sql, params)
-    if updated != 1:
-        raise DataIntegrityError(f"外部 Score 关联实际更新 {updated} 行（预期 1）")
-    return updated
+            owner_sql = (
+                "SELECT case_id FROM evaluation_scores "
+                "WHERE run_id=%s AND langfuse_score_id=%s"
+            )
+            owner_params: tuple[Any, ...] = (run_id, langfuse_score_id)
+            if tenant_id is not None:
+                owner_sql += " AND tenant_id=%s"
+                owner_params += (tenant_id,)
+            cursor = await conn.execute(owner_sql, owner_params)
+            owner_row = await cursor.fetchone()
+            if owner_row is not None:
+                owner = _value(owner_row, "case_id", 0)
+                if str(owner) != str(case_id):
+                    raise DataIntegrityError("langfuse_score_id 已关联到其他 Case（错绑）")
+
+            rows_sql = """
+                SELECT case_id, langfuse_score_id FROM evaluation_scores
+                WHERE run_id=%s AND case_id=%s
+            """
+            rows_params: tuple[Any, ...] = (run_id, case_id)
+            if tenant_id is not None:
+                rows_sql += " AND tenant_id=%s"
+                rows_params += (tenant_id,)
+            cursor = await conn.execute(rows_sql, rows_params)
+            rows = await cursor.fetchall()
+            if len(rows) != 1:
+                raise DataIntegrityError(
+                    f"预期的 Case×Metric Score 必须恰好 1 条，实际 {len(rows)} 条"
+                )
+            current = _value(rows[0], "langfuse_score_id", 1)
+            if current and str(current) != langfuse_score_id:
+                raise DataIntegrityError("该 Score 已关联其他 langfuse_score_id（重复关联）")
+
+            if trace_id:
+                case_sql = "UPDATE evaluation_cases SET trace_id=%s WHERE id=%s AND run_id=%s"
+                case_params: tuple[Any, ...] = (trace_id, case_id, run_id)
+                if tenant_id is not None:
+                    case_sql += " AND tenant_id=%s"
+                    case_params += (tenant_id,)
+                case_cursor = await conn.execute(case_sql, case_params)
+                if int(case_cursor.rowcount or 0) != 1:
+                    raise DataIntegrityError("Case trace_id 关联实际更新行数不为 1")
+
+            score_sql = """
+                UPDATE evaluation_scores
+                SET langfuse_score_id=%s, persist_status='PERSISTED'
+                WHERE run_id=%s AND case_id=%s
+            """
+            score_params: tuple[Any, ...] = (langfuse_score_id, run_id, case_id)
+            if tenant_id is not None:
+                score_sql += " AND tenant_id=%s"
+                score_params += (tenant_id,)
+            score_cursor = await conn.execute(score_sql, score_params)
+            updated = int(score_cursor.rowcount or 0)
+            if updated != 1:
+                raise DataIntegrityError(f"外部 Score 关联实际更新 {updated} 行（预期 1）")
+            return updated
 
 
 async def create_case(**fields: Any) -> dict[str, Any]:

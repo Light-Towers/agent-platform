@@ -228,6 +228,7 @@ def test_evidence_status_update_is_independent_and_validated(monkeypatch):
 
 def test_link_langfuse_ids_returns_real_count_and_rejects_bad_binding(monkeypatch):
     responses = [
+        _Cursor(row=None),                       # Run 锁检查：非终态
         _Cursor(row=None),                       # 无已绑定 owner
         _Cursor(rows=[("internal-1", "")]),      # 恰好一条 Case Score
         _Cursor(rowcount=1),                     # case trace 更新
@@ -253,7 +254,7 @@ def test_link_langfuse_ids_returns_real_count_and_rejects_bad_binding(monkeypatc
         )
 
     # 错绑：外部 id 已属于别的 Case
-    wrong = _FakePool(responses=[_Cursor(row=("other-case",))])
+    wrong = _FakePool(responses=[_Cursor(row=None), _Cursor(row=("other-case",))])
     monkeypatch.setattr(service, "get_pool", lambda: wrong)
     with pytest.raises(service.DataIntegrityError):
         asyncio.run(
@@ -264,7 +265,11 @@ def test_link_langfuse_ids_returns_real_count_and_rejects_bad_binding(monkeypatc
 
     # 重复：目标 Case 已绑另一个外部 id
     dup = _FakePool(
-        responses=[_Cursor(row=None), _Cursor(rows=[("internal-1", "lf-score-old")])]
+        responses=[
+            _Cursor(row=None),
+            _Cursor(row=None),
+            _Cursor(rows=[("internal-1", "lf-score-old")]),
+        ]
     )
     monkeypatch.setattr(service, "get_pool", lambda: dup)
     with pytest.raises(service.DataIntegrityError):
@@ -277,6 +282,7 @@ def test_link_langfuse_ids_returns_real_count_and_rejects_bad_binding(monkeypatc
     # 实际更新 0 行（错租户/错 run）不得假绿
     zero = _FakePool(
         responses=[
+            _Cursor(row=None),
             _Cursor(row=None),
             _Cursor(rows=[("internal-1", "")]),
             _Cursor(rowcount=0),
@@ -293,6 +299,21 @@ def test_link_langfuse_ids_returns_real_count_and_rejects_bad_binding(monkeypatc
                 langfuse_score_id="lf-score-1",
             )
         )
+
+
+def test_link_langfuse_ids_rejects_terminal_run(monkeypatch):
+    pool = _FakePool(row=("COMPLETED",))
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+
+    with pytest.raises(service.DataIntegrityError, match="终态 Run"):
+        asyncio.run(
+            service.link_langfuse_ids(
+                run_id="run-1", case_id="internal-1", tenant_id="admin",
+                trace_id="lf-trace-2", langfuse_score_id="lf-score-2",
+            )
+        )
+    assert len(pool.calls) == 1
+    assert "FOR UPDATE" in pool.calls[0][0]
 
 
 def test_list_runs_includes_gate_decision_and_real_count(monkeypatch):
@@ -317,7 +338,8 @@ def test_external_ids_are_written_to_their_own_columns(monkeypatch):
         responses=[
             _Cursor(row=None),  # update_run_external_ids: run select FOR UPDATE
             _Cursor(rowcount=1),  # update_run_external_ids: update
-            _Cursor(row=None),
+            _Cursor(row=None),  # link_langfuse_ids: run select FOR UPDATE
+            _Cursor(row=None),  # link_langfuse_ids: owner
             _Cursor(rows=[("internal-1", "")]),
             _Cursor(rowcount=1),
             _Cursor(rowcount=1),

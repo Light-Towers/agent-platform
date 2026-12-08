@@ -154,3 +154,14 @@ Evaluation → Regression → Quality Governance → Release Management → Audi
 | Scorecard | `metric_version` 纳入持久化唯一键与环境对比分组 |
 
 **结论：P0～P3 收官。** P4 不在本版本范围内。
+
+## 9. H-11 收口（2026-12-08）
+
+| 项 | 修复 |
+|---|---|
+| Langfuse ID 回填 | `link_langfuse_ids()` 全路径改为同一事务内 `SELECT ... FOR UPDATE` Run；Case / Score 更新均带 tenant 条件 |
+| 终态保护 | 终态 Run 回填 trace / score 关联直接 fail-closed |
+| 真 PG 测试 | `tests/ha/test_migrations_real_pg.py` 增加终态 Run 回填拒绝用例 |
+| 本地确定性测试 | `1749 passed / 14 skipped / 33 deselected` |
+
+H-11 后不再有已知 P0～P3 证据写入旁路。
