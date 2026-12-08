@@ -2,8 +2,8 @@
 
 > 日期：2026-12-08  
 > 分支：`feat/evaluation-integration-2026-12-04`  
-> 远端 HEAD：`4869d721`  
-> 结论：**P0～P3 核心质量发布链路冻结；横向契约验证通过；CI 分层完成。**  
+> 远端 HEAD：`85c6fdd7`
+> 结论：**P0～P3 核心质量发布链路冻结；横向契约验证通过；CI 分层完成；收官前最后一轮边界修复完成。**
 > 边界：P4 在线质量反馈未立项，不属于本清单。
 
 ## 1. 冻结锚点
@@ -136,3 +136,21 @@ Evaluation → Regression → Quality Governance → Release Management → Audi
 ```
 
 该结论不包括 P4 在线质量反馈与持续优化闭环。P4 应在单独的 Plan 和审核后立项。
+
+## 8. 收官前最后一轮证据（2026-12-08）
+
+| 项 | 读数 |
+|---|---|
+| 最终 rev | `85c6fdd731fb2ceb1882d87fdc82053e24c286f9` |
+| 本地确定性测试 | `1748 passed / 14 skipped / 32 deselected` |
+| ruff / 架构 / 迁移静态 | 通过 |
+| 主 CI | success（同一 rev） |
+| HA 真 PG | success（同一 rev，3 个 run 均成功） |
+| Assembly | success（同一 rev，2 个 run 均成功） |
+| Freeze Check 触发方式 | `freeze-check.yml` 只在 feature 分支存在，GitHub 不允许从默认分支 API dispatch；改为在同一 ref 分别触发 CI / HA / Assembly，形成等价冻结证据 |
+| CI 治理 | runtime 变更要求 CI+HA；部署变更要求 Assembly；workflow 配置变更触发主 CI |
+| H-02 证据写入 | Score / Metric / Case / Metadata / Evidence Status / External IDs / Fingerprints 同一事务内锁 Run 后写入 |
+| Deployment 身份 | Intent 固化 Artifact image/config；成功回调必须提供并匹配身份 |
+| Scorecard | `metric_version` 纳入持久化唯一键与环境对比分组 |
+
+**结论：P0～P3 收官。** P4 不在本版本范围内。
