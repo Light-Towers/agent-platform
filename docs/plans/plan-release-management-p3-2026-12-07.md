@@ -3,7 +3,7 @@
 > 类型：Plan（做什么 / 边界 / 验收），对应
 > `docs/plans/roadmap-agent-evaluation-2026-12-04.md` 与 P2 Spec
 > `docs/specs/spec-agent-quality-governance-2026-12-07.md`。
-> 状态：**Final Hardening 完成本地审核；真环境验证待授权，未部署**。
+> 状态：**Final Hardening 完成本地审核、CI 与真环境 E2E 复核；P3 正式冻结**。
 > 实施前提已满足：**P2 Freeze Evidence 已完成**（rev `7542cc04`，Final Audit 2 CI / 真 PG / E2E 通过）。
 
 ## 0. 结论与边界
@@ -384,3 +384,22 @@ CI：`d0180c0a` 的 agent-platform-ci / ha / ha-assembly 三条工作流均成�
 ### 18.1 HA 失败修复（2026-12-08）
 
 `7e715b97` 的 HA #366 暴露 031 外键目标错配：子表写入的是 `releases.id`，但外键引用 `releases(release_id)`。修复为 `releases(tenant_id, id, environment)`，并增加对应唯一键；真 PG HA 测试插入路径已同步。`9e9169ab` 的 HA 再次暴露 `release_audit_events` 仍保留旧目标，后续提交修正第二个 FK，并把静态断言收紧为“两处 FK 都必须指向 id”。`7e548170` 的 E2E 又暴露 Validate 在事务内跨连接回读导致返回旧 `DRAFT`；修复为直接返回本地提交状态。
+
+## 19. P3 Freeze Evidence（2026-12-08）
+
+| 项 | 读数 |
+|---|---|
+| 冻结 rev | `67122812af58916542f1d3c47d7f29eae4f95293` |
+| 镜像 digest | `sha256:393ccc435a25512c7b4dfb029a1f389159ae47dd29c8d829a99be42738f943aa` |
+| Pod | `agent-platform-6b75b4f958-kw2d4` Running/Ready |
+| CI | `67122812` 的 agent-platform-ci / ha-assembly 成功；未改迁移，HA 工作流未触发，上一个迁移版本 `7e548170` 的 HA 成功 |
+| 现网 schema | 4 张 P3 表存在；两处子表外键均指向 `releases(tenant_id, id, environment)`；唯一键与索引完整 |
+| 并发创建 | 同幂等键并发创建只产生一个 Release / Artifact |
+| 幂等冲突 | 同 key 不同 Artifact 返回 409 |
+| 状态机 | Deploy 成功 → DEPLOYED；Rollback 成功 → ROLLED_BACK；审计事件 7 条完整 |
+| 授权重验 | Validate 后新增 Approval → Authorize 拒绝 |
+| 风险接受 | FAIL Gate 风险接受后可 READY；PENDING / ERROR 禁止风险接受已由测试覆盖 |
+| Validate 返回 | 返回提交后的 READY 状态，不再返回旧 DRAFT |
+| 模型额度 | 未调用真实模型 |
+
+**结论：P3 Release Management 正式冻结。** P4 在线质量反馈仍需单独 Plan，不在本阶段开工。

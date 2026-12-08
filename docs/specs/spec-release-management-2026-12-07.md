@@ -2,7 +2,7 @@
 
 > 类型：Spec（P3 做什么 / 对外契约 / 不变量）。
 > 对应 Plan：`docs/plans/plan-release-management-p3-2026-12-07.md`。
-> 状态：Final Audit Fix + 并发/时间绑定收口完成本地审核，真环境验证待授权；`RELEASE_MANAGEMENT_ENABLED` 默认 False。
+> 状态：Final Hardening 完成本地审核、CI 与真环境 E2E 复核，P3 正式冻结；`RELEASE_MANAGEMENT_ENABLED` 默认 False。
 
 ## 1. 职责
 
