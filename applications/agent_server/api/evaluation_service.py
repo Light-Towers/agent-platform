@@ -473,12 +473,25 @@ async def create_case(**fields: Any) -> dict[str, Any]:
     return _row(row, _CASE_FIELDS) or {"id": values[0]}
 
 
+async def _assert_score_writable(*, run_id: str, tenant_id: str) -> None:
+    row = await _fetchone(
+        "SELECT run_status FROM evaluation_runs WHERE id=%s AND tenant_id=%s",
+        (run_id, tenant_id),
+    )
+    if row is not None and str(row[0] or "") in _TERMINAL_RUN_STATUSES:
+        raise DataIntegrityError("终态 Run 不允许写入或修改 Score")
+
+
 async def record_score(**fields: Any) -> None:
     """只写逐 Case Score；case_id 必填，缺失/NaN/Infinity 一律拒绝。"""
     case_id = _nonempty(fields.get("case_id"), "case_id")
     name = _nonempty(fields.get("name"), "name")
     metric_version = fields.get("metric_version") or "v1"
     _nonempty(metric_version, "metric_version")
+    await _assert_score_writable(
+        run_id=str(fields.get("run_id") or ""),
+        tenant_id=str(fields.get("tenant_id", "") or ""),
+    )
     values = (
         fields.get("id") or new_id(),
         _nonempty(fields.get("run_id"), "run_id"),
@@ -513,6 +526,10 @@ async def create_run_metric(**fields: Any) -> dict[str, Any]:
     """写 Run 级汇总指标（无 case_id）；非法数值/负样本数/空名称一律拒绝。"""
     name = _nonempty(fields.get("name"), "name")
     metric_version = _nonempty(fields.get("metric_version") or "v1", "metric_version")
+    await _assert_score_writable(
+        run_id=str(fields.get("run_id") or ""),
+        tenant_id=str(fields.get("tenant_id", "") or ""),
+    )
     sample_count = fields.get("sample_count", 0)
     if isinstance(sample_count, bool) or not isinstance(sample_count, int) or sample_count < 0:
         raise DataIntegrityError(f"sample_count 必须为非负整数：{sample_count!r}")

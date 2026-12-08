@@ -190,6 +190,7 @@ async def build_scorecard(
         profile=req.profile, window_start=req.window_start, window_end=req.window_end,
         deployment_id=req.deployment_id, image_digest=req.image_digest,
         service_config_version=req.service_config_version,
+        metric_version=req.metric_version,
     )
     return gate
 

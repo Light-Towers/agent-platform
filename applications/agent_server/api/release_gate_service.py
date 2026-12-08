@@ -16,6 +16,7 @@ from agent_core.logging import get_logger
 from agent_runtime.db import get_pool
 
 from agent_server.config import get_settings
+from agent_server.evaluation.policy import load_policy
 
 logger = get_logger(__name__)
 
@@ -306,6 +307,30 @@ async def load_evidence_payload(
     return list(row)
 
 
+async def verify_gate_evidence_sources(
+    *, gate_id: str, tenant_id: str, conn: Any = None
+) -> bool:
+    """重新读取证据源并校验 hash；任一源变化即返回 False。"""
+    rows = await _fetchall(
+        "SELECT * FROM release_gate_evidence WHERE gate_id=%s AND tenant_id=%s",
+        (gate_id, tenant_id), conn=conn,
+    )
+    for row in rows:
+        evidence = _row(row, EVIDENCE_FIELDS) or {}
+        table = str(evidence.get("evidence_table") or "")
+        if table in VIRTUAL_EVIDENCE_TABLES:
+            continue
+        payload = await load_evidence_payload(
+            evidence_table=table,
+            evidence_id=str(evidence.get("evidence_id") or ""),
+            tenant_id=tenant_id,
+            conn=conn,
+        )
+        if canonical_hash(payload) != evidence.get("evidence_hash"):
+            return False
+    return True
+
+
 async def add_evidence(
     *, gate_id: str, tenant_id: str, evidence_type: str, evidence_table: str,
     evidence_id: str | None = None, evidence_payload: Any = None, conn: Any = None,
@@ -428,6 +453,16 @@ async def decide_release_gate(*, gate_id: str, tenant_id: str, conn: Any = None)
 
     await _validate_compare_binding(gate=gate, tenant_id=tenant_id, conn=conn)
 
+    policy, policy_hash = load_policy("eval/gate_policy.json")
+    policy_evidence = next(
+        (row for row in typed_rows if row.get("evidence_type") == "POLICY"), None
+    )
+    if policy_evidence is None or policy_evidence.get("evidence_hash") != canonical_hash(
+        {"policy_hash": policy_hash}
+    ):
+        raise DataIntegrityError("Release Gate 的 Policy Hash 与当前策略不一致")
+    baseline_required = bool(policy.regression.enabled and policy.regression.baseline_required)
+
     decision = str(run_gate[0])
     reasons = ["candidate RUN_GATE=" + decision]
     provenance, provenance_reasons = deployment_provenance(fields=gate)
@@ -447,6 +482,9 @@ async def decide_release_gate(*, gate_id: str, tenant_id: str, conn: Any = None)
             decision = compare_decision
     else:
         reasons.append("regression_status=NOT_RUN（未配置 compare_result_id）")
+        if baseline_required:
+            reasons.append("baseline_required=true 但缺少 Compare 证据")
+            decision = "INCONCLUSIVE"
 
     await _execute(
         "UPDATE release_gates SET decision=%s, reasons=%s, decided_at=%s WHERE id=%s AND tenant_id=%s",
@@ -602,6 +640,7 @@ async def build_scorecard(
     *, tenant_id: str, scope_key: str, environment: str, profile: str,
     window_start: datetime, window_end: datetime,
     deployment_id: str = "", image_digest: str = "", service_config_version: str = "",
+    metric_version: str = "v1",
 ) -> dict[str, Any]:
     rows = await _fetchall(
         """
@@ -609,7 +648,8 @@ async def build_scorecard(
             SELECT r.id, m.aggregate_value AS metric_value, g.decision
             FROM evaluation_runs r
             LEFT JOIN evaluation_run_metrics m
-              ON m.run_id=r.id AND m.tenant_id=r.tenant_id AND m.name='route_accuracy'
+              ON m.run_id=r.id AND m.tenant_id=r.tenant_id
+              AND m.name='route_accuracy' AND m.metric_version=%s
             LEFT JOIN (
                 SELECT DISTINCT ON (run_id, tenant_id) run_id, tenant_id, decision
                 FROM evaluation_gate_results
@@ -629,7 +669,7 @@ async def build_scorecard(
         SELECT id, metric_value, decision FROM valid_runs
         """,
         (
-            tenant_id, window_start, window_end, profile,
+            metric_version, tenant_id, window_start, window_end, profile,
             environment or None, environment or None,
             deployment_id or None, deployment_id or None,
             service_config_version or None, service_config_version or None,
