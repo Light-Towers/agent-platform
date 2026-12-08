@@ -235,6 +235,7 @@ def test_record_deployment_result_uses_business_id_and_rowcount(monkeypatch):
     pool = _FakePool(
         responses=[
             _Cursor(row=_release_row("DEPLOYING")),
+            _Cursor(row=("sha256:img", "cfg-v1")),
             _Cursor(row=None),
             _Cursor(rowcount=1),
             _Cursor(rowcount=1),
@@ -246,7 +247,8 @@ def test_record_deployment_result_uses_business_id_and_rowcount(monkeypatch):
     result = asyncio.run(
         service.record_deployment_result(
             release_id="release-row-1", tenant_id="default",
-            deployment_id="business-dep-1", success=True, detail={"ok": True}, actor="admin",
+            deployment_id="business-dep-1", success=True,
+            detail={"image_digest": "sha256:img", "config_version": "cfg-v1"}, actor="admin",
         )
     )
     assert result["status"] == "DEPLOYED"
@@ -260,6 +262,7 @@ def test_duplicate_conflicting_deployment_result_rejected(monkeypatch):
     pool = _FakePool(
         responses=[
             _Cursor(row=_release_row("DEPLOYED")),
+            _Cursor(row=("sha256:img", "cfg-v1")),
             _Cursor(row=("SUCCEEDED", '{"ok": true}')),
         ]
     )

@@ -66,3 +66,15 @@
 | H-10 | 主 CI 绿不等于 live / LLM 绿 | 最终证据明确 Deterministic / HA / Assembly / Live / LLM 五层语义 |
 
 本地审核：专项 50/50；确定性根套件 `1743 passed / 14 skipped / 32 deselected`；ruff / 架构 / 迁移静态门禁全绿。
+
+## 7. 收官前最后一轮（2026-12-08）
+
+| 项 | 修复 |
+|---|---|
+| CI 治理测试 | 适配新分层：runtime 变更要求 CI + HA；部署变更要求 Assembly；freeze-check 包含三者 |
+| Workflow 配置触发 | 主 CI 路径覆盖 `.github/workflows/**` |
+| H-02 证据不可变 | Score / Metric / Case / Metadata / Evidence Status / External IDs / Fingerprints 均在同一事务内锁定 Run 后写入 |
+| Deployment 身份闭环 | Deployment Intent 固化 Artifact 的 image_digest / config_version；成功回调必须提供并匹配身份 |
+| H-06 Scorecard 身份 | 迁移 033 将 `metric_version` 纳入持久化字段与唯一键；环境对比分组同步纳入 |
+
+本地审核：专项 106 passed；确定性根套件 `1748 passed / 14 skipped / 32 deselected`；ruff / 架构 / 迁移静态门禁全绿。

@@ -8,6 +8,13 @@ import agent_server.api.evaluation_service as service
 import pytest
 
 
+def _call_with(pool, fragment):
+    for sql, args in pool.calls:
+        if fragment in sql:
+            return sql, args
+    raise AssertionError(f"SQL not found: {fragment}")
+
+
 class _Cursor:
     def __init__(self, row=None, rows=None, rowcount=1):
         self._row = row
@@ -123,7 +130,7 @@ def test_create_case_includes_forensic_snapshot_column(monkeypatch):
             tenant_id="admin", run_id="run-1", forensic_snapshot={"schema_version": "1"}
         )
     )
-    sql, args = pool.calls[0]
+    sql, args = _call_with(pool, "INSERT INTO evaluation_cases")
     columns = sql.split("INSERT INTO evaluation_cases (", 1)[1].split(")", 1)[0].split(", ")
     assert "forensic_snapshot" in columns
     assert len(columns) == sql.count("%s") == len(args)
@@ -214,7 +221,7 @@ def test_evidence_status_update_is_independent_and_validated(monkeypatch):
             run_id="run-1", status=service.EVIDENCE_PARTIAL, tenant_id="admin"
         )
     ) == 1
-    assert "evidence_status" in pool.calls[0][0]
+    assert "evidence_status" in _call_with(pool, "UPDATE evaluation_runs SET evidence_status")[0]
     with pytest.raises(service.DataIntegrityError):
         asyncio.run(service.update_evidence_status(run_id="run-1", status="OK"))
 
@@ -308,7 +315,8 @@ def test_list_runs_includes_gate_decision_and_real_count(monkeypatch):
 def test_external_ids_are_written_to_their_own_columns(monkeypatch):
     pool = _FakePool(
         responses=[
-            _Cursor(rowcount=1),  # update_run_external_ids
+            _Cursor(row=None),  # update_run_external_ids: run select FOR UPDATE
+            _Cursor(rowcount=1),  # update_run_external_ids: update
             _Cursor(row=None),
             _Cursor(rows=[("internal-1", "")]),
             _Cursor(rowcount=1),
@@ -452,7 +460,7 @@ def test_update_run_fingerprints_writes_server_fields(monkeypatch):
         )
     )
     assert updated == 1
-    sql, args = pool.calls[0]
+    sql, args = _call_with(pool, "config_fingerprint=%s")
     assert "config_fingerprint=%s" in sql
     assert "evaluator_version=%s" in sql
     assert "fp" in args and "hash" in args and "sha256:abc" in args

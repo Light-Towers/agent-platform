@@ -409,6 +409,7 @@ class EvaluationOrchestrator:
             spec.run_id,
             experiment_id=experiment.experiment_id,
             experiment_url=experiment.experiment_url or "",
+            tenant_id=spec.tenant_id,
         )
 
         # Run 状态只反映 Agent 执行；Policy 丢失 → ERROR，部分 Case 失败 → INCOMPLETE

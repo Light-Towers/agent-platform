@@ -33,7 +33,7 @@ EVIDENCE_FIELDS = (
 )
 SCORECARD_FIELDS = (
     "id", "tenant_id", "scope_key", "environment", "profile", "deployment_id",
-    "image_digest", "service_config_version", "window_start", "window_end",
+    "image_digest", "service_config_version", "metric_version", "window_start", "window_end",
     "snapshot", "source_run_ids", "computed_at",
 )
 APPROVAL_FIELDS = (
@@ -686,7 +686,7 @@ async def build_scorecard(
     }
     values_row = (
         _new_id(), tenant_id, scope_key, environment, profile, deployment_id, image_digest,
-        service_config_version, window_start, window_end, _dump(snapshot),
+        service_config_version, metric_version, window_start, window_end, _dump(snapshot),
         _dump([str(row[0]) for row in rows]), datetime.now(timezone.utc),
     )
     columns = ", ".join(SCORECARD_FIELDS)
@@ -696,7 +696,8 @@ async def build_scorecard(
         INSERT INTO quality_scorecards ({columns}) VALUES ({placeholders})
         ON CONFLICT (
             tenant_id, scope_key, environment, profile,
-            window_start, window_end, deployment_id, image_digest, service_config_version
+            window_start, window_end, deployment_id, image_digest, service_config_version,
+            metric_version
         ) DO UPDATE SET
             snapshot=EXCLUDED.snapshot, source_run_ids=EXCLUDED.source_run_ids,
             computed_at=EXCLUDED.computed_at, image_digest=EXCLUDED.image_digest,
@@ -726,6 +727,7 @@ def compare_environment_scorecards(cards: list[dict[str, Any]]) -> dict[str, Any
             card.get("scope_key"), card.get("profile"),
             card.get("window_start"), card.get("window_end"),
             card.get("image_digest"), card.get("service_config_version"),
+            card.get("metric_version"),
         )
         groups.setdefault(key, []).append(card)
 

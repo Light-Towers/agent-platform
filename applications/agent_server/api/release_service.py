@@ -487,11 +487,21 @@ async def start_deployment(*, release_id: str, tenant_id: str, actor: str) -> di
                 raise DataIntegrityError("Release 不存在")
             if release["status"] != "AUTHORIZED":
                 raise DataIntegrityError("只有 AUTHORIZED 的 Release 可以部署")
+            artifact = _row(
+                await _fetchone(
+                    "SELECT * FROM release_artifacts WHERE id=%s AND tenant_id=%s",
+                    (release["artifact_id"], tenant_id), conn=conn,
+                ),
+                ARTIFACT_FIELDS,
+            )
+            if artifact is None:
+                raise DataIntegrityError("Release Artifact 不存在")
             record_id = _new_id()
             deployment_id = _new_id()
             values = (
                 record_id, tenant_id, release_id, deployment_id, "DEPLOY", "INTENTED",
-                "manual", release["environment"], "", "", _dump({}),
+                "manual", release["environment"], artifact["image_digest"],
+                artifact["config_version"], _dump({}),
                 datetime.now(timezone.utc), None,
             )
             columns = ", ".join(DEPLOYMENT_FIELDS)
@@ -536,6 +546,23 @@ async def _finish_deployment(
                 raise DataIntegrityError("Release 不存在")
 
             deployment_status = "SUCCEEDED" if success else "FAILED"
+            deployment_row = await _fetchone(
+                "SELECT image_digest, config_version FROM release_deployments "
+                "WHERE tenant_id=%s AND release_id=%s AND deployment_id=%s AND kind=%s",
+                (tenant_id, release_id, deployment_id, kind), conn=conn,
+            )
+            if deployment_row is None:
+                raise DataIntegrityError("部署记录不存在")
+            if success:
+                callback_image = str(detail.get("image_digest") or "")
+                callback_config = str(detail.get("config_version") or "")
+                if not callback_image or not callback_config:
+                    raise DataIntegrityError("部署结果缺少 Artifact 身份")
+                if (
+                    callback_image != str(deployment_row[0] or "")
+                    or callback_config != str(deployment_row[1] or "")
+                ):
+                    raise DataIntegrityError("部署结果与 Release Artifact 身份不一致")
             existing = await _fetchone(
                 "SELECT status, result_detail FROM release_deployments "
                 "WHERE tenant_id=%s AND release_id=%s AND deployment_id=%s AND kind=%s",
@@ -603,11 +630,21 @@ async def rollback_intent(*, release_id: str, tenant_id: str, actor: str) -> dic
                 raise DataIntegrityError("Release 不存在")
             if release["status"] not in {"DEPLOYED", "FAILED"}:
                 raise DataIntegrityError("当前状态不允许人工回滚")
+            artifact = _row(
+                await _fetchone(
+                    "SELECT * FROM release_artifacts WHERE id=%s AND tenant_id=%s",
+                    (release["artifact_id"], tenant_id), conn=conn,
+                ),
+                ARTIFACT_FIELDS,
+            )
+            if artifact is None:
+                raise DataIntegrityError("Release Artifact 不存在")
             record_id = _new_id()
             deployment_id = _new_id()
             values = (
                 record_id, tenant_id, release_id, deployment_id, "ROLLBACK", "INTENTED",
-                "manual", release["environment"], "", "", _dump({}),
+                "manual", release["environment"], artifact["image_digest"],
+                artifact["config_version"], _dump({}),
                 datetime.now(timezone.utc), None,
             )
             columns = ", ".join(DEPLOYMENT_FIELDS)
