@@ -1,6 +1,6 @@
 # Plan：P0～P3 跨阶段契约收口 — 2026-12-08
 
-> 状态：**横向契约收口完成本地审核（专项 67/67、全量 `1353 passed / 37 skipped / 5 skill_live 外网超时（已忽略）`），真环境复核待授权**。
+> 状态：**横向契约收口完成本地审核、GitHub CI 与真环境横向 E2E；P0～P3 跨阶段契约验证通过**。
 > 背景：P0/P1/P2/P3 单独冻结后，横向审计发现阶段间数据契约仍有缺口。本轮只收口契约，不进入 P4。
 
 ## 1. 本轮修复
@@ -39,3 +39,19 @@
 - 自动发布与自动回滚。
 - 对 P0 Run 证据做全面 database trigger 级不可变约束。
 - 重新设计 Evaluation Worker 调度体系。
+
+## 5. 真环境证据（2026-12-08）
+
+| 项 | 读数 |
+|---|---|
+| 验证 rev | `d91bc104de9117fee9596bce78bb0d9b064519d1` |
+| 镜像 digest | `sha256:1b8f2b224d16dbc757767ab64dcebc5799275cf49d39d80ea33a376341990bd8` |
+| Pod | `agent-platform-774dcf4bb-vwpll` Running/Ready |
+| GitHub CI | `agent-platform-ci` success；`agent-platform-ha-assembly` success；HA 未触发（本次未改 migration SQL） |
+| Artifact 身份 | image / git / config / environment / release_id 任一不一致均 409 |
+| Evidence 变化 | 修改底层 Score 后 Authorize 被拒绝；恢复后不污染 Gate |
+| Compare Result | `save_gate_result` 返回真实 `compare_result_id`，API 已透传 |
+| Validate | 正常 Gate 得到 READY |
+| 模型额度 | 未调用真实模型 |
+
+结论：**P0～P3 横向契约验证通过。** 各阶段仍保留独立冻结证据；本轮不进入 P4。
