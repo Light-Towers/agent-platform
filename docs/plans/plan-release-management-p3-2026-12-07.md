@@ -3,8 +3,8 @@
 > 类型：Plan（做什么 / 边界 / 验收），对应
 > `docs/plans/roadmap-agent-evaluation-2026-12-04.md` 与 P2 Spec
 > `docs/specs/spec-agent-quality-governance-2026-12-07.md`。
-> 状态：**方案阶段，未开工、未改代码、未部署**。
-> 实施前提已满足：**P2 Freeze Evidence 已完成**（rev `7542cc04`，Final Audit 2 CI / 真 PG / E2E 通过）。P3 可进入实施准备。
+> 状态：**实现完成（本地审核通过），真环境验证待授权；未部署**。
+> 实施前提已满足：**P2 Freeze Evidence 已完成**（rev `7542cc04`，Final Audit 2 CI / 真 PG / E2E 通过）。
 
 ## 0. 结论与边界
 
@@ -308,6 +308,19 @@ Release 必须满足：
 - 第二套评分或质量门禁。
 - 语义化 Agent Version 树。
 - 在 P2 未冻结前修改 P2 代码。
+
+## 13. 实现记录（2026-12-08）
+
+| 项 | 状态 |
+|---|---|
+| 迁移 031 | `release_artifacts` / `releases` / `release_deployments` / `release_audit_events` 已新增 |
+| 服务层 | `release_service.py` 实现幂等创建、Gate 消费、Validate、Authorize、Deploy、人工回滚与 append-only 审计 |
+| API | `/releases/*` 九个端点已注册，默认由 `RELEASE_MANAGEMENT_ENABLED=false` 关闭 |
+| 权限 | 新增 `release.view` / `release.deploy` / `release.rollback`，权限矩阵已同步 |
+| 前端 | 新增 `/releases` 页面，包含列表、创建、详情、Validate / Authorize / Deploy / Rollback、Deployment Result 与审计展示 |
+| 本地审核 | P3 专项 40/40；全量 `1335 passed / 35 skipped / 5 skill_live 外网超时（已忽略）`；ruff / 架构 / 迁移静态 / 公开镜像 / 前端门禁全绿 |
+
+**未做：** 未部署、未执行 031 真 PG up/down、未做 Release Management 端到端真环境验证。
 
 ## 13. 与后续在线质量闭环的关系
 

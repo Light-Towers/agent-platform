@@ -239,6 +239,8 @@ class Settings(BaseLLMSettings):
     evaluation_max_concurrency: int = 1
     # P2 Release Gate：默认关闭，部署配置显式开启。
     release_gate_enabled: bool = False
+    # P3 Release Management：默认关闭，部署态显式开启。
+    release_management_enabled: bool = False
     # P2 可信部署来源：逗号分隔白名单；为空表示没有可验证部署来源。
     trusted_deployment_ids: str = ""
     trusted_service_config_versions: str = ""

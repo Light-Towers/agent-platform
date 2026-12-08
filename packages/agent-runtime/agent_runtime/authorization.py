@@ -66,6 +66,9 @@ FEATURES = frozenset({
     "evaluation.view",
     "release_gate.approve",
     "release_gate.accept_risk",
+    "release.view",
+    "release.deploy",
+    "release.rollback",
 })
 
 _VIEWER = frozenset({"chat.run", "session.history"})
@@ -80,6 +83,9 @@ _ADMIN = _EDITOR | {
     "evaluation.view",
     "release_gate.approve",
     "release_gate.accept_risk",
+    "release.view",
+    "release.deploy",
+    "release.rollback",
 }
 
 # 集合关系：admin ⊃ editor ⊃ viewer（§4）；键缺省即未知角色 ⇒ 空集。
