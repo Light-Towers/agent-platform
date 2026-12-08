@@ -2,7 +2,7 @@
 
 > 类型：Spec（P3 做什么 / 对外契约 / 不变量）。
 > 对应 Plan：`docs/plans/plan-release-management-p3-2026-12-07.md`。
-> 状态：Final Hardening 2 完成本地审核；旧冻结作废，待新 CI / 真 PG 复核后重新冻结；`RELEASE_MANAGEMENT_ENABLED` 默认 False。
+> 状态：Final Hardening 2 完成本地审核、CI 与真环境复核；P3 重新冻结。`RELEASE_MANAGEMENT_ENABLED` 默认 False。
 
 ## 1. 职责
 
