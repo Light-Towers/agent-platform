@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS releases (
     authorized_at   TIMESTAMPTZ,
     finished_at     TIMESTAMPTZ,
     UNIQUE (tenant_id, id),
+    UNIQUE (tenant_id, id, environment),
     UNIQUE (tenant_id, release_id, environment),
     FOREIGN KEY (tenant_id, artifact_id) REFERENCES release_artifacts(tenant_id, id) ON DELETE CASCADE,
     CHECK (status IN (
@@ -57,7 +58,7 @@ CREATE TABLE IF NOT EXISTS release_deployments (
     UNIQUE (tenant_id, id),
     UNIQUE (tenant_id, release_id, deployment_id),
     FOREIGN KEY (tenant_id, release_id, environment)
-        REFERENCES releases(tenant_id, release_id, environment) ON DELETE CASCADE,
+        REFERENCES releases(tenant_id, id, environment) ON DELETE CASCADE,
     CHECK (kind IN ('DEPLOY','ROLLBACK','PROMOTE')),
     CHECK (status IN ('INTENTED','IN_PROGRESS','SUCCEEDED','FAILED','CANCELLED'))
 );
