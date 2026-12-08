@@ -1,10 +1,12 @@
 # Roadmap：Agent Evaluation 演进路线 — 2026-12-04
 
 > 类型：Roadmap（阶段边界 / 依赖 / 进入条件），不是实施 Plan。
-> 当前状态：**P0/P1/P2/P3 单独冻结；P0～P3 横向契约收口完成本地审核，真环境复核待授权；P4 未立项。**
+> 当前状态：**P0～P3 核心质量发布链路冻结；横向契约与 CI 分层验证通过；P4 未立项。**
 > 关联：`docs/plans/plan-evaluation-integrity-p0-2026-12-04.md`、`docs/plans/plan-evaluation-regression-p1-2026-12-06.md`、
 > `docs/plans/plan-agent-quality-governance-release-gate-p2-2026-12-07.md`、
-> `docs/plans/plan-release-management-p3-2026-12-07.md`。
+> `docs/plans/plan-release-management-p3-2026-12-07.md`、
+> `docs/plans/plan-cross-stage-contract-hardening-2026-12-08.md`。
+> 最终证据：`docs/operations/agent-platform-quality-release-lifecycle-v1-final-evidence.md`。
 
 ## 0. 总原则
 
@@ -154,15 +156,15 @@
 
 ## 6. 当前下一步
 
-1. 完成 P2 Final Audit 2 的真环境一次性验证。
-2. 建立 P2 Freeze Evidence 并冻结 P2。
-3. P3 Plan 已编制，但不得在 P2 冻结前进入代码实施。
-4. P4 在线质量反馈仅保留方向，暂不立项。
+1. P0～P3 核心质量发布链路已完成冻结，不再继续叠加功能。
+2. 最终交付证据见 `docs/operations/agent-platform-quality-release-lifecycle-v1-final-evidence.md`。
+3. P4 在线质量反馈仅保留方向，需单独 Plan 和审核后立项。
+4. 平台级后续工作优先做运行观察与问题登记，不提前建设 P4。
 
 ## 7. 明确澄清
 
-- P0、P1 已完成并冻结。
-- P2 Final Audit 2 代码与 CI 已完成，真环境复核待完成；因此 P2 尚未冻结。
-- P3 Release Management Plan 已形成，但实施依赖 P2 Freeze。
-- P4 在线质量反馈与持续优化仍只是方向。
-- 整个 Agent Platform Quality & Release Lifecycle v1.0 只有在 P2 冻结、P3 实现并完成全链路验收后才能宣布完成。
+- P0、P1、P2、P3 均已完成并冻结。
+- P0～P3 横向契约已收口并完成真环境验证。
+- CI 已拆分为确定性 / HA / Assembly / 外网 live / LLM 五层；外网 live 与 LLM 为非阻断手动层。
+- P4 在线质量反馈与持续优化仍只是方向，未立项。
+- `Agent Platform Quality & Release Lifecycle v1.0` 的核心链路已完成；线上反馈闭环不在本版本范围。
