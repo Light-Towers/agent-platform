@@ -356,8 +356,12 @@ async def validate_release(*, release_id: str, tenant_id: str, actor: str) -> di
                 event_type="RELEASE_VALIDATED", actor=actor,
                 payload={"gate_id": release["gate_id"], "approval_id": approval_id, "status": status},
             )
-            updated = await get_release(release_id=release_id, tenant_id=tenant_id)
-            return updated or {"id": release_id, "status": status, "status_reason": reason}
+            return {
+                "id": release_id,
+                "status": status,
+                "status_reason": reason,
+                "approval_id": approval_id,
+            }
 
 
 async def authorize_release(*, release_id: str, tenant_id: str, actor: str, reason: str) -> dict[str, Any]:

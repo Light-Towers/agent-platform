@@ -192,7 +192,6 @@ def test_validate_release_ready_when_gate_pass_and_approval(monkeypatch):
             _Cursor(rows=[]),
             _Cursor(rowcount=1),
             _Cursor(rowcount=1),
-            _Cursor(row=_release_row("READY")),
         ]
     )
     monkeypatch.setattr(service, "get_pool", lambda: pool)
@@ -218,7 +217,6 @@ def test_validate_release_blocks_when_approval_predates_gate_decision(monkeypatc
             _Cursor(rows=[]),
             _Cursor(rowcount=1),
             _Cursor(rowcount=1),
-            _Cursor(row=_release_row("BLOCKED")),
         ]
     )
     monkeypatch.setattr(service, "get_pool", lambda: pool)
@@ -242,7 +240,6 @@ def test_validate_release_blocks_when_gate_fail_without_risk(monkeypatch):
             _Cursor(rows=[]),
             _Cursor(rowcount=1),
             _Cursor(rowcount=1),
-            _Cursor(row=_release_row("BLOCKED")),
         ]
     )
     monkeypatch.setattr(service, "get_pool", lambda: pool)
