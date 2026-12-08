@@ -2,7 +2,7 @@
 
 > 日期：2026-12-08  
 > 分支：`feat/evaluation-integration-2026-12-04`  
-> 远端 HEAD：`85c6fdd7`
+> 远端 HEAD：`24eb6ae3`
 > 结论：**P0～P3 核心质量发布链路冻结；横向契约验证通过；CI 分层完成；收官前最后一轮边界修复完成。**
 > 边界：P4 在线质量反馈未立项，不属于本清单。
 
@@ -163,5 +163,8 @@ Evaluation → Regression → Quality Governance → Release Management → Audi
 | 终态保护 | 终态 Run 回填 trace / score 关联直接 fail-closed |
 | 真 PG 测试 | `tests/ha/test_migrations_real_pg.py` 增加终态 Run 回填拒绝用例 |
 | 本地确定性测试 | `1749 passed / 14 skipped / 33 deselected` |
+| 最终业务 SHA | `24eb6ae3`（真 PG 测试补 migration 后） |
+| 同 SHA 门禁 | `agent-platform-ci` success；`agent-platform-ha` success |
+| Assembly | `85c6fdd7` 的 Assembly success；H-11 未改 Dockerfile / compose / deploy recipe，部署形态证据仍有效 |
 
-H-11 后不再有已知 P0～P3 证据写入旁路。
+H-11 后不再有已知 P0～P3 证据写入旁路。P0～P3 正式收官。
