@@ -1,11 +1,12 @@
 # Roadmap：Agent Evaluation 演进路线 — 2026-12-04
 
 > 类型：Roadmap（阶段边界 / 依赖 / 进入条件），不是实施 Plan。
-> 当前状态：**P0～P3 收官（rev `85c6fdd7`，CI / HA / Assembly 同 rev 通过）；P4 未立项。**
+> 当前状态：**P0～P3 收官；P4 Online Quality Feedback Plan 已编制，待评审冻结后实施。**
 > 关联：`docs/plans/plan-evaluation-integrity-p0-2026-12-04.md`、`docs/plans/plan-evaluation-regression-p1-2026-12-06.md`、
 > `docs/plans/plan-agent-quality-governance-release-gate-p2-2026-12-07.md`、
 > `docs/plans/plan-release-management-p3-2026-12-07.md`、
-> `docs/plans/plan-cross-stage-contract-hardening-2026-12-08.md`。
+> `docs/plans/plan-cross-stage-contract-hardening-2026-12-08.md`、
+> `docs/plans/plan-online-quality-feedback-p4-2026-12-09.md`。
 > 最终证据：`docs/operations/agent-platform-quality-release-lifecycle-v1-final-evidence.md`。
 
 ## 0. 总原则
@@ -24,7 +25,7 @@
 | P1 | 评测能力闭环与回归体系 | 能发现版本退化、定位问题、驱动改进 | **已完成并冻结（rev `2dc09c4b`，Baseline 回滚与 Regression FAIL 真 PG 验证通过）** |
 | P2 | 质量治理与发布准入 | 接入 Agent 生命周期，形成发布准入和质量档案 | **已完成并冻结（rev `7542cc04`，Final Audit 2 真 PG / CI / E2E 通过）** |
 | P3 | Release Management & Quality Operations | 发布准入、授权、部署状态、人工回滚与发布审计闭环 | **已完成并重新冻结（rev `01bd5919`，CI / 真 PG / 终态保护 E2E 通过）** |
-| P4 | 在线质量反馈与持续优化 | 离线评测与线上真实质量形成持续闭环 | 长期方向 |
+| P4 | Online Quality Feedback & Continuous Optimization | 线上 Trace 采样、质量异常、反馈、Dataset Candidate 与 Judge 校准 | **Plan 已编制，待评审冻结后实施（预计 6～8 工作日）** |
 
 ## 2. P0 — Agent Evaluation Integrity & Governance Foundation
 
@@ -138,33 +139,40 @@
 - 自动回滚执行器。
 - 自动灰度决策。
 
-## 5.1 P4 — 在线质量反馈与持续优化
+## 5.1 P4 — Online Quality Feedback & Continuous Optimization
 
-**目标**：离线评测与线上真实质量形成持续闭环。
+**目标**：把线上真实运行情况接回评测体系，回答发布后质量是否下降，以及哪些线上问题应进入下一轮评测。
 
 ### 范围
 
-- 生产 Trace 自动采样与评测。
-- 用户反馈、人工标注、专家仲裁。
-- 在线质量监控及异常检测。
-- 失败样本自动进入 Dataset 候选集。
-- Evaluator / Judge 校准。
+- 线上 Trace 采样、脱敏与 Release / Artifact 绑定。
+- 线上 Score / Metric 与质量异常 Incident。
+- 用户反馈、人工标注与审核。
+- Dataset Candidate 生成与人工审核。
+- Evaluator / Judge 校准报告。
+- 前端审核闭环。
+
+### 当前产物
+
+- `docs/plans/plan-online-quality-feedback-p4-2026-12-09.md`
 
 ### 进入条件
 
-- P3 稳定后单独立项。
+- P0～P3 已收官。
+- P4-0 决策冻结与 Spec 完成后进入实施。
+- 预计工期 6～8 个工作日。
 
 ## 6. 当前下一步
 
-1. P0～P3 核心质量发布链路已完成冻结，不再继续叠加功能。
-2. 最终交付证据见 `docs/operations/agent-platform-quality-release-lifecycle-v1-final-evidence.md`。
-3. P4 在线质量反馈仅保留方向，需单独 Plan 和审核后立项。
-4. 平台级后续工作优先做运行观察与问题登记，不提前建设 P4。
+1. 评审并冻结 `docs/plans/plan-online-quality-feedback-p4-2026-12-09.md`。
+2. P4-0 决策冻结后进入 P4 实施。
+3. P0～P3 不再叠加功能，只做运行观察与问题登记。
+4. P4 v1 目标工期 6～8 个工作日。
 
 ## 7. 明确澄清
 
 - P0、P1、P2、P3 均已完成并冻结。
 - P0～P3 横向契约已收口并完成真环境验证。
 - CI 已拆分为确定性 / HA / Assembly / 外网 live / LLM 五层；外网 live 与 LLM 为非阻断手动层。
-- P4 在线质量反馈与持续优化仍只是方向，未立项。
-- `Agent Platform Quality & Release Lifecycle v1.0` 的核心链路已完成；线上反馈闭环不在本版本范围。
+- P4 Plan 已形成，尚未进入实施。
+- `Agent Platform Quality & Release Lifecycle v1.0` 的核心链路已完成；P4 负责把线上反馈接回下一轮评测。
