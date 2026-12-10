@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 
 import { useSessionStore } from '../stores/session.ts'
 import {
@@ -16,6 +16,8 @@ const gates = ref<ReleaseGate[]>([])
 const scorecards = ref<Scorecard[]>([])
 const trends = ref<Scorecard[]>([])
 const selectedGate = ref<ReleaseGate | null>(null)
+const detailRef = ref<HTMLElement | null>(null)
+const detailLoading = ref(false)
 const evidence = ref<GateEvidence[]>([])
 const approvals = ref<GateApproval[]>([])
 const environmentComparison = ref<EnvironmentComparison | null>(null)
@@ -59,6 +61,7 @@ async function createGate() {
 
 async function loadGate(id: string) {
   error.value = ''
+  detailLoading.value = true
   try {
     const [gate, evidenceRows, approvalRows] = await Promise.all([
       getReleaseGate(token.value, id),
@@ -68,8 +71,13 @@ async function loadGate(id: string) {
     selectedGate.value = gate
     evidence.value = evidenceRows
     approvals.value = approvalRows
+    await nextTick()
+    detailRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   } catch (exc) {
+    selectedGate.value = null
     error.value = exc instanceof Error ? exc.message : String(exc)
+  } finally {
+    detailLoading.value = false
   }
 }
 
@@ -186,7 +194,16 @@ onMounted(() => { void refresh() })
       </tbody>
     </table>
 
-    <div v-if="selectedGate">
+    <p
+      v-if="detailLoading"
+      class="hint"
+    >
+      正在加载 Gate 详情…
+    </p>
+    <div
+      v-if="selectedGate"
+      ref="detailRef"
+    >
       <h3>Gate 详情：{{ short(selectedGate.id) }}</h3>
       <pre>{{ JSON.stringify(selectedGate, null, 2) }}</pre>
       <h4>证据</h4>

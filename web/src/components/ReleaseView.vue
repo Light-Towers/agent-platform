@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 
 import { useSessionStore } from '../stores/session.ts'
 import {
@@ -12,6 +12,8 @@ const store = useSessionStore()
 const token = computed(() => store.authToken)
 const releases = ref<Release[]>([])
 const selected = ref<Release | null>(null)
+const detailRef = ref<HTMLElement | null>(null)
+const detailLoading = ref(false)
 const audit = ref<ReleaseAuditEvent[]>([])
 const deploymentId = ref('')
 const reason = ref('')
@@ -43,9 +45,20 @@ async function refresh() {
 }
 
 async function select(release: Release) {
+  error.value = ''
+  detailLoading.value = true
   selected.value = release
   deploymentId.value = ''
-  audit.value = await listReleaseAudit(token.value, release.id)
+  audit.value = []
+  try {
+    audit.value = await listReleaseAudit(token.value, release.id)
+    await nextTick()
+    detailRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  } catch (exc) {
+    error.value = exc instanceof Error ? exc.message : String(exc)
+  } finally {
+    detailLoading.value = false
+  }
 }
 
 async function run(action: () => Promise<Release>) {
@@ -156,7 +169,16 @@ onMounted(() => { void refresh() })
       </tbody>
     </table>
 
-    <div v-if="selected">
+    <p
+      v-if="detailLoading"
+      class="hint"
+    >
+      正在加载 Release 详情…
+    </p>
+    <div
+      v-if="selected"
+      ref="detailRef"
+    >
       <h3>详情：{{ selected.release_id }}</h3>
       <pre>{{ JSON.stringify(selected, null, 2) }}</pre>
       <p>{{ selected.status_reason }}</p>
