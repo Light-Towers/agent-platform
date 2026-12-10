@@ -527,6 +527,8 @@ a.ry-btn { text-decoration: none; }
 }
 .ry-menu-subitem:hover { color: var(--ry-aside-text); }
 .ry-menu-subitem.is-active {
+  background: var(--ry-primary);
+  border-radius: var(--radius-sm);
   color: var(--ry-aside-active-text);
   font-weight: 500;
 }
