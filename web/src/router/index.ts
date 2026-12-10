@@ -14,6 +14,7 @@ import KnowledgeWorkspace from '../components/KnowledgeWorkspace.vue'
 import DatasourceConfig from '../components/DatasourceConfig.vue'
 import HealthView from '../components/HealthView.vue'
 import EvaluationView from '../components/EvaluationView.vue'
+import QualityWorkbench from '../components/QualityWorkbench.vue'
 import QualityView from '../components/QualityView.vue'
 import ReleaseView from '../components/ReleaseView.vue'
 import { useSessionStore } from '../stores/session.ts'
@@ -30,6 +31,10 @@ export const router = createRouter({
     {
       path: '/datasource', name: 'datasource', component: DatasourceConfig,
       meta: { feature: 'datasource.manage' },
+    },
+    {
+      path: '/quality-workbench', name: 'qualityWorkbench', component: QualityWorkbench,
+      meta: { anyFeature: ['evaluation.view', 'release.view'] },
     },
     {
       path: '/evaluations', name: 'evaluations', component: EvaluationView,

@@ -508,6 +508,44 @@ a.ry-btn { text-decoration: none; }
 .ry-menu-item.is-active::before { opacity: 0; }  /* active 已有蓝底+白线，不再叠指示线 */
 .ry-menu-item .ico { color: inherit; }
 
+.ry-menu-group { display: grid; }
+.ry-menu-group__title { width: 100%; }
+.ry-menu-sub {
+  display: grid;
+  padding-left: var(--sp-4);
+  border-left: 1px solid var(--ry-aside-border);
+  margin-left: var(--sp-4);
+}
+.ry-menu-subitem {
+  display: flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 var(--sp-3);
+  color: var(--ry-aside-text-muted);
+  text-decoration: none;
+  font-size: var(--fs-sm);
+}
+.ry-menu-subitem:hover { color: var(--ry-aside-text); }
+.ry-menu-subitem.is-active {
+  color: var(--ry-aside-active-text);
+  font-weight: 500;
+}
+
+.quality-workbench { display: grid; gap: var(--sp-4); }
+.quality-workbench__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: var(--sp-3);
+}
+.quality-workbench__card {
+  display: grid;
+  gap: var(--sp-2);
+  align-content: start;
+  color: inherit;
+  text-decoration: none;
+}
+.quality-workbench__card:hover { border-color: var(--ry-primary); }
+
 /* ---- 内容区 ---- */
 .ry-main {
   grid-area: main;
