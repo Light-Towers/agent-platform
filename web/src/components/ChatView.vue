@@ -40,9 +40,10 @@ const {
   loadHistory, loadSessions, newSession, removeSession, renameSession, selectSession, askCurrent,
 } = conversationsStore
 const {
-  authRole, authToken, busy, canSubmit, evidence, eventCount, knowledgeScope, pendingImages, question, terminal, traceNote, waiting,
+  authRole, authToken, busy, canSubmit, displayEvidence, displayEventCount, currentTaskId,
+  isReplaying, replayTask, knowledgeScope, pendingImages, question, displayTerminal, traceNote, waiting,
 } = storeToRefs(sessionStore)
-const { resetRound, abortCurrent } = sessionStore
+const { resetRound, abortCurrent, closeTaskReplay, openTaskReplay } = sessionStore
 import { applyCredentialHeaders } from '../api/auth.ts'
 import { extractImageFiles } from '../utils/clipboard.ts'
 
@@ -99,9 +100,24 @@ async function onPasteImage(event: ClipboardEvent): Promise<void> {
   for (const file of files) await uploadImageFile(file)
 }
 
-/** 「查看过程」开关：仅 admin 可见，判据用服务端回读的角色码。 */
+/** 「查看过程」开关：仅 admin 可见，判据用服务端回读的角色码。
+ *  显隐是 UX——服务端 /tasks* 端点另有 require_feature("observability.view") 硬闸。 */
 const canInspect = computed(() => authRole.value === 'admin')
 const showInspector = ref(false)
+
+/** 回放历史任务过程时抽屉自动打开（历史气泡「查看过程」/提交后的自动回放共用一条路径）。 */
+watch(isReplaying, (replaying) => {
+  if (replaying) showInspector.value = true
+})
+
+/** 任务状态 → 屏上文案（与 Answer.vue 的 TERM_LABEL 同一思路：终态用人话）。 */
+const TASK_STATUS_LABEL: Record<string, string> = {
+  running: '进行中', completed: '已完成', failed: '已失败', rejected: '已拒绝',
+}
+const replayStatusLabel = computed(() => {
+  const status = replayTask.value?.status ?? ''
+  return TASK_STATUS_LABEL[status] ?? status
+})
 
 /* 知识范围清单：本视图的局部 UI 态。拉取失败不拦提问，只退化成「全部知识库」一项。 */
 const knowledgeBases = ref<readonly KbKnowledgeBase[]>([])
@@ -150,6 +166,12 @@ async function submit(): Promise<void> {
   await loadSessions()
   if (activeSessionId.value && route.params.sessionId !== activeSessionId.value) {
     await router.replace({ name: 'chat', params: { sessionId: activeSessionId.value } })
+  }
+  // 答完即回放：本轮任务已由服务端落库，抽屉切到**服务端权威**回放（而不是清空的
+  // 实时快照）。best-effort——回放失败面板会给明确空态，不拦会话主链路；viewer
+  // 不发无谓请求（/tasks* 服务端硬闸只对 admin 开放）。
+  if (canInspect.value && currentTaskId.value !== '') {
+    void openTaskReplay(currentTaskId.value)
   }
 }
 
@@ -285,7 +307,7 @@ async function commitRename(id: string): Promise<void> {
         </button>
       </div>
       <p
-        v-if="showInspector && (busy || eventCount > 0)"
+        v-if="showInspector && (busy || displayEventCount > 0)"
         class="hint chat-shell__trace"
       >
         {{ traceNote }}
@@ -363,7 +385,7 @@ async function commitRename(id: string): Promise<void> {
             class="hint"
           >{{ submitHint }}</span>
           <button
-            v-if="terminal === 'failed' && !busy"
+            v-if="displayTerminal === 'failed' && !busy"
             type="button"
             class="ry-btn ry-btn--text"
             @click="submit"
@@ -382,22 +404,55 @@ async function commitRename(id: string): Promise<void> {
       </form>
     </section>
 
-    <!-- 右：可核对抽屉 -->
+    <!-- 右：可核对抽屉（回放历史任务时数据源由 store 的 display* 切到服务端落库快照） -->
     <aside
       v-if="showInspector"
       class="chat-shell__inspector"
     >
-      <details class="ry-card">
+      <div
+        v-if="isReplaying && replayTask"
+        class="ry-card chat-shell__replay-head"
+      >
+        <p class="o-head-sm">
+          历史任务过程 · {{ replayStatusLabel }}
+        </p>
+        <p class="hint">
+          任务号 {{ replayTask.request_id }}<br>
+          <template v-if="replayTask.error !== ''">
+            失败原因：{{ replayTask.error }}<br>
+          </template>
+          提问：{{ replayTask.question_preview }}
+        </p>
+        <button
+          type="button"
+          class="ry-btn ry-btn--text"
+          @click="closeTaskReplay"
+        >
+          返回实时过程
+        </button>
+      </div>
+
+      <!-- 默认展开 + 标题区说明：这两个面板显示的就是当前/所选任务的依据与事件，
+           折叠状态下只有计数徽标会让人误以为没有内容（任务级可观测性验收 5）。 -->
+      <details
+        class="ry-card"
+        open
+      >
         <summary>
           <span class="o-head-sm">依据列表</span>
-          <span class="count-badge">{{ evidence.length }}</span>
+          <span class="count-badge">{{ displayEvidence.length }}</span>
+          <span class="hint">当前 / 所选任务的依据与事件</span>
         </summary>
         <EvidenceList />
       </details>
-      <details class="ry-card">
+      <details
+        class="ry-card"
+        open
+      >
         <summary>
           <span class="o-head-sm">事件时间线</span>
-          <span class="count-badge">{{ eventCount }}</span>
+          <span class="count-badge">{{ displayEventCount }}</span>
+          <span class="hint">当前 / 所选任务的事件过程</span>
         </summary>
         <Timeline @stop="abortCurrent" />
       </details>

@@ -23,12 +23,14 @@ from agent_server.api.release_router import router as release_router
 from agent_server.api.session_router import router as session_router
 from agent_server.api.sessions_router import router as sessions_router
 from agent_server.api.sql_router import router as sql_router
+from agent_server.api.task_router import router as task_router
 
 router = APIRouter()
 router.include_router(health_router)
 router.include_router(auth_router)
 router.include_router(chat_router)
 router.include_router(query_router)
+router.include_router(task_router)
 router.include_router(import_router)
 router.include_router(kb_router)
 router.include_router(datasources_router)
