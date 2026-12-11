@@ -1,8 +1,7 @@
 <!-- ============================================================================
  * LoginView.vue — 登录 / 创建账号的**同一个屏**（工单件 §7 PR-2b · 方案 §2 目标那句）
- * 用户原话是「如果没有用户，那登录界面创建用户，如果有账号，直接登录就行」⇒ 形态必须是
- * 一屏两态，不是两个页面、也不是两个入口：
- *   · 两态由 `.seg` 控件切（`aria-pressed` 绑**布尔**，同 ThemeToggle 那条在册坑）；
+ * 默认登录态；创建账号是登录表单下方的次要入口，不与登录并列成两个同等主按钮：
+ *   · 两态由表单下方的轻量链接切换；
  *   · 提交「创建账号」成功 = 已登录（后端 201 直接回令牌，**没有第二次点击**）；
  *   · 提交「创建账号」撞上已有账号（409）⇒ 会话层当场切回「登录」态，并**用同一份凭据补发一发
  *     登录**，人不必要再点一次（「如果有账号，直接登录就行」要的就是一次提交）。四条边界与
@@ -107,31 +106,8 @@ function retryResume(): void {
         aria-labelledby="hAuth"
       >
         <h2 id="hAuth">
-          登录 / 创建账号
+          {{ isRegister ? '创建账号' : '登录' }}
         </h2>
-
-        <div
-          class="seg"
-          role="group"
-          aria-label="入口动作"
-        >
-          <button
-            type="button"
-            class="ry-btn"
-            :aria-pressed="isRegister"
-            @click="pickMode('register')"
-          >
-            创建账号
-          </button>
-          <button
-            type="button"
-            class="ry-btn"
-            :aria-pressed="!isRegister"
-            @click="pickMode('login')"
-          >
-            登录
-          </button>
-        </div>
 
         <form
           class="composer"
@@ -199,6 +175,29 @@ function retryResume(): void {
             >{{ sendHint }}</span>
           </div>
         </form>
+
+        <p class="auth-switch">
+          <template v-if="isRegister">
+            已有账号？
+            <button
+              type="button"
+              class="ry-btn ry-btn--text"
+              @click="pickMode('login')"
+            >
+              返回登录
+            </button>
+          </template>
+          <template v-else>
+            还没有账号？
+            <button
+              type="button"
+              class="ry-btn ry-btn--text"
+              @click="pickMode('register')"
+            >
+              创建账号
+            </button>
+          </template>
+        </p>
 
         <p
           v-if="authNotice !== ''"

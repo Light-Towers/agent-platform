@@ -1025,6 +1025,15 @@ a.ry-btn { text-decoration: none; }
 }
 /* 说明段：比登录卡宽一档（它装的是长句），但仍限宽，不铺满屏。 */
 .auth-page__note { width: 100%; }
+.auth-switch {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  margin-top: var(--sp-2);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+.auth-switch .ry-btn { padding: 0 var(--sp-1); min-height: auto; }
 
 /* 通用选中态（单一实现，plan-ui-consistency-2026-11-19）：
  * 列表行项选中 = 蓝边 + 浮起底色。会话/知识库侧栏/文档列表三处共用，不再各自复制。
