@@ -509,7 +509,12 @@ a.ry-btn { text-decoration: none; }
 .ry-menu-item .ico { color: inherit; }
 
 .ry-menu-group { display: grid; }
-.ry-menu-group__title { width: 100%; }
+.ry-menu-group__title {
+  width: 100%;
+  justify-content: space-between;
+  text-align: left;
+}
+.ry-menu-caret { color: inherit; font-size: var(--fs-xs); }
 .ry-menu-sub {
   display: grid;
   padding-left: var(--sp-4);
