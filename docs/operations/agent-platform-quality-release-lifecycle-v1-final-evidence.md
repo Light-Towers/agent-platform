@@ -181,3 +181,19 @@ H-11 后不再有已知 P0～P3 证据写入旁路。P0～P3 正式收官。
 | 验证 | `GET /api/meta/datasources` 返回 HTTP 200，包含默认数据源 `dw`；`ks-web /health/ready` 返回 200 |
 
 事故结论：平台功能代码未回退；问题是基础设施层 DiskPressure → 镜像 GC → Postgres 数据目录损坏 → 依赖服务凭据/注册数据丢失的连锁反应。
+
+## 11. 2026-12-11 任务级可观测性生产部署
+
+| 项 | 结果 |
+|---|---|
+| 业务提交 | `54a5116c` 实现任务过程持久化与回放；`5688d6aa` 审核修复五项；`eea21cc4` 清理回放态跨会话/跨账号残留 |
+| 部署优化 | `e0d0e045` 新增并行 registry 分发：同 digest 跳过本机 import、每节点一次 SSH、节点并行拉取 |
+| 实际部署 rev | `eea21cc4ef99e77a60a815973e9bd0fbf66d82d4` |
+| 镜像策略 | 用线上既有 `1d09e4f9` 镜像作底座打增量层，避免冷缓存重下 ~2GB 基础镜像 |
+| Migration | `schema_migrations` 最新版本 `34`；`task_runs` / `task_events` / `task_evidence` 三表在场 |
+| 服务状态 | `agent-platform` Pod Ready；`/health` 200；`/ui/` 200 |
+| 权限硬闸 | `GET /tasks?session_id=smoke` 与 `GET /tasks/{id}/observability` 未带令牌均返回 401 |
+| 依赖服务 | `postgres`、`ks-web`、`nl2sql-service` endpoint 正常；`/api/meta/datasources` 200 且返回默认 `dw` |
+| 清理 | 历史 Failed Pod 已清理；构建临时文件已清理 |
+
+部署结论：任务级可观测性代码与 migration 已上线；生产服务状态正常。发行速度优化已入库，后续同类发布可复用并行分发与增量镜像路径。
