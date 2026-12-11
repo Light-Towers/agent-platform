@@ -71,6 +71,13 @@ async function loadSessions(): Promise<void> {
     if (!currentId.value && sessions.value.length) {
       currentId.value = sessions.value[0]?.session_id ?? ''
       await loadHistory()
+      // 任务列表与历史一起回填：刷新页面走的就是这条路径（App.vue 挂载 →
+      // loadSessions），漏了它历史气泡的「查看过程」入口在刷新后全部消失。
+      await loadTasks()
+    } else if (currentId.value) {
+      // 已有选中态时也刷新一次（幂等读）：登录后重入 / 会话被删清空后重选等
+      // 路径都经这里，任务列表与消息保持同源新鲜。
+      await loadTasks()
     }
   } catch (err) {
     notice.value = err instanceof Error ? err.message : String(err)

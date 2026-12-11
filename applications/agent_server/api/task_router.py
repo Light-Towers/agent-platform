@@ -96,9 +96,25 @@ def _asserted_scope() -> tuple[str, str]:
     return tenant, asserted_user_id() or ""
 
 
+async def _read_or_503(fn, **kwargs: Any) -> Any:
+    """读侧异常 → 503（fail-closed）：DB 故障不得被伪装成"没有数据"或"任务不存在"。
+
+    与写侧 best-effort 相对：观测读面查询失败时给前端可区分的错误码
+    （TASK_OBSERVABILITY_UNAVAILABLE），前端显示"加载失败，请重试"而不是空态。
+    """
+    try:
+        return await fn(get_pool(), **kwargs)
+    except AppError:
+        raise
+    except Exception as e:
+        raise AppError(
+            503, "TASK_OBSERVABILITY_UNAVAILABLE", "任务过程数据暂时不可读，请稍后重试",
+        ) from e
+
+
 async def _require_task(task_id: str, tenant: str, user: str) -> dict[str, Any]:
-    """取任务主记录；不存在/跨租户/跨用户统一 404（不泄露存在性）。"""
-    task = await get_task(get_pool(), tenant_id=tenant, user_id=user, request_id=task_id)
+    """取任务主记录；不存在/跨租户/跨用户统一 404（不泄露存在性）；读故障 503。"""
+    task = await _read_or_503(get_task, tenant_id=tenant, user_id=user, request_id=task_id)
     if task is None:
         raise AppError(404, "TASK_NOT_FOUND", "任务不存在")
     return task
@@ -111,8 +127,8 @@ async def list_tasks(
     _feature: None = Depends(require_feature("observability.view")),
 ) -> TaskListResponse:
     tenant, user = _asserted_scope()
-    rows = await list_session_tasks(
-        get_pool(), tenant_id=tenant, user_id=user, session_id=session_id,
+    rows = await _read_or_503(
+        list_session_tasks, tenant_id=tenant, user_id=user, session_id=session_id,
     )
     return TaskListResponse(
         session_id=session_id,
@@ -129,7 +145,7 @@ async def get_task_events_view(
 ) -> TaskEventsResponse:
     tenant, user = _asserted_scope()
     await _require_task(task_id, tenant, user)
-    rows = await get_task_events(get_pool(), tenant_id=tenant, request_id=task_id)
+    rows = await _read_or_503(get_task_events, tenant_id=tenant, request_id=task_id)
     return TaskEventsResponse(
         task_id=task_id,
         count=len(rows),
@@ -145,7 +161,7 @@ async def get_task_evidence_view(
 ) -> TaskEvidenceResponse:
     tenant, user = _asserted_scope()
     await _require_task(task_id, tenant, user)
-    rows = await get_task_evidence(get_pool(), tenant_id=tenant, request_id=task_id)
+    rows = await _read_or_503(get_task_evidence, tenant_id=tenant, request_id=task_id)
     return TaskEvidenceResponse(
         task_id=task_id,
         count=len(rows),
@@ -162,8 +178,8 @@ async def get_task_observability(
     """前端回放主入口：任务元数据 + 事件时间线 + 依据列表一次拿齐。"""
     tenant, user = _asserted_scope()
     task = await _require_task(task_id, tenant, user)
-    events = await get_task_events(get_pool(), tenant_id=tenant, request_id=task_id)
-    evidence = await get_task_evidence(get_pool(), tenant_id=tenant, request_id=task_id)
+    events = await _read_or_503(get_task_events, tenant_id=tenant, request_id=task_id)
+    evidence = await _read_or_503(get_task_evidence, tenant_id=tenant, request_id=task_id)
     return TaskObservabilityResponse(
         task=TaskRunInfo(**{k: v for k, v in task.items() if k in TaskRunInfo.model_fields}),
         events=[TaskEventRecord(**{k: v for k, v in r.items() if k in TaskEventRecord.model_fields}) for r in events],

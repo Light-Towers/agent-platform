@@ -17,10 +17,15 @@
     · **幂等**：task_events / task_evidence 以 UNIQUE (request_id, seq) + ON CONFLICT
       DO NOTHING 保证重放/重复回调不产生重复行；task_runs 以 request_id 主键 upsert
       （单语句判据，禁止先 SELECT 再 INSERT——同 conversations.py 的归属保护形状）。
-    · **写失败不阻断业务流**：观测是增强不是正确性依赖，任何异常降级为 WARNING 日志
-      （带 request_id 可排查），绝不静默吞掉；也绝不因写失败让问答流挂掉。
+    · **写侧 best-effort、读侧 fail-closed**：写失败降级 WARNING 不阻断业务流（观测是
+      增强不是正确性依赖），但绝不静默吞掉——日志带 request_id 可排查；**读侧不吞
+      异常**：DB 故障必须冒泡、由端点层转 503——在观测面把"查询失败"降级成"没有
+      数据"，用户会把故障误读成"该任务没有留存过程"（空态被伪造）。
     · **内存模式 no-op**：pool 为 None（DATABASE_URL 未配置）时全部直接返回，
       测试套件与零依赖冒烟不依赖 PG。
+    · **答案正文不进观测表**：done 帧的 answer 全文剔除后才落库——它与 /history
+      重复存储且让观测表无限膨胀（无 retention）；回放重建不需要它（回放视图只渲染
+      过程面板，回答正文由消息流 /history 展示；task_runs.answer_preview 已截断留档）。
 """
 
 import json
@@ -105,6 +110,9 @@ async def persist_frame(
     event_name = str(payload.get("type") or "")
     if event_name == "":
         return
+    if event_name == "done":
+        # 答案正文剔除（纪律四）：观测表只留 thread_id/tokens_used 等过程事实。
+        payload = {k: v for k, v in payload.items() if k != "answer"}
     try:
         async with pool.connection() as conn:
             await conn.execute(
@@ -184,100 +192,76 @@ def _row_to_dict(row: Any) -> dict[str, Any]:
 async def get_task(
     pool: Any, *, tenant_id: str, user_id: str, request_id: str,
 ) -> dict[str, Any] | None:
-    """按归属取任务主记录；不存在/跨租户/跨用户 → None（端点层统一 404）。"""
+    """按归属取任务主记录；不存在/跨租户/跨用户 → None（端点层统一 404）。
+
+    ⚠ 读侧不吞异常：DB 故障必须冒泡、由端点层转 503（纪律二），不得伪装成"任务不存在"。
+    """
     if pool is None:
         return None
-    try:
-        async with pool.connection() as conn:
-            row = await conn.execute(
-                "SELECT request_id, tenant_id, thread_id, session_id, user_id, status, "
-                "question_preview, answer_preview, error, started_at, finished_at, updated_at "
-                "FROM task_runs WHERE request_id = %s AND tenant_id = %s AND user_id = %s",
-                (request_id, tenant_id, user_id),
-            )
-            fetched = row.fetchone()
-            return _row_to_dict(fetched) if fetched is not None else None
-    except Exception:
-        logger.warning(
-            "task observability get_task failed: request_id=%s", request_id, exc_info=True
+    async with pool.connection() as conn:
+        row = await conn.execute(
+            "SELECT request_id, tenant_id, thread_id, session_id, user_id, status, "
+            "question_preview, answer_preview, error, started_at, finished_at, updated_at "
+            "FROM task_runs WHERE request_id = %s AND tenant_id = %s AND user_id = %s",
+            (request_id, tenant_id, user_id),
         )
-        return None
+        fetched = row.fetchone()
+        return _row_to_dict(fetched) if fetched is not None else None
 
 
 async def list_session_tasks(
     pool: Any, *, tenant_id: str, user_id: str, session_id: str, limit: int = 200,
 ) -> list[dict[str, Any]]:
-    """某会话的任务列表（最新在前）。session_id 为空 → 空列表（无处可锚）。"""
+    """某会话的任务列表（最新在前）。session_id 为空 → 空列表（无处可锚）。读异常冒泡。"""
     if pool is None or session_id == "":
         return []
-    try:
-        async with pool.connection() as conn:
-            row = await conn.execute(
-                "SELECT request_id, tenant_id, thread_id, session_id, user_id, status, "
-                "question_preview, answer_preview, error, started_at, finished_at, updated_at "
-                "FROM task_runs WHERE tenant_id = %s AND session_id = %s AND user_id = %s "
-                "ORDER BY started_at DESC LIMIT %s",
-                (tenant_id, session_id, user_id, limit),
-            )
-            return [_row_to_dict(r) for r in row.fetchall()]
-    except Exception:
-        logger.warning(
-            "task observability list_session_tasks failed: session_id=%s", session_id,
-            exc_info=True,
+    async with pool.connection() as conn:
+        row = await conn.execute(
+            "SELECT request_id, tenant_id, thread_id, session_id, user_id, status, "
+            "question_preview, answer_preview, error, started_at, finished_at, updated_at "
+            "FROM task_runs WHERE tenant_id = %s AND session_id = %s AND user_id = %s "
+            "ORDER BY started_at DESC LIMIT %s",
+            (tenant_id, session_id, user_id, limit),
         )
-        return []
+        return [_row_to_dict(r) for r in row.fetchall()]
 
 
 async def get_task_events(
     pool: Any, *, tenant_id: str, request_id: str,
 ) -> list[dict[str, Any]]:
-    """事件时间线（seq 升序）。调用方必须先经 get_task 校验归属。"""
+    """事件时间线（seq 升序）。调用方必须先经 get_task 校验归属。读异常冒泡。"""
     if pool is None:
         return []
-    try:
-        async with pool.connection() as conn:
-            row = await conn.execute(
-                "SELECT seq, event, payload, created_at FROM task_events "
-                "WHERE request_id = %s AND tenant_id = %s ORDER BY seq",
-                (request_id, tenant_id),
-            )
-            out = []
-            for r in row.fetchall():
-                d = _row_to_dict(r)
-                # payload 落库时是 JSON 文本；psycopg 对 JSONB 列会自动反序列化为 dict，
-                # 兜底一次解析（旧行/异常形状不致 500）。
-                if isinstance(d.get("payload"), str):
-                    try:
-                        d["payload"] = json.loads(d["payload"])
-                    except ValueError:
-                        d["payload"] = {}
-                out.append(d)
-            return out
-    except Exception:
-        logger.warning(
-            "task observability get_task_events failed: request_id=%s", request_id,
-            exc_info=True,
+    async with pool.connection() as conn:
+        row = await conn.execute(
+            "SELECT seq, event, payload, created_at FROM task_events "
+            "WHERE request_id = %s AND tenant_id = %s ORDER BY seq",
+            (request_id, tenant_id),
         )
-        return []
+        out = []
+        for r in row.fetchall():
+            d = _row_to_dict(r)
+            # payload 落库时是 JSON 文本；psycopg 对 JSONB 列会自动反序列化为 dict，
+            # 兜底一次解析（旧行/异常形状不致 500）。
+            if isinstance(d.get("payload"), str):
+                try:
+                    d["payload"] = json.loads(d["payload"])
+                except ValueError:
+                    d["payload"] = {}
+            out.append(d)
+        return out
 
 
 async def get_task_evidence(
     pool: Any, *, tenant_id: str, request_id: str,
 ) -> list[dict[str, Any]]:
-    """依据列表（seq 升序）。调用方必须先经 get_task 校验归属。"""
+    """依据列表（seq 升序）。调用方必须先经 get_task 校验归属。读异常冒泡。"""
     if pool is None:
         return []
-    try:
-        async with pool.connection() as conn:
-            row = await conn.execute(
-                "SELECT seq, node, count, preview, created_at FROM task_evidence "
-                "WHERE request_id = %s AND tenant_id = %s ORDER BY seq",
-                (request_id, tenant_id),
-            )
-            return [_row_to_dict(r) for r in row.fetchall()]
-    except Exception:
-        logger.warning(
-            "task observability get_task_evidence failed: request_id=%s", request_id,
-            exc_info=True,
+    async with pool.connection() as conn:
+        row = await conn.execute(
+            "SELECT seq, node, count, preview, created_at FROM task_evidence "
+            "WHERE request_id = %s AND tenant_id = %s ORDER BY seq",
+            (request_id, tenant_id),
         )
-        return []
+        return [_row_to_dict(r) for r in row.fetchall()]
