@@ -197,3 +197,18 @@ H-11 后不再有已知 P0～P3 证据写入旁路。P0～P3 正式收官。
 | 清理 | 历史 Failed Pod 已清理；构建临时文件已清理 |
 
 部署结论：任务级可观测性代码与 migration 已上线；生产服务状态正常。发行速度优化已入库，后续同类发布可复用并行分发与增量镜像路径。
+
+## 12. 2026-12-11 任务级可观测性：真环境故障修复与重部署（含端到端验证）
+
+§11 的部署只验到 401 权限闸，缺端到端验证；用户实测"部署后两轮提问面板全空"暴露链路三处真 bug。本轮取证（psql 归属键 → Pod 日志 RuntimeWarning → 访问日志零 observability 请求 → Pod 内直跑 service 抓栈）定位并修复：
+
+| 项 | 结果 |
+|---|---|
+| 修复提交 | `953750a6` psycopg AsyncCursor fetchone/fetchall 漏 await（读路径全 503）；`5891ef48`/`367f49c9` 交互改纯点击驱动（删自动回放，对标 LangSmith/Langfuse 调研）；`7adb08dd` psycopg Row 不能 `dict(row)`——行转换改 keys zip 形状 |
+| 镜像 | 增量层路径复用 §11 底座；**教训：增量 FROM 必须用上一次增量镜像（`73251fc87804`）而非 base 底座**——首次误用 base1d09 丢掉上次的 agent_runtime 层（observability.view feature 码），探针 403 实锤后以旧增量镜像为底座重建（`ba7d279c6771`） |
+| 实际部署 rev | `367f49c951c42136302fad894e49ca5dbc0da562` |
+| 端到端验证（本次补全） | Pod 内 JWT 探针：`HEALTH 200` → `POST /query 200`（trace_id 下发）→ `GET /tasks/{id}/observability **200**`，task status=completed、events=2、evidence=0（direct 路径无证据帧，语义正确） |
+| 观测栈基线 | 构建分发后 lf-* 全部 restarts=0、health 与基线一致；PSI avg10<1%；根盘 19G |
+| 交互形态 | 按用户拍板 + LangSmith/Langfuse 官方文档调研：过程查看全部点击驱动（历史气泡「查看过程（状态）」→ 右侧抽屉回放），无自动跳转 |
+
+教训两条入册：① 测试替身形状必须逐项对齐 psycopg3 真相源（协程 fetch、tuple Row 两次失真皆因此）；② 增量镜像的 FROM 基线必须是"上一次部署的增量镜像"，每次从 base 重打会静默丢层。
