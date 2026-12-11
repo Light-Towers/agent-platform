@@ -108,10 +108,9 @@ const authBusy = ref(false)
 /** 登录面最近一次需要给人读的句（与 `bannerList` 分开：那些是对话本轮的事实，这一格是入口面的状态）。
  *  本件只到 `authNoticeText` 为止，给组件读的是下面那个 computed（与 `bannerList`/`banners` 同一对形状）。 */
 const authNoticeText = ref('')
-/** 同页两态（登录 / 创建账号）。默认落在**创建账号**上：部署默认 `SIGNUP_ENABLED=true` 且
- *  首账号即管理员（方案 D-f/D-g），第一屏的人八成还没有账号；已有账号的人提交后拿到 409
- *  会被自动切回登录态（见 `submitCredentials`），这正是用户原话里那两句的顺序。 */
-const authMode = ref<AuthMode>('register')
+/** 同页两态（登录 / 创建账号）。默认落在**登录**上：登录页的主任务就是登录，
+ *  创建账号降级为表单下方的次要入口；仍保留 409→登录态的自动补发（见 `submitCredentials`）。 */
+const authMode = ref<AuthMode>('login')
 
 /** 本轮已经晋升到 banner 的时间线条数。时间线在一轮内只追加，所以一个下标就够。 */
 let promoted = 0
