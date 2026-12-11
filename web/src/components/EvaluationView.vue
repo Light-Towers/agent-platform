@@ -24,6 +24,8 @@ const compare = ref<{ a: EvaluationRun | null; b: EvaluationRun | null; aScores:
   a: null, b: null, aScores: [], bScores: [], aCases: [], bCases: [],
 })
 const error = ref('')
+const selectionHint = ref('')
+const submitting = ref(false)
 const createForm = ref({
   profile: 'router_quality_profile',
   dataset_version: 'golden.v1',
@@ -68,13 +70,34 @@ function datasetLabel(item: EvaluationRun): string {
 }
 
 function toggle(id: string) {
-  selected.value = selected.value.includes(id)
-    ? selected.value.filter((item) => item !== id)
-    : [...selected.value, id].slice(-2)
+  selectionHint.value = ''
+  if (selected.value.includes(id)) {
+    selected.value = selected.value.filter((item) => item !== id)
+    return
+  }
+  if (selected.value.length >= 2) {
+    selectionHint.value = '最多选择 2 个运行；请先取消一个再选择。'
+    return
+  }
+  selected.value = [...selected.value, id]
 }
 
 function goCompare() {
   if (selected.value.length === 2) void router.push(`/evaluations/compare/${selected.value[0]}/${selected.value[1]}`)
+}
+
+function requestRelease(id: string) {
+  void router.push({ path: '/quality', query: { candidate_run_id: id } })
+}
+
+function requestReleaseFromCompare() {
+  void router.push({
+    path: '/quality',
+    query: {
+      candidate_run_id: compareResult.value?.candidate_run_id ?? String(route.params.b ?? ''),
+      compare_result_id: compareResult.value?.compare_result_id ?? '',
+    },
+  })
 }
 
 async function loadList() {
@@ -144,14 +167,26 @@ function syncPolling() {
 }
 
 async function submitCreate() {
-  const created = await createEvaluation(token.value, {
-    profile: createForm.value.profile,
-    dataset_version: createForm.value.dataset_version,
-    timeout_minutes: Number(createForm.value.timeout_minutes),
-  })
-  await loadList()
-  syncPolling()
-  void router.push(`/evaluations/${created.run_id}`)
+  error.value = ''
+  if (createForm.value.dataset_version.trim() === '') {
+    error.value = '请先填写数据集版本。'
+    return
+  }
+  submitting.value = true
+  try {
+    const created = await createEvaluation(token.value, {
+      profile: createForm.value.profile,
+      dataset_version: createForm.value.dataset_version,
+      timeout_minutes: Number(createForm.value.timeout_minutes),
+    })
+    await loadList()
+    syncPolling()
+    await router.push(`/evaluations/${created.run_id}`)
+  } catch (exc) {
+    error.value = exc instanceof Error ? exc.message : String(exc)
+  } finally {
+    submitting.value = false
+  }
 }
 
 async function markBaseline(id: string) {
@@ -227,32 +262,40 @@ async function refresh() {
         </label>
         <button
           class="ry-btn"
+          :aria-disabled="submitting"
           @click="submitCreate"
         >
-          创建并运行
+          {{ submitting ? '创建中…' : '创建并运行' }}
         </button>
       </div>
-      <button
-        class="ry-btn"
-        :disabled="selected.length !== 2"
-        @click="goCompare"
-      >
-        对比选中的两次运行
-      </button>
+      <div class="ry-form-row">
+        <button
+          class="ry-btn"
+          :disabled="selected.length !== 2"
+          @click="goCompare"
+        >
+          对比选中的两次运行
+        </button>
+        <span class="hint">已选 {{ selected.length }}/2。{{ selectionHint }}</span>
+      </div>
       <table class="ry-table">
         <thead><tr><th>选</th><th>Run ID</th><th>代码版本</th><th>数据集</th><th>样本</th><th>状态</th><th>门禁</th><th>开始时间</th></tr></thead>
         <tbody>
+          <tr v-if="runs.length === 0">
+            <td colspan="8">
+              暂无评测记录。填写上方表单创建第一次评测。
+            </td>
+          </tr>
           <tr
             v-for="item in runs"
             :key="item.id"
             :class="{ 'is-active': selected.includes(item.id) }"
-            @click="toggle(item.id)"
           >
             <td>
               <input
                 type="checkbox"
                 :checked="selected.includes(item.id)"
-                @click.stop="toggle(item.id)"
+                @change="toggle(item.id)"
               >
             </td>
             <td><router-link :to="`/evaluations/${item.id}`">{{ item.id }}</router-link></td>
@@ -273,6 +316,14 @@ async function refresh() {
 
     <div v-else-if="mode === 'detail'">
       <div class="ry-form-row">
+        <router-link to="/evaluations">返回评估记录</router-link>
+        <button
+          v-if="run?.run_status === 'COMPLETED' && gate?.decision === 'PASS'"
+          class="ry-btn"
+          @click="requestRelease(String(run?.id ?? ''))"
+        >
+          申请发布
+        </button>
         <button
           class="ry-btn"
           :disabled="!run?.id || run?.is_baseline"
@@ -288,7 +339,7 @@ async function refresh() {
           取消运行
         </button>
         <label v-if="run">
-          {{ run.profile }} · {{ run.evaluator_version }} · baseline={{ run.is_baseline ? 'yes' : 'no' }}
+          {{ run.profile }} · {{ run.evaluator_version }} · 基线：{{ run.is_baseline ? '是' : '否' }}
         </label>
       </div>
       <h3>运行元数据</h3>
@@ -340,9 +391,20 @@ async function refresh() {
     </div>
 
     <div v-else>
+      <div class="ry-form-row">
+        <router-link to="/evaluations">返回评估记录</router-link>
+        <button
+          v-if="compareResult?.comparable && compareResult?.decision === 'PASS'"
+          class="ry-btn"
+          @click="requestReleaseFromCompare"
+        >
+          创建质量准入
+        </button>
+      </div>
       <h3>实验对比</h3>
       <p>
-        后端判决：{{ compareResult?.decision ?? '待判定' }} · 可比：{{ compareResult?.comparable ? 'yes' : 'no' }}
+        后端判决：{{ compareResult?.decision ?? '待判定' }} · 可比：{{ compareResult?.comparable ? '是' : '否' }}
+        <span v-if="compareResult?.compare_result_id"> · 结果 ID：{{ short(compareResult.compare_result_id, 12) }}</span>
       </p>
       <table class="ry-table">
         <thead><tr><th>指标</th><th>A {{ compare.a?.git_commit }}</th><th>B {{ compare.b?.git_commit }}</th><th>差值</th></tr></thead>

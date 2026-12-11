@@ -8,6 +8,9 @@ export interface ReleaseGate {
   candidate_run_id?: string
   baseline_run_id?: string
   compare_result_id?: string
+  candidate_git_rev?: string
+  image_digest?: string
+  service_config_version?: string
   profile?: string
   environment?: string
   decision?: string
