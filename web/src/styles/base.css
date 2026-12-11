@@ -548,6 +548,24 @@ a.ry-btn { text-decoration: none; }
 }
 .quality-workbench__card:hover { border-color: var(--ry-primary); }
 
+.kv-list {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--sp-1) var(--sp-3);
+  margin: var(--sp-2) 0;
+}
+.kv-list dt { color: var(--text-2); }
+.kv-list dd { margin: 0; color: var(--text-1); }
+.json-details {
+  margin: var(--sp-2) 0;
+  padding: var(--sp-2);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-sm);
+}
+.json-details summary { cursor: pointer; color: var(--text-2); }
+.json-details pre { max-height: 240px; overflow: auto; }
+.ry-table-scroll { overflow-x: auto; }
+
 /* ---- 内容区 ---- */
 .ry-main {
   grid-area: main;
