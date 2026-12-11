@@ -16,6 +16,11 @@ export function selectEvidence(index: number): void {
   isEvidenceExpanded.value = true
 }
 
+/** 无行内引用角标的回答（纯文本 / cache-hit）也要能展开片段：折叠提示行直接调这个。 */
+export function expandEvidence(): void {
+  isEvidenceExpanded.value = true
+}
+
 export function locateStep(index: number): void {
   activeEvidenceIndex.value = index
   forceTimelineOpen.value = true

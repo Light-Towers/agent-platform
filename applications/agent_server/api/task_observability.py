@@ -174,18 +174,23 @@ async def finish_task(
         )
 
 
-def _iso(value: Any) -> Any:
-    """TIMESTAMPTZ → ISO 字符串（JSON 可序列化）；已是 str/None 原样返回。"""
-    if hasattr(value, "isoformat"):
-        return value.isoformat()
-    return value
+_TASK_RUN_KEYS = (
+    "request_id", "tenant_id", "thread_id", "session_id", "user_id", "status",
+    "question_preview", "answer_preview", "error", "started_at", "finished_at", "updated_at",
+)
+_TASK_EVENT_KEYS = ("seq", "event", "payload", "created_at")
+_TASK_EVIDENCE_KEYS = ("seq", "node", "count", "preview", "created_at")
 
 
-def _row_to_dict(row: Any) -> dict[str, Any]:
-    d = dict(row)
-    for key in ("started_at", "finished_at", "updated_at", "created_at"):
-        if key in d:
-            d[key] = _iso(d[key])
+def _row_to_dict(keys: tuple[str, ...], row: Any) -> dict[str, Any]:
+    """psycopg3 Row 是 tuple 子类，``dict(row)`` 会炸（ValueError，真环境实锤）；
+    与 sessions_service._row_to_dict 同形：硬编码列名 + ``dict(zip(keys, row))``，
+    keys 顺序与各读函数的 SELECT 列顺序严格一致。"""
+    d = dict(zip(keys, row))
+    for k in ("started_at", "finished_at", "updated_at", "created_at"):
+        v = d.get(k)
+        if v is not None and not isinstance(v, str) and hasattr(v, "isoformat"):
+            d[k] = v.isoformat()
     return d
 
 
@@ -206,7 +211,7 @@ async def get_task(
             (request_id, tenant_id, user_id),
         )
         fetched = await row.fetchone()
-        return _row_to_dict(fetched) if fetched is not None else None
+        return _row_to_dict(_TASK_RUN_KEYS, fetched) if fetched is not None else None
 
 
 async def list_session_tasks(
@@ -223,7 +228,7 @@ async def list_session_tasks(
             "ORDER BY started_at DESC LIMIT %s",
             (tenant_id, session_id, user_id, limit),
         )
-        return [_row_to_dict(r) for r in await row.fetchall()]
+        return [_row_to_dict(_TASK_RUN_KEYS, r) for r in await row.fetchall()]
 
 
 async def get_task_events(
@@ -240,7 +245,7 @@ async def get_task_events(
         )
         out = []
         for r in await row.fetchall():
-            d = _row_to_dict(r)
+            d = _row_to_dict(_TASK_EVENT_KEYS, r)
             # payload 落库时是 JSON 文本；psycopg 对 JSONB 列会自动反序列化为 dict，
             # 兜底一次解析（旧行/异常形状不致 500）。
             if isinstance(d.get("payload"), str):
@@ -264,4 +269,4 @@ async def get_task_evidence(
             "WHERE request_id = %s AND tenant_id = %s ORDER BY seq",
             (request_id, tenant_id),
         )
-        return [_row_to_dict(r) for r in await row.fetchall()]
+        return [_row_to_dict(_TASK_EVIDENCE_KEYS, r) for r in await row.fetchall()]

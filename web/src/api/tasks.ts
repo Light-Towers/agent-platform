@@ -5,13 +5,13 @@
  * 事件时间线与依据列表由服务端持久化，这里负责两个端点：
  *   · GET /tasks?session_id=…            某会话的任务列表（历史气泡「查看过程」的数据源）
  *   · GET /tasks/{task_id}/observability 任务 + 事件 + 依据一次拿齐（回放重建用）
- * 凭据头复用 auth.ts 的 applyCredentialHeaders（全仓唯一装配点），401 走统一掉态出口。
+ * 凭据头复用 auth.ts 的 applyCredentialHeaders（全仓唯一装配点）；401 掉态由调用方
+ * 经 onUnauthorized 回调注入 —— 本件不 import store，避免 session.ts ↔ tasks.ts 环。
  * 权限：服务端 require_feature("observability.view")（仅 admin）——403 是真实判据，
  * 前端把它显示为空态而不是隐藏按钮以外的伪造数据。
  * 路径写绝对路径（页面挂 /ui/，相对会被拼成 /ui/tasks，后端无此路由）。
  * ==========================================================================*/
 import { applyCredentialHeaders } from './auth.ts'
-import { useSessionStore } from '../stores/session.ts'
 
 export interface TaskRunInfo {
   request_id: string
@@ -63,13 +63,14 @@ function headers(token: string): Headers {
 /** 会话任务列表；失败抛错（调用方决定降级——任务列表是增强，不打断对话主链路）。 */
 export async function listSessionTasks(
   token: string, sessionId: string, fetchImpl?: typeof fetch,
+  onUnauthorized?: () => void,
 ): Promise<TaskRunInfo[]> {
   const doFetch = fetchImpl ?? globalThis.fetch
   const resp = await doFetch(`/tasks?session_id=${encodeURIComponent(sessionId)}`, {
     method: 'GET', headers: headers(token), cache: 'no-store',
   })
   if (resp.status === 401) {
-    useSessionStore().handleSessionExpired()
+    onUnauthorized?.()
     throw new Error('任务列表查询失败：登录令牌已过期，请重新登录后再试')
   }
   const text = await resp.text().catch(() => '')
@@ -85,6 +86,7 @@ export async function listSessionTasks(
 /** 任务过程回放数据（task + events + evidence）；四支结果见 TaskObservabilityResult。 */
 export async function fetchTaskObservability(
   token: string, taskId: string, fetchImpl?: typeof fetch,
+  onUnauthorized?: () => void,
 ): Promise<TaskObservabilityResult> {
   const doFetch = fetchImpl ?? globalThis.fetch
   let resp: Response
@@ -96,7 +98,7 @@ export async function fetchTaskObservability(
     return { kind: 'failed', message: `任务过程回放请求未能发出：${String(err)}` }
   }
   if (resp.status === 401) {
-    useSessionStore().handleSessionExpired()
+    onUnauthorized?.()
     return { kind: 'failed', message: '登录令牌已过期，请重新登录后再试' }
   }
   if (resp.status === 403) return { kind: 'forbidden' }

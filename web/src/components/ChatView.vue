@@ -10,6 +10,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 
 import ChatStream from './ChatStream.vue'
+import { resetLink } from './answerLink.ts'
 import EvidenceList from './EvidenceList.vue'
 import Legend from './Legend.vue'
 import Timeline from './Timeline.vue'
@@ -44,6 +45,11 @@ const {
   isReplaying, replayTask, knowledgeScope, pendingImages, question, displayTerminal, traceNote, waiting,
 } = storeToRefs(sessionStore)
 const { resetRound, abortCurrent, closeTaskReplay } = sessionStore
+/** 退出回放也复位单轮联动：否则旧高亮 / 旧强制展开会带到下一轮实时过程。 */
+function onCloseReplay(): void {
+  resetLink()
+  closeTaskReplay()
+}
 import { applyCredentialHeaders } from '../api/auth.ts'
 import { extractImageFiles } from '../utils/clipboard.ts'
 
@@ -116,7 +122,8 @@ const TASK_STATUS_LABEL: Record<string, string> = {
 }
 const replayStatusLabel = computed(() => {
   const status = replayTask.value?.status ?? ''
-  return TASK_STATUS_LABEL[status] ?? status
+  if (status !== '') return TASK_STATUS_LABEL[status] ?? status
+  return replayTask.value?.error ? '加载失败' : ''
 })
 
 /* 知识范围清单：本视图的局部 UI 态。拉取失败不拦提问，只退化成「全部知识库」一项。 */
@@ -417,12 +424,14 @@ async function commitRename(id: string): Promise<void> {
           <template v-if="replayTask.error !== ''">
             失败原因：{{ replayTask.error }}<br>
           </template>
-          提问：{{ replayTask.question_preview }}
+          <template v-if="replayTask.question_preview !== ''">
+            提问：{{ replayTask.question_preview }}
+          </template>
         </p>
         <button
           type="button"
           class="ry-btn ry-btn--text"
-          @click="closeTaskReplay"
+          @click="onCloseReplay"
         >
           返回实时过程
         </button>

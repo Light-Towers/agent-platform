@@ -282,6 +282,8 @@ async function ask(fetchImpl?: typeof fetch, sessionId?: string): Promise<void> 
   ranOnce.value = true
   snap.value = initialState()
   promoted = 0
+  // 回放态提交新问题：display* 立刻切回本轮 snap，流式期间过程面板不再指向旧任务。
+  replay.value = null
   // `fetchImpl` 只能**条件展开**（与 `sse.ts` 里 `signal` 那一条同因，但形状不同）：
   //   ① `exactOptionalPropertyTypes` 下 `T | undefined` 摊进可选属性会当场红（可选≠可写 undefined）；
   //   ② `StreamQueryOptions` 的字段是 `readonly`，也不能先建对象再赋值。
@@ -356,7 +358,7 @@ async function openTaskReplay(taskId: string, fetchImpl?: typeof fetch): Promise
     started_at: null, finished_at: null,
   }
   replay.value = { task: emptyTask, snap: initialState(), loading: true, error: '' }
-  const result = await fetchTaskObservability(authToken.value, taskId, fetchImpl)
+  const result = await fetchTaskObservability(authToken.value, taskId, fetchImpl, handleSessionExpired)
   // 回放途中人可能已切走（再次点击/关闭）：只有仍是本任务时才落值，防旧响应盖新视图。
   if (replay.value === null || replay.value.task.request_id !== taskId) return
   if (result.kind === 'ok') {
@@ -368,11 +370,18 @@ async function openTaskReplay(taskId: string, fetchImpl?: typeof fetch): Promise
     replay.value = { task: result.task, snap: rebuilt, loading: false, error: '' }
     return
   }
+  const task = replay.value.task
+  const error = result.kind === 'failed' ? 'failed' : result.kind
+  const message = result.kind === 'failed'
+    ? result.message
+    : result.kind === 'forbidden'
+      ? '无权查看该任务的过程（需要观测权限）'
+      : '该任务不存在或已被清理'
   replay.value = {
-    task: replay.value.task,
+    task: { ...task, error: message },
     snap: initialState(),
     loading: false,
-    error: result.kind === 'failed' ? 'failed' : result.kind,
+    error,
   }
 }
 
@@ -427,9 +436,11 @@ function dropSession(notice: string): void {
   authFeaturesRef.value = []
   authState.value = 'anonymous'
   authNoticeText.value = notice
-  // 回放态携带任务事件/依据（可能含答案过程事实），跨登录态必须清掉；
-  // 聊天消息可留，任务回放不能跨账号残留。
-  replay.value = null
+  // 跨登录态清掉本轮实时快照与输入：换账号后 canChat=true 直接渲染 ChatView，
+  // 残留的 snap 会把上一人的回答/依据/终态/徽标带给下一个人（replay 同理）。
+  // 不清 chatHistory：那是已发生的读数，登出不抹除历史。
+  resetRound()
+  question.value = ''
 }
 
 /**

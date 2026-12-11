@@ -77,6 +77,51 @@ if (a11yMiss.length) fail.push(`弹层无障碍结构缺项（ImageStrip.vue）�
 const SYN_BAD_DIALOG = '<div role="dialog" aria-label="预览"><img /></div>';
 if (a11yMissing(SYN_BAD_DIALOG).length === 0) fail.push('SELF_TEST_FAIL: 合成违规弹层（缺 aria-modal/Escape/焦点锁）未被判红——无障碍齿瞎了');
 
+/* ---- 审核修复批次的结构齿（只锁结构不锁渲染；每条真面判决 + 合成违规能咬）----
+ * 这批 bug 全是「门禁绿但交互错」：状态迁移已由 verify-sse.mjs §J 行为锁覆盖，
+ * 这里锁的是模板/CSS 形状——按钮在不在宽屏可见、提示能不能点、依赖方向有没有回头。 */
+const readRel = (rel) => readText(join(WEB, rel));
+const evidenceText = readRel('src/components/EvidenceList.vue');
+const timelineText = readRel('src/components/Timeline.vue');
+const tasksApiText = readRel('src/api/tasks.ts');
+const conversationsText = readRel('src/stores/conversations.ts');
+
+/** detector(真面) 必须 true；detector(合成违规) 必须 false，否则门自己瞎（观测面规矩第 8 条）。 */
+function gate(label, detector, real, bad) {
+  if (!detector(real)) fail.push(`${label}：真面未通过`);
+  if (detector(bad)) fail.push(`SELF_TEST_FAIL: ${label} 合成违规未被判红——齿瞎了`);
+}
+
+const tlToggleWide = (css) => {
+  const clean = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  const m = clean.match(/\.tl-toggle\s*\{([^}]*)\}/);
+  return m !== null && /display\s*:\s*inline-flex/.test(m[1]) && !/display\s*:\s*none/.test(m[1]);
+};
+gate('P0-1 .tl-toggle 基础规则宽屏可见', tlToggleWide, base,
+  '.tl-toggle { display: none; justify-self: start; }');
+
+const evClickable = (src) => /class="[^"]*ev-collapsed[^"]*"[\s\S]{0,120}@click="expandEvidence"/.test(src);
+gate('P0-3 证据折叠提示可点击展开', evClickable, evidenceText,
+  '<p class="hint ev-collapsed">已收集 3 条证据（点开查看片段）。</p>');
+
+const genGuard = (src) => /const sessionId = currentId\.value/.test(src)
+  && /currentId\.value === sessionId/.test(src);
+gate('P1-5 loadTasks 有会话代次校验', genGuard, conversationsText,
+  'async function loadTasks(){ taskList.value = await listSessionTasks(token, currentId.value) }');
+
+const manualGuard = (src) => /clearTimeout\(collapseTimer\)/.test(src)
+  && /!busy\.value && !manualOpen\.value/.test(src);
+gate('P1-7 收敛定时器检查手动展开', manualGuard, timelineText,
+  'setTimeout(() => { if (!busy.value) collapsed.value = true }, 300)');
+
+const importsSession = (src) => /from\s+['"][^'"]*stores\/session/.test(src);
+gate('P2-10 tasks.ts 不 import session store', (s) => !importsSession(s), tasksApiText,
+  "import { useSessionStore } from '../stores/session.ts'");
+
+const staleMountNote = (src) => /被挂载两次/.test(src);
+gate('P2-11 无「挂载两次」过时注释', (s) => !staleMountNote(s), evidenceText + base,
+  '本件在宽栏与窄栏被挂载两次');
+
 if (fail.length) {
   console.error('❌ UI 结构复用门禁失败：');
   for (const f of fail) console.error('  ' + f);
