@@ -47,6 +47,10 @@ _MATRIX = {
     "datasource.manage": (True, False, False),
     "execution.control": (True, False, False),
     "human_task.decide": (True, False, False),
+    # Task Observability（2026-12-11）：任务过程回放只读面，"查看过程仅管理员"的
+    # 服务端落点，editor / viewer 均无此能力（前端 authRole 显隐只是 UX）。
+    # 新增 feature 后本表必须同步，否则枚举漂移测试会红（与 evaluation.view 同一条纪律）。
+    "observability.view": (True, False, False),
     # Evaluation Integration（2026-12-04）：评审计数据只读面，spec 明确"仅 admin 任务"，
     # editor / viewer 均无此能力。原 9→10 后本表必须同步，否则枚举漂移测试会红。
     "evaluation.view": (True, False, False),

@@ -1,11 +1,6 @@
--- v34 down: 撤除任务级可观测性三表（含索引；索引随表 DROP 自动级联，显式列出以自明）。
-
+-- v34 down: 撤除任务级可观测性三表。
+-- 索引（idx_task_*）随其表的 DROP 级联消失，不写显式 DROP INDEX（写了也是 no-op，
+-- 反而让读者误以为索引可以脱离表存在）。三表删除顺序与 up 的创建顺序相反。
 DROP TABLE IF EXISTS task_evidence;
-DROP INDEX IF EXISTS idx_task_evidence_tenant;
-
 DROP TABLE IF EXISTS task_events;
-DROP INDEX IF EXISTS idx_task_events_tenant;
-
 DROP TABLE IF EXISTS task_runs;
-DROP INDEX IF EXISTS idx_task_runs_session;
-DROP INDEX IF EXISTS idx_task_runs_thread;

@@ -322,6 +322,60 @@ def test_observability_endpoint_assembles_all_parts(monkeypatch):
     assert [ev.node for ev in result.evidence] == ["rag"]
 
 
+class _BrokenPool:
+    """connection() 直接抛的坏池：模拟 DB 不可达。"""
+
+    def connection(self):
+        raise ConnectionError("db down")
+
+
+def test_read_error_propagates_from_service():
+    """读侧纪律（fail-closed）：service 层不吞异常伪装成空数据，故障必须冒泡。"""
+    with pytest.raises(ConnectionError):
+        asyncio.run(get_task(
+            _BrokenPool(), tenant_id="t", user_id="u", request_id="r",
+        ))
+    with pytest.raises(ConnectionError):
+        asyncio.run(list_session_tasks(
+            _BrokenPool(), tenant_id="t", user_id="u", session_id="s",
+        ))
+    with pytest.raises(ConnectionError):
+        asyncio.run(get_task_events(_BrokenPool(), tenant_id="t", request_id="r"))
+
+
+def test_read_error_maps_to_503_not_404(monkeypatch):
+    """端点层把读故障映射为 503 TASK_OBSERVABILITY_UNAVAILABLE，不伪装成 404/空列表。"""
+    monkeypatch.setattr(router_module, "get_pool", lambda: _BrokenPool())
+    with pytest.raises(AppError) as exc:
+        asyncio.run(router_module.get_task_observability(
+            task_id="r1", _auth=None, _feature=None,
+        ))
+    assert exc.value.status_code == 503
+    assert exc.value.code == "TASK_OBSERVABILITY_UNAVAILABLE"
+
+    with pytest.raises(AppError) as exc2:
+        asyncio.run(router_module.list_tasks(session_id="s1", _auth=None, _feature=None))
+    assert exc2.value.status_code == 503
+
+
+async def test_persist_frame_strips_done_answer():
+    """答案正文不进观测表：done 帧 answer 剔除后才落库（重复存储 + 无 retention 的膨胀点）。
+
+    回放重建不受影响：回放视图只渲染过程面板（EvidenceList/Timeline），回答正文由
+    消息流 /history 展示；task_runs.answer_preview 已截断留档。
+    """
+    pool = _Pool()
+    await persist_frame(
+        pool, request_id="r", tenant_id="t", thread_id="th", seq=5,
+        payload={"type": "done", "thread_id": "th", "answer": "完整答案全文…", "tokens_used": 9},
+    )
+    sql, params = pool.history[0]
+    assert "INSERT INTO task_events" in sql
+    stored = json.loads(params[5])
+    assert "answer" not in stored
+    assert stored["thread_id"] == "th" and stored["tokens_used"] == 9
+
+
 # ── 5. 权限闸门（服务端硬闸，不依赖前端显隐）────────────────────────────────────
 
 
