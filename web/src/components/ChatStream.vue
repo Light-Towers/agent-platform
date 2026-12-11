@@ -4,10 +4,11 @@
  * 把两块来源拼成**一条**自顶向下的气泡流：
  *   · 往轮：conversations store 的 /history 原文（切会话时回填，服务端权威）；
  *   · 本轮：session store 的 question（user 气泡）+ Answer.vue（assistant 气泡，流式）。
- * 本轮答案**也作为一条 assistant 气泡**落在流尾 ⇒ 视觉上用户问、助手答是连续的，
- * 而不再像以前那样"往轮在历史卡、本轮在答案卡"割裂。
- * 用 Answer.vue 而非重写答案渲染：三态（未提问/文本未到/无答案）与终态徽标都复用既有件，
- * store 的 ask()/snapshot 语义一点不动（verify-sse.mjs 钉死它）。
+ * 任务过程以**折叠卡内嵌每轮 assistant 气泡下方**（对标 AI SDK message.parts /
+ * ChatGPT 工具调用折叠块模式），不再用右侧抽屉：
+ *   · 实时轮：busy 期间自动展开（事件实时滚入），完成后可手动收起为一行；
+ *   · 历史轮：收起为「过程 · 状态」一行，点击就地展开——拉落库帧重喂 applyFrame
+ *     回放（store 单槽）；展开态全局手风琴互斥（同一时刻至多一张卡展开）。
  * 本件无 <style> 块：形状类落在 base.css（见 ThemeToggle.vue 头注同一理由）。
  * ==========================================================================-->
 <script setup lang="ts">
@@ -15,17 +16,23 @@ import { computed, nextTick, ref, watch } from 'vue'
 
 import Answer from './Answer.vue'
 import { resetLink } from './answerLink.ts'
+import EvidenceList from './EvidenceList.vue'
+import Legend from './Legend.vue'
 import MarkdownText from './MarkdownText.vue'
+import Timeline from './Timeline.vue'
 import { storeToRefs } from 'pinia'
 import { useConversationsStore } from '../stores/conversations.ts'
 import type { TaskRunInfo } from '../api/tasks.ts'
 const conversationsStore = useConversationsStore()
-const { chatHistory, conversationsNotice, sessionTasks } = storeToRefs(conversationsStore)
+const { chatHistory, conversationsNotice, sessionTasks, activeSessionId } = storeToRefs(conversationsStore)
 
 import { useSessionStore } from '../stores/session'
 const sessionStore = useSessionStore()
-const { answerText, busy, hasRound, question, authRole } = storeToRefs(sessionStore)
-const { useExample } = sessionStore
+const {
+  answerText, busy, hasRound, question, authRole,
+  displayEventCount, displayEvidenceCount, replayLoading, replayNote, replayTask, traceNote,
+} = storeToRefs(sessionStore)
+const { openTaskReplay, closeTaskReplay, abortCurrent, useExample } = sessionStore
 
 
 /** 只展示 user/assistant 的对话轮次；tool/system 原文不铺给用户。 */
@@ -65,13 +72,54 @@ const taskByAssistantIndex = computed(() => {
   return map
 })
 
-/** 点「查看过程」：加载该任务的落库事件/依据并回放进右侧抽屉（抽屉随回放态自动打开）。 */
-function openProcess(i: number): void {
+/* ---- 过程折叠卡（手风琴互斥）----
+ * expanded = 展开的历史轮索引；liveOpen = 本轮实时卡展开。两者互斥：
+ * EvidenceList/Timeline 读 store 的 display*（单槽），同一时刻只有一张卡的内容
+ * 语义成立——展开历史轮（replay 激活）必须收起本轮卡，反之亦然。 */
+const expanded = ref<number | null>(null)
+const liveOpen = ref(false)
+
+async function toggleProcess(i: number): Promise<void> {
+  if (expanded.value === i) {
+    // 收起：回放态清除，display* 回实时快照。
+    expanded.value = null
+    resetLink()  // 旧高亮 / 旧强制展开不得带到下一次展开
+    closeTaskReplay()
+    return
+  }
+  // 展开历史轮：本轮卡收起 + 回放激活（手风琴互斥）。
+  liveOpen.value = false
+  resetLink()
+  expanded.value = i
   const task = taskByAssistantIndex.value.get(i)
-  if (!task) return
-  resetLink()  // 切换历史任务回放：旧高亮 / 旧强制展开不得带到新任务
-  void sessionStore.openTaskReplay(task.request_id)
+  if (task) await openTaskReplay(task.request_id)
 }
+
+function toggleLive(): void {
+  if (liveOpen.value) {
+    liveOpen.value = false
+    return
+  }
+  // 展开本轮：历史轮收起 + 回放清除（display* 由回放快照切回实时 snap）。
+  if (expanded.value !== null) expanded.value = null
+  resetLink()
+  closeTaskReplay()
+  liveOpen.value = true
+}
+
+/** busy（流式进行中）→ 实时卡自动展开：用户必须能实时看到过程。 */
+watch(busy, (streaming) => {
+  if (streaming) {
+    expanded.value = null
+    liveOpen.value = true
+  }
+})
+
+/** 切会话：局部展开态与索引一起清（轮列表已换，旧索引指向不存在的轮）。 */
+watch(activeSessionId, () => {
+  expanded.value = null
+  liveOpen.value = false
+})
 
 /** 入口带状态标签（LangSmith turn 卡把失败轮次醒目标出的模式）：失败/已拒绝优先标出。 */
 function taskStatusLabel(task: TaskRunInfo | undefined): string {
@@ -139,18 +187,54 @@ watch([() => turns.value.length, answerText, busy], async () => {
           <div class="msg__bubble msg__bubble--md">
             <MarkdownText :text="m.content" />
           </div>
-          <button
+
+          <!-- 过程折叠卡（内嵌消息流；展开态手风琴互斥，数据源 = store 单槽回放） -->
+          <div
             v-if="m.role === 'assistant' && canInspect && taskByAssistantIndex.has(i)"
-            type="button"
-            class="ry-btn ry-btn--text msg__process"
-            :aria-label="`查看这条回答的任务过程（依据与事件）`"
-            @click="openProcess(i)"
+            class="process-card"
+            :class="{ 'process-card--open': expanded === i }"
           >
-            查看过程{{ taskStatusLabel(taskByAssistantIndex.get(i)) }}
-          </button>
+            <button
+              type="button"
+              class="ry-btn ry-btn--text process-card__head"
+              :aria-expanded="expanded === i"
+              :aria-label="`查看这条回答的任务过程（依据与事件）`"
+              @click="toggleProcess(i)"
+            >
+              过程{{ taskStatusLabel(taskByAssistantIndex.get(i)) }}
+              <span
+                v-if="expanded === i && replayLoading === false && replayNote === ''"
+                class="hint"
+              >· {{ displayEventCount }} 个事件 · {{ displayEvidenceCount }} 条依据</span>
+              <span
+                class="process-card__arrow"
+                aria-hidden="true"
+              >{{ expanded === i ? '▲' : '▼' }}</span>
+            </button>
+            <div
+              v-if="expanded === i"
+              class="process-card__body"
+            >
+              <p
+                v-if="replayNote !== ''"
+                class="hint"
+              >
+                {{ replayNote }}
+              </p>
+              <template v-else>
+                <p class="hint">
+                  任务号 {{ replayTask?.request_id }}<template v-if="replayTask?.error">
+                    · 失败原因：{{ replayTask.error }}
+                  </template>
+                </p>
+                <Timeline @stop="abortCurrent" />
+                <EvidenceList />
+              </template>
+            </div>
+          </div>
         </li>
 
-        <!-- 本轮：user 气泡 + assistant 气泡（Answer.vue 流式填内容） -->
+        <!-- 本轮：user 气泡 + assistant 气泡（Answer.vue 流式填内容）+ 实时过程卡 -->
         <template v-if="hasRound">
           <li
             v-if="currentQuestion !== ''"
@@ -166,9 +250,45 @@ watch([() => turns.value.length, answerText, busy], async () => {
             <div class="msg__bubble msg__bubble--live">
               <Answer />
             </div>
+            <div
+              v-if="canInspect"
+              class="process-card process-card--live"
+              :class="{ 'process-card--open': liveOpen }"
+            >
+              <button
+                type="button"
+                class="ry-btn ry-btn--text process-card__head"
+                :aria-expanded="liveOpen"
+                :aria-label="'查看本轮的实时过程（依据与事件）'"
+                @click="toggleLive"
+              >
+                实时过程
+                <span class="hint">· {{ displayEventCount }} 个事件{{ busy ? '（进行中）' : '' }}</span>
+                <span
+                  class="process-card__arrow"
+                  aria-hidden="true"
+                >{{ liveOpen ? '▲' : '▼' }}</span>
+              </button>
+              <div
+                v-show="liveOpen"
+                class="process-card__body"
+              >
+                <p
+                  v-if="traceNote !== ''"
+                  class="hint"
+                >
+                  {{ traceNote }}
+                </p>
+                <Timeline @stop="abortCurrent" />
+                <EvidenceList />
+              </div>
+            </div>
           </li>
         </template>
       </ol>
     </div>
+
+    <!-- 事件图例（随过程卡走：仅 admin 且有内容展开时显示） -->
+    <Legend v-if="canInspect && (liveOpen || expanded !== null)" />
   </div>
 </template>

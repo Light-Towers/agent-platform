@@ -209,6 +209,7 @@ const displayTerminal = computed<Terminal>(() => {
 const displayRequestId = computed(() =>
   replay.value ? replay.value.task.request_id : snap.value.requestId)
 const displayEventCount = computed(() => displayTimeline.value.length)
+const displayEvidenceCount = computed(() => displayEvidence.value.length)
 
 /** 提交按钮的可用性。只看两态：正在流、输入为空。 */
 const canSubmit = computed(() => !streaming.value && question.value.trim() !== '')
@@ -657,6 +658,7 @@ async function signOut(fetchImpl?: typeof fetch): Promise<void> {
     displayTerminal,
     displayRequestId,
     displayEventCount,
+    displayEvidenceCount,
     openTaskReplay,
     closeTaskReplay,
   }
