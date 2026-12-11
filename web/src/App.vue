@@ -5,12 +5,13 @@
  * 本件无 <style> 块，形状类落 base.css（理由见 ThemeToggle.vue 头注）。
  * ==========================================================================-->
 <script setup lang="ts">
-import { computed, onMounted, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 
 import LoginView from './components/LoginView.vue'
 import ThemeToggle from './components/ThemeToggle.vue'
+import { readUiState, writeUiState } from './theme.ts'
 import { useConversationsStore } from './stores/conversations.ts'
 import { useSessionStore } from './stores/session.ts'
 
@@ -34,6 +35,21 @@ const showQualityGroup = computed(() => showEvaluation.value || showRelease.valu
 const qualityActive = computed(() =>
   ['/quality', '/evaluations', '/releases'].some((prefix) => route.path.startsWith(prefix))
 )
+const QUALITY_MENU_KEY = 'ap.ui.qualityMenuOpen'
+const qualityMenuOpen = ref(readUiState(QUALITY_MENU_KEY) === 'true')
+if (qualityActive.value) qualityMenuOpen.value = true
+
+watch(qualityActive, (active) => {
+  qualityMenuOpen.value = active
+})
+watch(qualityMenuOpen, (open) => {
+  writeUiState(QUALITY_MENU_KEY, open ? 'true' : 'false')
+})
+
+function toggleQualityMenu(): void {
+  qualityMenuOpen.value = !qualityMenuOpen.value
+}
+
 const showHealth = computed(() => true)
 
 const VIEW_LABELS: Record<string, string> = {
@@ -119,14 +135,20 @@ function onSignOut(): void {
           v-if="showQualityGroup"
           class="ry-menu-group"
         >
-          <RouterLink
-            to="/quality-workbench"
+          <button
+            type="button"
             class="ry-menu-item ry-menu-group__title"
             :class="{ 'is-active': qualityActive }"
+            :aria-expanded="qualityMenuOpen"
+            @click="toggleQualityMenu"
           >
-            质量与发布
-          </RouterLink>
-          <div class="ry-menu-sub">
+            <span>质量与发布</span>
+            <span class="ry-menu-caret">{{ qualityMenuOpen ? '▾' : '▸' }}</span>
+          </button>
+          <div
+            v-if="qualityMenuOpen"
+            class="ry-menu-sub"
+          >
             <RouterLink
               to="/quality-workbench"
               class="ry-menu-subitem"
