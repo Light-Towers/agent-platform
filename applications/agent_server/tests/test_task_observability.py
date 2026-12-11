@@ -29,6 +29,9 @@ from agent_server.api.task_observability import (
 )
 
 # ── FakePool：记录 (sql, params) 的形状断言替身（无 PG）─────────────────────────
+# fetchone/fetchall 必须是 **async**——真环境 psycopg3 AsyncCursor 的这两个方法是
+# 协程，漏 await 在本地 FakePool 上不会红、在真环境直接 503（2026-12-11 实锤：
+# coroutine never awaited → dict() TypeError → 读侧 503）。替身形状必须对齐真相源。
 
 
 class _Cursor:
@@ -39,10 +42,10 @@ class _Cursor:
         self._pool.history.append((" ".join(sql.split()), params))
         return self
 
-    def fetchone(self):
+    async def fetchone(self):
         return self._pool.fetchone_result
 
-    def fetchall(self):
+    async def fetchall(self):
         return self._pool.fetchall_result
 
 
