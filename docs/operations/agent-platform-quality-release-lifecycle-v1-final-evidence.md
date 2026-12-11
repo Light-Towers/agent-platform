@@ -168,3 +168,16 @@ Evaluation → Regression → Quality Governance → Release Management → Audi
 | Assembly | `85c6fdd7` 的 Assembly success；H-11 未改 Dockerfile / compose / deploy recipe，部署形态证据仍有效 |
 
 H-11 后不再有已知 P0～P3 证据写入旁路。P0～P3 正式收官。
+
+## 10. 2026-12-11 真环境事故恢复
+
+| 项 | 恢复动作 |
+|---|---|
+| 文档树 502 | 处理 `ambari03` DiskPressure；清理悬空镜像 / 匿名卷；重新导入并 pin 知识库依赖镜像 |
+| Postgres 数据损坏 | 损坏 `pgdata` 改名为 `pgdata.corrupt-20261211-124231` 保留；重建空库；agent-platform migration 自动重跑到 33 |
+| 登录不可用 | 空库后 `users=0`；确认 `SIGNUP_ENABLED=true` 且首个注册账号自动为 admin |
+| nl2sql 502 | 35 Job 重建 `nl2sql_meta` / `nl2sql_dw` 角色、库与样例数仓；36 Job 恢复 meta schema、元知识；补数据源注册 `dw` |
+| nl2sql 镜像 | `Dockerfile.nl2sql-service` 补 `agent-runtime[identity,tokenizer]`，重建镜像 rev `4dee37ab` |
+| 验证 | `GET /api/meta/datasources` 返回 HTTP 200，包含默认数据源 `dw`；`ks-web /health/ready` 返回 200 |
+
+事故结论：平台功能代码未回退；问题是基础设施层 DiskPressure → 镜像 GC → Postgres 数据目录损坏 → 依赖服务凭据/注册数据丢失的连锁反应。
