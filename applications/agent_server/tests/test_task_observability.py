@@ -174,12 +174,11 @@ async def test_finish_task_truncates_error_text():
 
 
 async def test_get_task_filters_by_tenant_and_user():
-    row = {
-        "request_id": "r1", "tenant_id": "t1", "thread_id": "th", "session_id": "s",
-        "user_id": "u1", "status": "completed", "question_preview": "q",
-        "answer_preview": "a", "error": "", "started_at": None, "finished_at": None,
-        "updated_at": None,
-    }
+    # 注入行是 **tuple**（psycopg3 Row 形状）：_row_to_dict 靠 keys zip 转换，
+    # 替身形状必须与真相源一致——注入 dict 会掩盖 dict(row) 类 bug（真环境两次实锤）。
+    row = (
+        "r1", "t1", "th", "s", "u1", "completed", "q", "a", "", None, None, None,
+    )
     pool = _Pool(fetchone_result=row)
     got = await get_task(pool, tenant_id="t1", user_id="u1", request_id="r1")
     assert got is not None and got["request_id"] == "r1"
@@ -196,17 +195,15 @@ async def test_get_task_missing_returns_none():
 async def test_get_task_events_parses_string_payload():
     """payload 兜底：落库行若为 JSON 文本（非 psycopg 自动反序列化形状）也能读回。"""
     payload = {"type": "answer", "text": "答案"}
-    pool = _Pool(fetchall_result=[
-        {"seq": 0, "event": "answer", "payload": json.dumps(payload), "created_at": None},
-    ])
+    pool = _Pool(fetchall_result=[(0, "answer", json.dumps(payload), None)])
     events = await get_task_events(pool, tenant_id="t", request_id="r")
     assert events == [{"seq": 0, "event": "answer", "payload": payload, "created_at": None}]
 
 
 async def test_get_task_evidence_orders_by_seq():
     pool = _Pool(fetchall_result=[
-        {"seq": 2, "node": "rag", "count": 1, "preview": "p", "created_at": None},
-        {"seq": 1, "node": "sql", "count": 2, "preview": "q", "created_at": None},
+        (2, "rag", 1, "p", None),
+        (1, "sql", 2, "q", None),
     ])
     rows = await get_task_evidence(pool, tenant_id="t", request_id="r")
     assert [r["node"] for r in rows] == ["rag", "sql"]
@@ -301,15 +298,9 @@ def test_observability_404_when_task_missing(monkeypatch):
 
 
 def test_observability_endpoint_assembles_all_parts(monkeypatch):
-    task_row = {
-        "request_id": "r1", "tenant_id": "t1", "thread_id": "th", "session_id": "s",
-        "user_id": "u1", "status": "failed", "question_preview": "q",
-        "answer_preview": "", "error": "超时", "started_at": None,
-        "finished_at": None, "updated_at": None,
-    }
-    events = [{"seq": 0, "event": "error", "payload": {"type": "error", "msg": "超时"},
-               "created_at": None}]
-    evidence = [{"seq": 1, "node": "rag", "count": 2, "preview": "p", "created_at": None}]
+    task_row = ("r1", "t1", "th", "s", "u1", "failed", "q", "", "超时", None, None, None)
+    events = [(0, "error", {"type": "error", "msg": "超时"}, None)]
+    evidence = [(1, "rag", 2, "p", None)]
 
     pools = iter([
         _Pool(fetchone_result=task_row),

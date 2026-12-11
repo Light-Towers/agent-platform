@@ -827,6 +827,76 @@ console.log('§I 登录面：存储档位/键名、头装配二选一、409 一�
   }
 }
 
+/* ---- §J 交互状态机（审核修复批次的回归锁）----
+ * 上面所有门禁都是文本/喂帧断言：换账号、回放切换、联动复位这些状态迁移测不到，
+ * 所以这批 bug 才能「全绿却交互错」。这里用真 store / 真模块驱动状态，每条对应一条修复。 */
+console.log('§J 交互状态机：跨账号清态 / 回放切换 / 失败文案 / 联动复位')
+{
+  let link = null
+  try {
+    link = await import('../src/components/answerLink.ts')
+  } catch (e) {
+    check('J0 answerLink 可被 Node 驱动', false, String(e && e.message))
+  }
+
+  if (store !== null) {
+    const {
+      ask, signOut, hasRound, question, answerText, timeline,
+      isReplaying, replayTask, replayError, openTaskReplay,
+    } = store
+    // done(answer) 才是定稿权威（§E1），frames 必须带 type（与 §H/§F 同一形状）。
+    const round = (text) => async () => sseResponse([
+      frame('done', { type: 'done', thread_id: 'j-round', answer: text }),
+    ])
+
+    // J1：登出（换账号必经出口）必须清本轮实时快照与输入，而不是只清 replay。
+    question.value = '上一人的问题'
+    await ask(round('上一人的回答'))
+    check('J1a 前置：本轮确有回答与已跑标记', hasRound.value && answerText.value.includes('上一人的回答'), answerText.value)
+    await signOut(async () => new Response('{}', { status: 200 }))
+    check('J1 登出清本轮快照（回答 / 时间线 / 已跑标记）',
+      !hasRound.value && answerText.value === '' && timeline.value.length === 0)
+    check('J1b 登出清输入框（跨账号残留同源）', question.value === '')
+
+    // J2：回放态提交新问题，display* 必须立刻切回本轮（ask 入口清 replay）。
+    const taskResp = (task) => async () => new Response(JSON.stringify({
+      task: {
+        request_id: task, thread_id: '', session_id: '', status: 'completed',
+        question_preview: '旧问题', answer_preview: '旧回答', error: '',
+        started_at: null, finished_at: null,
+      },
+      events: [], evidence: [],
+    }), { status: 200, headers: { 'content-type': 'application/json' } })
+    await openTaskReplay('t-1', taskResp('t-1'))
+    check('J2a 前置：已进入回放态', isReplaying.value)
+    question.value = '新问题'
+    await ask(round('新回答'))
+    check('J2 回放态提交新问题 → 面板切回本轮（isReplaying=false）', !isReplaying.value)
+
+    // J3：回放失败的错误文案必须落到 replayTask.error（头部空壳的修复）。
+    await openTaskReplay('t-403', async () => new Response('{}', { status: 403 }))
+    check('J3 403 → task.error 有人话且顶层 error=forbidden',
+      replayError.value === 'forbidden' && replayTask.value.error.includes('无权'), replayTask.value.error)
+
+    // J4：单轮联动三态可复位 + 无角标也能展开（P0-3 / P1-8 的锁）。
+    if (link !== null) {
+      const {
+        activeEvidenceIndex, isEvidenceExpanded, forceTimelineOpen,
+        resetLink, expandEvidence, selectEvidence, locateStep,
+      } = link
+      selectEvidence(2)
+      locateStep(1)
+      check('J4a 前置：联动三态可置位',
+        activeEvidenceIndex.value === 1 && isEvidenceExpanded.value && forceTimelineOpen.value)
+      resetLink()
+      check('J4 回放 / 换轮复位三态归零',
+        activeEvidenceIndex.value === null && !isEvidenceExpanded.value && !forceTimelineOpen.value)
+      expandEvidence()
+      check('J4b 无角标回答也能展开证据片段', isEvidenceExpanded.value)
+    }
+  }
+}
+
 /* ---- 断言器自身的反证（必须在最后跑，撤掉它自己那一条计数） ---- */
 const before = failures
 check('__selftest__ 断言器必须能把 false 记成失败', false, '这是故意注入的失败')

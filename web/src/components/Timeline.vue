@@ -7,9 +7,9 @@
  * 那两件是纯函数、能被 `verify-sse.mjs` §G 在 Node 里喂行断言（写在本件的 setup 里就出不来）。
  * ⚠ 本件没有 <style> 块，理由见 ThemeToggle.vue 头注；新增的 `.tl-toggle` / `.tl-wrap`
  *   落在 `base.css`，`.ev--transport` / `.term--*` 落在 `events.css`。
- * 窄栏折叠（<768 只留计数徽标，点开看全量）靠 `base.css` 的 `.timeline > .ev` 两条
- *   同文件成对规则 + 这里的 `open` 类；≥768 时 `.tl-toggle` 是 `display:none`，
- *   所以整条时间线常显而按钮不存在（`display:none` 的按钮同时退出 Tab 顺序）。
+ * 折叠（R5a）：流式期展开、完成后 300ms 收敛为摘要、手动操作优先、失败/回放恒展开。
+ *   宽屏与窄屏都由 `.tl-toggle` 按钮展开（base.css 全宽度显示）——旧版「宽屏常显、
+ *   按钮不存在」与逐行 `display:none` 的双机制已退役，不要按旧约定改回去。
  * ==========================================================================-->
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
@@ -31,11 +31,24 @@ import { activeEvidenceIndex, forceTimelineOpen } from './answerLink.ts'
 const emit = defineEmits<{ stop: [] }>()
 const manualOpen = ref(false)
 const collapsed = ref(false)
+let collapseTimer: ReturnType<typeof setTimeout> | null = null
+
+/** 手动展开 / 流重启都要撤销在途收敛，否则 300ms 后会把用户刚点开的时间线再收回去。 */
+function clearCollapseTimer(): void {
+  if (collapseTimer !== null) {
+    clearTimeout(collapseTimer)
+    collapseTimer = null
+  }
+}
 
 watch([busy, hasRound], ([streaming, ran]) => {
+  clearCollapseTimer()
   if (streaming) { collapsed.value = false; return }
   if (ran && !manualOpen.value) {
-    setTimeout(() => { if (!busy.value) collapsed.value = true }, 300)
+    collapseTimer = setTimeout(() => {
+      collapseTimer = null
+      if (!busy.value && !manualOpen.value) collapsed.value = true
+    }, 300)
   }
 })
 
@@ -43,6 +56,12 @@ const expanded = computed(() =>
   isReplaying.value
     ? true
     : !collapsed.value || forceTimelineOpen.value || busy.value || displayTerminal.value === 'failed')
+
+function onToggle(): void {
+  clearCollapseTimer()
+  manualOpen.value = !expanded.value
+  collapsed.value = expanded.value
+}
 
 /** 证据卡片反向溯源：第 n 条依据对应时间线里第 n 个 evidence 行（回放快照同一形状，对齐成立）。 */
 const highlightedRow = computed(() => {
@@ -66,7 +85,7 @@ const highlightedRow = computed(() => {
       class="ry-btn tl-toggle"
       :aria-expanded="expanded"
       aria-controls="tlList"
-      @click="manualOpen = !expanded; collapsed = expanded"
+      @click="onToggle"
     >
       {{ expanded ? '收起事件' : '展开事件' }}
     </button>

@@ -45,13 +45,20 @@ const sessionTasks = computed<readonly TaskRunInfo[]>(() => taskList.value)
 
 /** 拉取当前会话的任务列表（admin-only 端点；viewer/失败 ⇒ 空列表 = 无入口）。 */
 async function loadTasks(): Promise<void> {
-  if (!currentId.value) {
+  const sessionId = currentId.value
+  if (!sessionId) {
     taskList.value = []
     return
   }
   try {
-    taskList.value = await listSessionTasks(useSessionStore().authToken, currentId.value)
+    const list = await listSessionTasks(
+      useSessionStore().authToken, sessionId, undefined,
+      () => useSessionStore().handleSessionExpired(),
+    )
+    // askCurrent 与 loadSessions 都会 fire-and-forget 拉一次：晚返回旧响应不得盖当前会话。
+    if (currentId.value === sessionId) taskList.value = list
   } catch (err) {
+    if (currentId.value !== sessionId) return
     console.warn('任务列表加载失败（历史过程回放入口不可用，不影响对话）', err)
     taskList.value = []
   }

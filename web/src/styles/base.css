@@ -218,12 +218,13 @@ code, .t-name, .f-name, .num {
 
 .ev-row .ev__body { overflow-wrap: anywhere; }
 
-/* ---- 时间线外框与窄栏折叠钮（PR-2）----
- * `.tl-toggle` 默认不存在（宽栏整条时间线常显，没有可折叠的东西），<768 才出现；
- * 覆盖在 `@media (max-width: 767px)` 那一格（同文件、在后 ⇒ 硬规则 3）。 */
+/* ---- 时间线外框与折叠钮（R5a）----
+ * `.tl-toggle` 全宽度可见：完成后的收敛摘要必须能被展开，宽屏尤其不能只剩一句
+ * 「展开可看明细」却没有按钮。旧版 <768 才显示 + 逐行 display:none 的折叠机制
+ * 已随 v-show 整块显隐退役。 */
 .tl-wrap { display: grid; gap: var(--sp-2); }
 
-.tl-toggle { display: none; justify-self: start; }
+.tl-toggle { display: inline-flex; justify-self: start; }
 
 /* ---- 控件 ---- */
 button, input, select {
@@ -387,11 +388,7 @@ a.ry-btn { text-decoration: none; }
   }
   /* tap 目标 ≥44×44 */
   .ry-btn { padding: var(--sp-2) var(--sp-3); min-height: 44px; }
-  /* 时间线折叠为计数徽标，点开看全量 */
-  .timeline > .ev { display: none; }
-  .timeline.open > .ev { display: grid; }
   .col-hint { display: none; }
-  .tl-toggle { display: inline-flex; }
 }
 
 @media (max-width: 375px) {
@@ -403,8 +400,8 @@ a.ry-btn { text-decoration: none; }
 @media (max-width: 1279px) { .only-narrow { display: block; } }
 
 /* `.only-narrow` 的补集（同名同形一对，所以写在一起、覆盖在后 ⇒ 硬规则 3）：
- * 依据列表在 ≥1280 常显，768–1279 起换成上面那个原生 <details>（视觉件 §2.1 表第二行），
- * 两处挂载的是同一个纯只读组件 —— 谁显示由这里唯一决定，`EvidenceList.vue` 里不判宽度。 */
+ * 宽/窄两档只切外壳（常显 vs 原生 <details>），EvidenceList 本身**单点挂载**在
+ * ChatView.vue 的 <details> 里 —— 这里只决定容器显隐，组件不判宽度、不另存状态。 */
 .only-wide { display: block; }
 @media (max-width: 1279px) { .only-wide { display: none; } }
 
@@ -425,6 +422,10 @@ a.ry-btn { text-decoration: none; }
     "aside main";
   height: 100vh;
 }
+/* 侧栏收回态：只换栅格列宽，显隐收口在下面同前缀的后代选择器里 */
+.ry-layout.is-aside-collapsed {
+  grid-template-columns: var(--ry-aside-w-collapsed) 1fr;
+}
 
 /* ---- 顶栏 ---- */
 .ry-header {
@@ -444,6 +445,20 @@ a.ry-btn { text-decoration: none; }
 }
 .ry-header .spacer { flex: 1 1 auto; }
 .ry-header__user { font-size: var(--fs-sm); color: var(--text-2); }
+/* 侧栏开关：图标恒为 ☰，动作由 aria-label/title 说明，不给用户换图标的记忆负担 */
+.ry-aside-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--sp-6);
+  padding-inline: var(--sp-2);
+  border: 1px solid var(--ry-header-border);
+  border-radius: var(--radius-sm);
+  background: var(--n-050);
+  color: var(--ry-header-text);
+  cursor: pointer;
+}
+.ry-aside-toggle:hover { background: var(--n-100); }
 
 /* ---- 侧边栏 ---- */
 .ry-aside {
@@ -467,20 +482,32 @@ a.ry-btn { text-decoration: none; }
   font-weight: 600;
   letter-spacing: var(--ls-head);
 }
+.ry-aside__logo-mark { display: none; }
+.ry-layout.is-aside-collapsed .ry-aside__logo { justify-content: center; padding-inline: var(--sp-2); }
+.ry-layout.is-aside-collapsed .ry-aside__logo-text { display: none; }
+.ry-layout.is-aside-collapsed .ry-aside__logo-mark { display: inline; }
 .ry-menu { display: flex; flex-direction: column; padding: var(--sp-2) 0; }
 .ry-menu-item {
   position: relative;
   display: flex;
   align-items: center;
   gap: var(--sp-3);
+  width: 100%;
   min-height: 44px;            /* RuoYi 一级菜单统一高度 */
   padding: 0 var(--sp-4);
+  appearance: none;            /* <a> 与 <button> 同形：重置系统按钮外观（分组标题曾因此发白） */
+  background: transparent;
+  border: 0;
+  border-left: 3px solid transparent;
   color: var(--ry-aside-text);
   cursor: pointer;
+  font-family: inherit;
   font-size: var(--fs-body);
-  border-left: 3px solid transparent;
+  text-align: left;
+  text-decoration: none;       /* <a> 默认下划线在侧栏里不成立 */
   transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out);
 }
+.ry-menu-item:hover { background: var(--ry-aside-hover-bg); }
 /* hover 渐变指示线：RuoYi 侧栏标志性的「光标条」 */
 .ry-menu-item::before {
   content: '';
@@ -499,14 +526,25 @@ a.ry-btn { text-decoration: none; }
 .ry-menu-item[aria-disabled="true"] { color: var(--ry-aside-text-muted); cursor: not-allowed; }
 .ry-menu-item[aria-disabled="true"]::before { display: none; }
 .ry-menu-item.is-active {
-  background: linear-gradient(135deg, var(--ry-primary), color-mix(in srgb, var(--ry-primary) 68%, var(--bg-surface)));
+  background: linear-gradient(90deg, var(--ry-aside-active-bg), transparent);
   color: var(--ry-aside-active-text);
-  border-left-color: var(--ry-on-primary);
+  border-left-color: var(--ry-primary);
   font-weight: 500;
-  box-shadow: 0 2px 6px var(--ry-primary);
 }
-.ry-menu-item.is-active::before { opacity: 0; }  /* active 已有蓝底+白线，不再叠指示线 */
+.ry-menu-item.is-active::before { opacity: 0; }  /* active 已有左强调线，不再叠 hover 指示线 */
 .ry-menu-item .ico { color: inherit; }
+/* 收回态：菜单项只留首字徽标，完整名由 title 提供；子菜单在窄条里不呈现 */
+.ry-menu-item__glyph { display: none; }
+.ry-layout.is-aside-collapsed .ry-menu-item { justify-content: center; padding-inline: var(--sp-2); }
+.ry-layout.is-aside-collapsed .ry-menu-item__label,
+.ry-layout.is-aside-collapsed .ry-menu-caret,
+.ry-layout.is-aside-collapsed .ry-menu-sub { display: none; }
+.ry-layout.is-aside-collapsed .ry-menu-item__glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--fs-body);
+}
 
 .ry-menu-group { display: grid; }
 .ry-menu-group__title {
@@ -526,13 +564,13 @@ a.ry-btn { text-decoration: none; }
   align-items: center;
   min-height: 36px;
   padding: 0 var(--sp-3);
-  color: var(--ry-aside-text-muted);
+  color: var(--ry-aside-text-sub);
   text-decoration: none;
   font-size: var(--fs-sm);
 }
 .ry-menu-subitem:hover { color: var(--ry-aside-text); }
 .ry-menu-subitem.is-active {
-  background: var(--ry-primary);
+  background: var(--ry-aside-active-bg);
   border-radius: var(--radius-sm);
   color: var(--ry-aside-active-text);
   font-weight: 500;

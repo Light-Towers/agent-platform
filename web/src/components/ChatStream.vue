@@ -14,6 +14,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 
 import Answer from './Answer.vue'
+import { resetLink } from './answerLink.ts'
 import MarkdownText from './MarkdownText.vue'
 import { storeToRefs } from 'pinia'
 import { useConversationsStore } from '../stores/conversations.ts'
@@ -36,9 +37,10 @@ const turns = computed(() =>
 const canInspect = computed(() => authRole.value === 'admin')
 
 /** 历史气泡 ↔ 任务配对（任务级可观测性，migration 034）。
- *  锚点 = user 消息原文前 200 字 == task.question_preview（服务端写入时同源截断），
- *  两侧按时间顺序消费，相同问题问两次也不会串。对不上的轮次（该能力上线前的老轮、
- *  服务端无记录）⇒ 无入口，不编造。 */
+ *  仅是回退配对：服务端还没在 history 消息里带 request_id，这里用 user 原文前 200 字
+ *  == task.question_preview（同源截断）+ ti 递增消费，避免同文重复串位。
+ *  格式/截断规则变化会对不上，此时宁可不给入口，也不编造绑定。
+ *  正解是后端在 history payload 带 request_id 后改 ID 绑定（另立批次），不要在这里猜。 */
 const taskByAssistantIndex = computed(() => {
   const map = new Map<number, TaskRunInfo>()
   const tasks = [...sessionTasks.value].sort((a, b) =>
@@ -66,7 +68,9 @@ const taskByAssistantIndex = computed(() => {
 /** 点「查看过程」：加载该任务的落库事件/依据并回放进右侧抽屉（抽屉随回放态自动打开）。 */
 function openProcess(i: number): void {
   const task = taskByAssistantIndex.value.get(i)
-  if (task) void sessionStore.openTaskReplay(task.request_id)
+  if (!task) return
+  resetLink()  // 切换历史任务回放：旧高亮 / 旧强制展开不得带到新任务
+  void sessionStore.openTaskReplay(task.request_id)
 }
 
 /** 入口带状态标签（LangSmith turn 卡把失败轮次醒目标出的模式）：失败/已拒绝优先标出。 */

@@ -50,6 +50,34 @@ function toggleQualityMenu(): void {
   qualityMenuOpen.value = !qualityMenuOpen.value
 }
 
+/* 侧栏整体收回：偏好是非凭据 UI 状态，走 theme.ts 白名单写者，刷新后保持。 */
+const ASIDE_COLLAPSED_KEY = 'ap.ui.asideCollapsed'
+const asideCollapsed = ref(readUiState(ASIDE_COLLAPSED_KEY) === 'true')
+watch(asideCollapsed, (collapsed) => {
+  writeUiState(ASIDE_COLLAPSED_KEY, collapsed ? 'true' : 'false')
+})
+function toggleAside(): void {
+  asideCollapsed.value = !asideCollapsed.value
+}
+/* 窄条放不下二级菜单：收回态点分组先展回侧栏并打开子菜单，不让点击看起来没反应。 */
+function onQualityGroupClick(): void {
+  if (asideCollapsed.value) {
+    asideCollapsed.value = false
+    qualityMenuOpen.value = true
+    return
+  }
+  toggleQualityMenu()
+}
+
+const MENU_LABELS = {
+  chat: '对话', role: '角色与能力', kb: '知识库', datasource: '数据源',
+  quality: '质量与发布', health: '平台健康',
+} as const
+/** 收回态徽标取菜单首字；中文在 BMP 内，slice(0,1) 即一个完整字。 */
+function glyphOf(label: string): string {
+  return label.slice(0, 1)
+}
+
 const showHealth = computed(() => true)
 
 const VIEW_LABELS: Record<string, string> = {
@@ -91,10 +119,18 @@ function onSignOut(): void {
   <div
     v-else
     class="ry-layout"
+    :class="{ 'is-aside-collapsed': asideCollapsed }"
   >
     <aside class="ry-aside">
-      <div class="ry-aside__logo">
-        Agent Platform 控制台
+      <div
+        class="ry-aside__logo"
+        :title="asideCollapsed ? 'Agent Platform 控制台' : undefined"
+      >
+        <span class="ry-aside__logo-text">Agent Platform 控制台</span>
+        <span
+          class="ry-aside__logo-mark"
+          aria-hidden="true"
+        >AP</span>
       </div>
       <nav
         class="ry-menu"
@@ -104,32 +140,52 @@ function onSignOut(): void {
           to="/chat"
           class="ry-menu-item"
           active-class="is-active"
+          :title="asideCollapsed ? MENU_LABELS.chat : undefined"
         >
-          对话
+          <span
+            class="ry-menu-item__glyph"
+            aria-hidden="true"
+          >{{ glyphOf(MENU_LABELS.chat) }}</span>
+          <span class="ry-menu-item__label">{{ MENU_LABELS.chat }}</span>
         </RouterLink>
         <RouterLink
           v-if="showRoleGate"
           to="/role"
           class="ry-menu-item"
           active-class="is-active"
+          :title="asideCollapsed ? MENU_LABELS.role : undefined"
         >
-          角色与能力
+          <span
+            class="ry-menu-item__glyph"
+            aria-hidden="true"
+          >{{ glyphOf(MENU_LABELS.role) }}</span>
+          <span class="ry-menu-item__label">{{ MENU_LABELS.role }}</span>
         </RouterLink>
         <RouterLink
           v-if="showKb"
           to="/kb"
           class="ry-menu-item"
           active-class="is-active"
+          :title="asideCollapsed ? MENU_LABELS.kb : undefined"
         >
-          知识库
+          <span
+            class="ry-menu-item__glyph"
+            aria-hidden="true"
+          >{{ glyphOf(MENU_LABELS.kb) }}</span>
+          <span class="ry-menu-item__label">{{ MENU_LABELS.kb }}</span>
         </RouterLink>
         <RouterLink
           v-if="showDatasource"
           to="/datasource"
           class="ry-menu-item"
           active-class="is-active"
+          :title="asideCollapsed ? MENU_LABELS.datasource : undefined"
         >
-          数据源
+          <span
+            class="ry-menu-item__glyph"
+            aria-hidden="true"
+          >{{ glyphOf(MENU_LABELS.datasource) }}</span>
+          <span class="ry-menu-item__label">{{ MENU_LABELS.datasource }}</span>
         </RouterLink>
         <div
           v-if="showQualityGroup"
@@ -139,14 +195,19 @@ function onSignOut(): void {
             type="button"
             class="ry-menu-item ry-menu-group__title"
             :class="{ 'is-active': qualityActive }"
-            :aria-expanded="qualityMenuOpen"
-            @click="toggleQualityMenu"
+            :aria-expanded="!asideCollapsed && qualityMenuOpen"
+            :title="asideCollapsed ? MENU_LABELS.quality : undefined"
+            @click="onQualityGroupClick"
           >
-            <span>质量与发布</span>
+            <span
+              class="ry-menu-item__glyph"
+              aria-hidden="true"
+            >{{ glyphOf(MENU_LABELS.quality) }}</span>
+            <span class="ry-menu-item__label">{{ MENU_LABELS.quality }}</span>
             <span class="ry-menu-caret">{{ qualityMenuOpen ? '▾' : '▸' }}</span>
           </button>
           <div
-            v-if="qualityMenuOpen"
+            v-if="qualityMenuOpen && !asideCollapsed"
             class="ry-menu-sub"
           >
             <RouterLink
@@ -187,13 +248,28 @@ function onSignOut(): void {
           to="/health"
           class="ry-menu-item"
           active-class="is-active"
+          :title="asideCollapsed ? MENU_LABELS.health : undefined"
         >
-          平台健康
+          <span
+            class="ry-menu-item__glyph"
+            aria-hidden="true"
+          >{{ glyphOf(MENU_LABELS.health) }}</span>
+          <span class="ry-menu-item__label">{{ MENU_LABELS.health }}</span>
         </RouterLink>
       </nav>
     </aside>
 
     <header class="ry-header">
+      <button
+        type="button"
+        class="ry-aside-toggle"
+        :aria-expanded="!asideCollapsed"
+        :aria-label="asideCollapsed ? '展开侧边栏' : '收起侧边栏'"
+        :title="asideCollapsed ? '展开侧边栏' : '收起侧边栏'"
+        @click="toggleAside"
+      >
+        <span aria-hidden="true">☰</span>
+      </button>
       <span class="ry-header__title">{{ viewLabel }}</span>
       <span class="spacer" />
       <span
