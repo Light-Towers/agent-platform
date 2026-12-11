@@ -38,7 +38,8 @@ RUN pip config set global.index-url "${PIP_INDEX_URL}" \
 #   全仓只有 agent_server/agent/llm.py 调 get_langfuse_callbacks，此处没有调用点。
 #   注 LANGFUSE_* 三键会是**死键**（配了不生效比不配更难查），故清单里不注；
 #   nl2sql 的 LLM 调用进 Langfuse 属另一件事（要在本包接回调），登记为已知观测缺口。
-# - 不带 [tokenizer]（jieba）：TOKENIZER=bigram 时才需要，缺包只告警并降级 bigram。
+# - 带 [tokenizer]（jieba）：build_meta_knowledge 的 get_tokenizer() 强制要求 jieba；
+#   缺包会在 value 元知识构建阶段 fail-closed，而不是静默降级 bigram。
 COPY packages/agent-core ./packages/agent-core
 COPY packages/shared-schemas ./packages/shared-schemas
 COPY packages/agent-runtime ./packages/agent-runtime
@@ -57,7 +58,7 @@ RUN pip install --no-cache-dir filelock typing-extensions sympy networkx jinja2 
 RUN pip install --no-cache-dir \
     "./packages/agent-core[memory-embed-local,tracing]" \
     ./packages/shared-schemas \
-    "./packages/agent-runtime[identity]" \
+    "./packages/agent-runtime[identity,tokenizer]" \
     "./applications/nl2sql-service[otel,huggingface]"
 
 # 代码层：真代码覆盖骨架，仅重装本包（依赖已装，--no-deps 不重新解析，秒级）。
