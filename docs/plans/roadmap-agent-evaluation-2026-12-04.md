@@ -1,12 +1,13 @@
 # Roadmap：Agent Evaluation 演进路线 — 2026-12-04
 
 > 类型：Roadmap（阶段边界 / 依赖 / 进入条件），不是实施 Plan。
-> 当前状态：**P0～P3 收官；P4 Online Quality Feedback Plan 已编制，待评审冻结后实施。**
+> 当前状态：**P0～P3 收官；前端 UX 专项重构 Plan 已编制；P4 Online Quality Feedback Plan 已编制，待评审冻结后实施。**
 > 关联：`docs/plans/plan-evaluation-integrity-p0-2026-12-04.md`、`docs/plans/plan-evaluation-regression-p1-2026-12-06.md`、
 > `docs/plans/plan-agent-quality-governance-release-gate-p2-2026-12-07.md`、
 > `docs/plans/plan-release-management-p3-2026-12-07.md`、
 > `docs/plans/plan-cross-stage-contract-hardening-2026-12-08.md`、
-> `docs/plans/plan-online-quality-feedback-p4-2026-12-09.md`。
+> `docs/plans/plan-online-quality-feedback-p4-2026-12-09.md`、
+> `docs/plans/plan-frontend-ux-refactor-2026-12-11.md`。
 > 最终证据：`docs/operations/agent-platform-quality-release-lifecycle-v1-final-evidence.md`。
 
 ## 0. 总原则
@@ -26,6 +27,7 @@
 | P2 | 质量治理与发布准入 | 接入 Agent 生命周期，形成发布准入和质量档案 | **已完成并冻结（rev `7542cc04`，Final Audit 2 真 PG / CI / E2E 通过）** |
 | P3 | Release Management & Quality Operations | 发布准入、授权、部署状态、人工回滚与发布审计闭环 | **已完成并重新冻结（rev `01bd5919`，CI / 真 PG / 终态保护 E2E 通过）** |
 | P4 | Online Quality Feedback & Continuous Optimization | 线上 Trace 采样、质量异常、反馈、Dataset Candidate 与 Judge 校准 | **Plan 已编制，待评审冻结后实施（预计 6～8 工作日）** |
+| UX | Frontend UX Refactor | 把 P0～P3 串成顺畅操作路径，消除手工 ID、状态错配与 JSON 暴露 | **Plan 已编制，建议先于 P4 实施** |
 
 ## 2. P0 — Agent Evaluation Integrity & Governance Foundation
 
@@ -164,15 +166,16 @@
 
 ## 6. 当前下一步
 
-1. 评审并冻结 `docs/plans/plan-online-quality-feedback-p4-2026-12-09.md`。
-2. P4-0 决策冻结后进入 P4 实施。
-3. P0～P3 不再叠加功能，只做运行观察与问题登记。
-4. P4 v1 目标工期 6～8 个工作日。
+1. 评审并冻结 `docs/plans/plan-frontend-ux-refactor-2026-12-11.md`。
+2. 先实施 UX-1 质量与发布中心重构，再实施 UX-2 全局交互规范。
+3. P4 Plan 暂缓实施；在线质量反馈不在 UX 重构前开工。
+4. P0～P3 不再叠加功能，只做运行观察与问题登记。
 
 ## 7. 明确澄清
 
 - P0、P1、P2、P3 均已完成并冻结。
 - P0～P3 横向契约已收口并完成真环境验证。
 - CI 已拆分为确定性 / HA / Assembly / 外网 live / LLM 五层；外网 live 与 LLM 为非阻断手动层。
-- P4 Plan 已形成，尚未进入实施。
-- `Agent Platform Quality & Release Lifecycle v1.0` 的核心链路已完成；P4 负责把线上反馈接回下一轮评测。
+- 前端 UX 重构 Plan 已形成，尚未进入实施。
+- P4 Plan 已形成，尚未进入实施；其优先级排在 UX 重构之后。
+- `Agent Platform Quality & Release Lifecycle v1.0` 的核心链路已完成；当前主要缺口是产品操作体验，而不是底层能力。
