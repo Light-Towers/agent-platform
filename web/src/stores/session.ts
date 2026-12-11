@@ -109,8 +109,6 @@ interface ReplayState {
   error: '' | 'forbidden' | 'missing' | 'failed'
 }
 const replay = ref<ReplayState | null>(null)
-/** 本轮（最近一次 ask）的任务 ID。回答完成后任务已落库，"答完即回放"与历史入口都靠它。 */
-const currentTaskId = ref('')
 
 /* ---- 登录态（PR-2b）----
  * `authToken` 是内存位（页面每次读都从这一份走），`sessionStorage` 只是「刷新后还能捡回来」
@@ -317,9 +315,6 @@ async function ask(fetchImpl?: typeof fetch, sessionId?: string): Promise<void> 
     activeController = null
     streaming.value = false
     pendingImages.value = []  // 图片是一次性的，发完即清（避免下一轮误带）
-    // 本轮任务 ID：request_id 来自 X-Trace-Id 响应头（服务端落库键）。答完后
-    // "查看本任务过程"与提交后的自动回放都以它锚定；拿不到（旧后端/异常早退）保持空。
-    currentTaskId.value = snap.value.requestId
   }
 }
 
@@ -348,7 +343,6 @@ function resetRound(): void {
   promoted = 0
   // 任务回放是服务端证据的面：切换会话必须回到实时态，不能把上一会话的任务过程带走。
   replay.value = null
-  currentTaskId.value = ''
 }
 
 /* ---- 任务过程回放动作 ---- */
@@ -436,7 +430,6 @@ function dropSession(notice: string): void {
   // 回放态携带任务事件/依据（可能含答案过程事实），跨登录态必须清掉；
   // 聊天消息可留，任务回放不能跨账号残留。
   replay.value = null
-  currentTaskId.value = ''
 }
 
 /**
@@ -643,7 +636,6 @@ async function signOut(fetchImpl?: typeof fetch): Promise<void> {
     submitCredentials,
     resumeSession,
     signOut,
-    currentTaskId,
     isReplaying,
     replayTask,
     replayLoading,

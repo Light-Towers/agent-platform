@@ -40,10 +40,10 @@ const {
   loadHistory, loadSessions, newSession, removeSession, renameSession, selectSession, askCurrent,
 } = conversationsStore
 const {
-  authRole, authToken, busy, canSubmit, displayEvidence, displayEventCount, currentTaskId,
+  authRole, authToken, busy, canSubmit, displayEvidence, displayEventCount,
   isReplaying, replayTask, knowledgeScope, pendingImages, question, displayTerminal, traceNote, waiting,
 } = storeToRefs(sessionStore)
-const { resetRound, abortCurrent, closeTaskReplay, openTaskReplay } = sessionStore
+const { resetRound, abortCurrent, closeTaskReplay } = sessionStore
 import { applyCredentialHeaders } from '../api/auth.ts'
 import { extractImageFiles } from '../utils/clipboard.ts'
 
@@ -158,10 +158,6 @@ const submitHint = computed(() =>
 
 async function submit(): Promise<void> {
   await askCurrent()
-  // ⚠ resetRound 会清 currentTaskId（那是切会话的语义：不带上一会话的任务残留）。
-  // 答完自动回放发生在 resetRound **之后**，必须先把本轮任务 ID 抢救到局部变量——
-  // 否则自动回放永远拿空 ID（2026-12-11 真环境实锤：日志零条 /tasks/{id}/observability）。
-  const finishedTaskId = currentTaskId.value
   for (const url of imagePreview.value) URL.revokeObjectURL(url)
   imagePreview.value = []
   imageUploadError.value = ''
@@ -171,12 +167,8 @@ async function submit(): Promise<void> {
   if (activeSessionId.value && route.params.sessionId !== activeSessionId.value) {
     await router.replace({ name: 'chat', params: { sessionId: activeSessionId.value } })
   }
-  // 答完即回放：本轮任务已由服务端落库，抽屉切到**服务端权威**回放（而不是清空的
-  // 实时快照）。best-effort——回放失败面板会给明确空态，不拦会话主链路；viewer
-  // 不发无谓请求（/tasks* 服务端硬闸只对 admin 开放）。
-  if (canInspect.value && finishedTaskId !== '') {
-    void openTaskReplay(finishedTaskId)
-  }
+  // 交互纪律（对标 LangSmith / Langfuse）：过程查看**全部点击驱动**——答完不自动跳
+  // 回放；要看本轮就在消息流里点该轮气泡的「查看过程」。抽屉随点击自动打开。
 }
 
 const editingId = ref<string>('')
