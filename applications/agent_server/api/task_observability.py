@@ -83,7 +83,7 @@ async def begin_task(
     try:
         async with pool.connection() as conn:
             row = await conn.execute(sql, values)
-            if row.fetchone() is None:
+            if await row.fetchone() is None:
                 # 理论不可达：request_id 是本请求新生成的 uuid，冲突行必属同一请求。
                 logger.warning(
                     "task_runs 归属保护未命中（request_id=%s tenant=%r user=%r）",
@@ -205,7 +205,7 @@ async def get_task(
             "FROM task_runs WHERE request_id = %s AND tenant_id = %s AND user_id = %s",
             (request_id, tenant_id, user_id),
         )
-        fetched = row.fetchone()
+        fetched = await row.fetchone()
         return _row_to_dict(fetched) if fetched is not None else None
 
 
@@ -223,7 +223,7 @@ async def list_session_tasks(
             "ORDER BY started_at DESC LIMIT %s",
             (tenant_id, session_id, user_id, limit),
         )
-        return [_row_to_dict(r) for r in row.fetchall()]
+        return [_row_to_dict(r) for r in await row.fetchall()]
 
 
 async def get_task_events(
@@ -239,7 +239,7 @@ async def get_task_events(
             (request_id, tenant_id),
         )
         out = []
-        for r in row.fetchall():
+        for r in await row.fetchall():
             d = _row_to_dict(r)
             # payload 落库时是 JSON 文本；psycopg 对 JSONB 列会自动反序列化为 dict，
             # 兜底一次解析（旧行/异常形状不致 500）。
@@ -264,4 +264,4 @@ async def get_task_evidence(
             "WHERE request_id = %s AND tenant_id = %s ORDER BY seq",
             (request_id, tenant_id),
         )
-        return [_row_to_dict(r) for r in row.fetchall()]
+        return [_row_to_dict(r) for r in await row.fetchall()]
