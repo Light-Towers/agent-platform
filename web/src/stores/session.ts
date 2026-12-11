@@ -346,6 +346,9 @@ function resetRound(): void {
   snap.value = initialState()
   ranOnce.value = false
   promoted = 0
+  // 任务回放是服务端证据的面：切换会话必须回到实时态，不能把上一会话的任务过程带走。
+  replay.value = null
+  currentTaskId.value = ''
 }
 
 /* ---- 任务过程回放动作 ---- */
@@ -430,6 +433,10 @@ function dropSession(notice: string): void {
   authFeaturesRef.value = []
   authState.value = 'anonymous'
   authNoticeText.value = notice
+  // 回放态携带任务事件/依据（可能含答案过程事实），跨登录态必须清掉；
+  // 聊天消息可留，任务回放不能跨账号残留。
+  replay.value = null
+  currentTaskId.value = ''
 }
 
 /**

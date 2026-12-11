@@ -178,6 +178,7 @@ function clearConversations(): void {
   taskList.value = []
   notice.value = ''
   currentId.value = ''
+  useSessionStore().closeTaskReplay()
 }
 
   return {
