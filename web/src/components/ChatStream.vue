@@ -69,6 +69,14 @@ function openProcess(i: number): void {
   if (task) void sessionStore.openTaskReplay(task.request_id)
 }
 
+/** 入口带状态标签（LangSmith turn 卡把失败轮次醒目标出的模式）：失败/已拒绝优先标出。 */
+function taskStatusLabel(task: TaskRunInfo | undefined): string {
+  if (!task) return ''
+  if (task.status === 'failed' || task.status === 'rejected') return '（已失败）'
+  if (task.status === 'completed') return '（已完成）'
+  return ''
+}
+
 /** 本轮 user 气泡：用提问时的快照文本，不直接绑 question（输入框会继续被编辑）。 */
 const currentQuestion = ref('')
 watch(hasRound, (round) => {
@@ -134,7 +142,7 @@ watch([() => turns.value.length, answerText, busy], async () => {
             :aria-label="`查看这条回答的任务过程（依据与事件）`"
             @click="openProcess(i)"
           >
-            查看过程
+            查看过程{{ taskStatusLabel(taskByAssistantIndex.get(i)) }}
           </button>
         </li>
 
