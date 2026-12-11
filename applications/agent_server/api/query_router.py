@@ -20,6 +20,7 @@ from shared_schemas import sse_pack
 
 from agent_server import chat_images as _chat_images
 from agent_server.api import sessions_service as _sessions
+from agent_server.api import task_observability as _task_obs
 from agent_server.api.auth import require_feature, resolve_thread_id, verify_api_key
 from agent_server.config import get_settings
 from agent_server.evidence_sink import bind_sink, reset_sink
@@ -198,6 +199,45 @@ async def query(
     request_usage: dict[str, int] = {"pre": 0, "main": 0}
     _early_messages = None  # P2-5：历史上提一次，复用给 PlannerContext
     _raw_query = req.query
+
+    # ---- 任务级可观测性（migration 034）：/query 帧流统一出口 ----
+    # 帧内容零改动：_emit 只在发出前旁路落库（seq 单调递增 + (request_id, seq) 唯一
+    # 约束幂等）。**刻意持久化帧原始 payload 而非展示文本**：前端回放时把 payload
+    # 重喂给同一套 applyFrame 归约器重建时间线/依据/答案——服务端与前端只有一套
+    # 文案生成器，杜绝"实时拼一份、回放拼一份"的两处实现漂移。
+    # 写入失败降级 WARNING 不阻断问答流（观测是增强不是正确性依赖；但绝不静默——
+    # 日志带 request_id 可排查）。内存模式（pool=None）service 层直接 no-op。
+    _task_seq = 0
+    _task_finished = False
+
+    async def _task_begin() -> None:
+        """任务开始：落 running 行（question_preview 截 200 字）。"""
+        await _task_obs.begin_task(
+            pool, request_id=request_id, tenant_id=tenant, thread_id=thread_id,
+            session_id=req.session_id or "", user_id=asserted_user_id() or "",
+            question=_raw_query,
+        )
+
+    async def _task_finish(status: str, answer_preview: str = "", error: str = "") -> None:
+        """任务终态（completed/failed/rejected）。重复调用安全（终态白名单 + 同值幂等）。"""
+        nonlocal _task_finished
+        _task_finished = True
+        await _task_obs.finish_task(
+            pool, request_id=request_id, tenant_id=tenant,
+            user_id=asserted_user_id() or "", status=status,
+            answer_preview=answer_preview, error=error,
+        )
+
+    async def _emit(payload: dict) -> dict:
+        """一帧 = 一次旁路落库，原样返回 payload。所有 SSE yield 点必须经它。"""
+        nonlocal _task_seq
+        await _task_obs.persist_frame(
+            pool, request_id=request_id, tenant_id=tenant, thread_id=thread_id,
+            seq=_task_seq, payload=payload,
+        )
+        _task_seq += 1
+        return payload
+
     if settings.guard_enabled:
         from agent_core.guardrails.input_guard import guard_input
         _guard = guard_input(_raw_query)
@@ -212,10 +252,16 @@ async def query(
                     logger.warning("scheduler cancel on guard-block failed", exc_info=True)
 
             async def _blocked_stream():
-                yield _sse({"type": "answer", "text": "抱歉，您的输入包含不安全的内容，请重新描述。"})
-                yield _sse({"type": "done", "thread_id": thread_id, "tokens_used": request_usage["pre"] + request_usage["main"]})
+                await _task_begin()
+                yield _sse(await _emit({"type": "answer", "text": "抱歉，您的输入包含不安全的内容，请重新描述。"}))
+                await _task_finish("completed")
+                yield _sse(await _emit({"type": "done", "thread_id": thread_id, "tokens_used": request_usage["pre"] + request_usage["main"]}))
 
-            return StreamingResponse(_blocked_stream(), media_type="text/event-stream")
+            return StreamingResponse(
+                _blocked_stream(),
+                media_type="text/event-stream",
+                headers={"X-Trace-Id": request_id},
+            )
 
     # 意图/改写的实际计算延后到下方「L1 缓存未命中」之后（review P1-3：cache hit 零额外 LLM）。
     _cache_query = _raw_query  # 初值=脱敏原文；仅 L1 miss 且改写成功时才替换为改写文本
@@ -301,12 +347,18 @@ async def query(
                 logger.warning("scheduler cancel on cache-hit failed", exc_info=True)
 
         async def _cached_stream():
-            yield _sse({"type": "cache_hit", "text": cached})
-            yield _sse({"type": "done", "thread_id": thread_id, "tokens_used": request_usage["pre"] + request_usage["main"]})
+            await _task_begin()
+            yield _sse(await _emit({"type": "cache_hit", "text": cached}))
+            await _task_finish("completed", answer_preview=cached)
+            yield _sse(await _emit({"type": "done", "thread_id": thread_id, "tokens_used": request_usage["pre"] + request_usage["main"]}))
 
         # R10：cache_hit 旁路同样落 span 属性（请求级 span 由中间件创建，此处补业务语义）
         record_request_attributes({"cache_hit": True})
-        return StreamingResponse(_cached_stream(), media_type="text/event-stream")
+        return StreamingResponse(
+            _cached_stream(),
+            media_type="text/event-stream",
+            headers={"X-Trace-Id": request_id},
+        )
 
     config = {"configurable": {"thread_id": thread_id}}
 
@@ -315,6 +367,8 @@ async def query(
         # 赋值即被视为局部变量，导致 queued 分支未触发时读取未初始化局部变量
         # → UnboundLocalError F823）。
         nonlocal decision
+        # 任务开始落库：任何帧（含 admission 排队帧）发出前先置 running。
+        await _task_begin()
         # images / img_sig 在 query() 作用域已解析（闭包可读），供 PlannerContext 与缓存键共用。
         # Phase 2: admission 排队阻塞等待（路径一：queued 时真正等待补位唤醒）
         if (
@@ -323,18 +377,20 @@ async def query(
             and decision is not None
             and decision.status == ADMISSION_QUEUED
         ):
-            yield _sse({
+            yield _sse(await _emit({
                 "type": "admission",
                 "status": ADMISSION_QUEUED,
                 "position": decision.queue_position,
-            })
+            }))
             decision = await admission_controller.wait_for_admit(request_id)
         if decision is not None and decision.status == ADMISSION_REJECTED:
-            yield _sse({
+            yield _sse(await _emit({
                 "type": "admission",
                 "status": ADMISSION_REJECTED,
                 "reason": decision.reason,
-            })
+            }))
+            # 任务终态：准入拒绝（没有执行就没有回答，error 字段存拒绝原因）。
+            await _task_finish("rejected", error=str(decision.reason or "ADMISSION_REJECTED"))
             # 统一清理：_states[rid] 拗留 ADMISSION_REJECTED 且 DB 行仍是 ADMISSION_QUEUED →
             # count(ADMISSION_ADMITTED+ADMISSION_QUEUED) 永久含该记录，容量泄漏，直到进程重启
             # recover_on_startup 才清。mark_completed 会 pop 内存状态并把 DB 行
@@ -342,14 +398,14 @@ async def query(
             await lease.release()
             return
         if decision is not None and decision.status == ADMISSION_ADMITTED:
-            yield _sse({
+            yield _sse(await _emit({
                 "type": "admission",
                 "status": ADMISSION_ADMITTED,
                 "position": decision.queue_position,
-            })
+            }))
         # Phase 2: coordination queue 前置事件
         if coord_decision is not None and coord_decision.decision_type == "queue":
-            yield _sse({"type": "coordination", "decision": "queue"})
+            yield _sse(await _emit({"type": "coordination", "decision": "queue"}))
             await coordinator.wait_for_turn(thread_id, request_id)
 
         # 观测（S2）：手写 request span 已退役——请求级 span 由 TracingMiddleware
@@ -388,7 +444,7 @@ async def query(
                                 is_rag_route = True
                             if event.type == "evidence" and int(event.payload.get("count") or 0) > 0:
                                 had_evidence = True
-                            yield _sse(event)
+                            yield _sse(await _emit(event))
                         if node == "synthesize" and payload.get("answer"):
                             final_answer = payload["answer"]
             else:
@@ -456,7 +512,7 @@ async def query(
                     if event.type == "evidence" and int(event.payload.get("count") or 0) > 0:
                         had_evidence = True
                     if sse:
-                        yield _sse(sse)
+                        yield _sse(await _emit(sse))
                     if event.type == "answer":
                         final_answer = event.payload.get("text", "")
                     elif event.type == "status":
@@ -484,7 +540,7 @@ async def query(
             # 与 cache_hit/done 同族，不进 StreamEventType，避免大 payload 走 SSE 契约）。
             rich = to_rich_answer(final_answer, sink)
             if rich is not None:
-                yield _sse({"type": "rich", "rich": rich.model_dump(mode="json")})
+                yield _sse(await _emit({"type": "rich", "rich": rich.model_dump(mode="json")}))
             # 写侧同样不许把"嵌入器可用"当写入前提：q_embedding=None 时后端会自行派生，
             # 派生不成也只是退成"写 L1、不写 L2"。留在条件里会让嵌入器故障期间
             # 一个键都不写，恢复后缓存永远是冷的。
@@ -532,23 +588,34 @@ async def query(
                     question=req.query, answer=final_answer,
                     llm=getattr(planner_runtime, "llm", None) if planner_runtime is not None else None,
                 )
-            yield _sse({"type": "done", "thread_id": thread_id, "answer": final_answer,
-                           "tokens_used": request_usage["pre"] + request_usage["main"]})
+            # 任务终态：正常完成（答案预览截 200 字落 task_runs，供任务列表回显）。
+            await _task_finish("completed", answer_preview=final_answer)
+            yield _sse(await _emit({"type": "done", "thread_id": thread_id, "answer": final_answer,
+                           "tokens_used": request_usage["pre"] + request_usage["main"]}))
         except Exception as exc:
             logger.exception("query stream failed: thread_id=%s", thread_id)
             _stream_failed = True
             # 流已开、状态码已发，无法交由 install_error_handlers 兜底，
             # 故在帧层面脱敏：异常全貌已在上一行落服务端日志。
-            yield _sse(
+            _masked = mask_exception_for_client(exc)
+            yield _sse(await _emit(
                 stream_error_frame(
                     "INTERNAL_ERROR",
-                    mask_exception_for_client(exc),
+                    _masked,
                     get_request_id() or request_id,
                 )
-            )
-            yield _sse({"type": "done", "thread_id": thread_id, "answer": "",
-                           "tokens_used": request_usage["pre"] + request_usage["main"]})
+            ))
+            # 任务终态：失败（error 字段存**脱敏后**文本——observability API 会把它
+            # 回显给 admin，未脱敏异常原文只能进服务端日志）。
+            await _task_finish("failed", error=_masked)
+            yield _sse(await _emit({"type": "done", "thread_id": thread_id, "answer": "",
+                           "tokens_used": request_usage["pre"] + request_usage["main"]}))
         finally:
+            # 兜底终态：generator 被客户端断开/取消（GeneratorExit/CancelledError 不进
+            # except Exception）时，任务必须落 failed 而不是永远停在 running。
+            # 与 status_store 的 finally 写终态同一取舍：尽力而为 + WARNING，不阻断清理链。
+            if not _task_finished:
+                await _task_finish("failed", error="流异常终止（客户端中断或未到达终态）")
             reset_sink(sink_token)
             # V3 Phase 2: Scheduler complete + ExecutionStatus → SUCCEEDED/FAILED
             # P0-1（方案 B）：complete 现带终态 status（COMPLETED/FAILED），槽位真实释放。
@@ -608,7 +675,11 @@ async def query(
                 headers={"Retry-After": "5"},
             )
 
-    return StreamingResponse(_stream(), media_type="text/event-stream")
+    return StreamingResponse(
+        _stream(),
+        media_type="text/event-stream",
+        headers={"X-Trace-Id": request_id},
+    )
 
 
 async def _resolve_images(context: dict, tenant: str) -> list[str]:

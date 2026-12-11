@@ -17,12 +17,13 @@ import Answer from './Answer.vue'
 import MarkdownText from './MarkdownText.vue'
 import { storeToRefs } from 'pinia'
 import { useConversationsStore } from '../stores/conversations.ts'
+import type { TaskRunInfo } from '../api/tasks.ts'
 const conversationsStore = useConversationsStore()
-const { chatHistory, conversationsNotice } = storeToRefs(conversationsStore)
+const { chatHistory, conversationsNotice, sessionTasks } = storeToRefs(conversationsStore)
 
 import { useSessionStore } from '../stores/session'
 const sessionStore = useSessionStore()
-const { answerText, busy, hasRound, question } = storeToRefs(sessionStore)
+const { answerText, busy, hasRound, question, authRole } = storeToRefs(sessionStore)
 const { useExample } = sessionStore
 
 
@@ -30,6 +31,43 @@ const { useExample } = sessionStore
 const turns = computed(() =>
   chatHistory.value.filter((m) => m.role === 'user' || m.role === 'assistant'),
 )
+
+/** 「查看过程」仅 admin 可见（服务端 /tasks* 还有 require_feature 硬闸，这里只是 UX）。 */
+const canInspect = computed(() => authRole.value === 'admin')
+
+/** 历史气泡 ↔ 任务配对（任务级可观测性，migration 034）。
+ *  锚点 = user 消息原文前 200 字 == task.question_preview（服务端写入时同源截断），
+ *  两侧按时间顺序消费，相同问题问两次也不会串。对不上的轮次（该能力上线前的老轮、
+ *  服务端无记录）⇒ 无入口，不编造。 */
+const taskByAssistantIndex = computed(() => {
+  const map = new Map<number, TaskRunInfo>()
+  const tasks = [...sessionTasks.value].sort((a, b) =>
+    (a.started_at ?? '').localeCompare(b.started_at ?? ''))
+  let ti = 0
+  let pending: TaskRunInfo | null = null
+  turns.value.forEach((m, i) => {
+    if (m.role === 'user') {
+      const candidate: TaskRunInfo | undefined = tasks[ti]
+      pending = candidate !== undefined && m.content.slice(0, 200) === candidate.question_preview
+        ? candidate
+        : null
+      if (pending !== null) ti += 1
+      return
+    }
+    if (m.role === 'assistant' && pending !== null) {
+      const bound: TaskRunInfo = pending
+      map.set(i, bound)
+      pending = null
+    }
+  })
+  return map
+})
+
+/** 点「查看过程」：加载该任务的落库事件/依据并回放进右侧抽屉（抽屉随回放态自动打开）。 */
+function openProcess(i: number): void {
+  const task = taskByAssistantIndex.value.get(i)
+  if (task) void sessionStore.openTaskReplay(task.request_id)
+}
 
 /** 本轮 user 气泡：用提问时的快照文本，不直接绑 question（输入框会继续被编辑）。 */
 const currentQuestion = ref('')
@@ -80,7 +118,7 @@ watch([() => turns.value.length, answerText, busy], async () => {
         class="chat-stream__list"
       >
         <li
-          v-for="m in turns"
+          v-for="(m, i) in turns"
           :key="`${m.index}-${m.id ?? ''}`"
           class="msg"
           :class="m.role === 'user' ? 'msg--user' : 'msg--assistant'"
@@ -89,6 +127,15 @@ watch([() => turns.value.length, answerText, busy], async () => {
           <div class="msg__bubble msg__bubble--md">
             <MarkdownText :text="m.content" />
           </div>
+          <button
+            v-if="m.role === 'assistant' && canInspect && taskByAssistantIndex.has(i)"
+            type="button"
+            class="ry-btn ry-btn--text msg__process"
+            :aria-label="`查看这条回答的任务过程（依据与事件）`"
+            @click="openProcess(i)"
+          >
+            查看过程
+          </button>
         </li>
 
         <!-- 本轮：user 气泡 + assistant 气泡（Answer.vue 流式填内容） -->

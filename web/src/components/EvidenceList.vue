@@ -21,9 +21,12 @@ import { nextTick, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useSessionStore } from '../stores/session'
 const sessionStore = useSessionStore()
-const { evidence, hasRound } = storeToRefs(sessionStore)
+// displayEvidence：回放历史任务时数据源切到服务端落库快照，实时轮仍是本轮 snap——
+// 数据源切换单一在本件（store），组件不判源。
+const { displayEvidence, hasRound, isReplaying, replayNote } = storeToRefs(sessionStore)
 
-/* R5a：联动态住在单轮作用域模块（不进全局 Pinia），由 Answer 的角标与这里共用。 */
+/* R5a：联动态住在单轮作用域模块（不进全局 Pinia），由 Answer 的角标与这里共用。
+ * 回放态下「来源步骤」仍定位回放时间线里的 evidence 行（同一 applyFrame 产物，对齐成立）。 */
 import { activeEvidenceIndex, isEvidenceExpanded, locateStep } from './answerLink.ts'
 const listRef = ref<HTMLElement | null>(null)
 
@@ -38,14 +41,54 @@ watch(activeEvidenceIndex, async (idx) => {
 <template>
   <div class="evidence">
     <p
-      v-if="!hasRound"
+      v-if="isReplaying && replayNote !== ''"
+      class="hint"
+    >
+      {{ replayNote }}
+    </p>
+
+    <p
+      v-else-if="isReplaying && displayEvidence.length === 0"
+      class="hint"
+    >
+      该任务的服务端记录里没有可展示的依据片段。
+    </p>
+
+    <ul
+      v-else-if="isReplaying"
+      ref="listRef"
+      class="ev-list"
+    >
+      <li
+        v-for="(row, i) in displayEvidence"
+        :key="i"
+        class="ev-row"
+        :class="{ 'ev-row--pulse': activeEvidenceIndex === i }"
+      >
+        <span class="ev__name">{{ row.node }}</span>
+        <span class="num">{{ row.count }}</span>
+        <p class="ev__body">
+          {{ row.preview }}
+        </p>
+        <button
+          type="button"
+          class="ry-btn ry-btn--text ev__locate"
+          @click="locateStep(i)"
+        >
+          来源步骤
+        </button>
+      </li>
+    </ul>
+
+    <p
+      v-else-if="!hasRound"
       class="hint"
     >
       还没提问，这一轮没有依据。
     </p>
 
     <p
-      v-else-if="evidence.length === 0"
+      v-else-if="displayEvidence.length === 0"
       class="hint"
     >
       这一轮服务端没有给出可展示的依据片段。
@@ -55,7 +98,7 @@ watch(activeEvidenceIndex, async (idx) => {
       v-else-if="!isEvidenceExpanded"
       class="hint ev-collapsed"
     >
-      已收集 {{ evidence.length }} 条证据（点开查看片段）。
+      已收集 {{ displayEvidence.length }} 条证据（点开查看片段）。
     </p>
 
     <ul
@@ -64,7 +107,7 @@ watch(activeEvidenceIndex, async (idx) => {
       class="ev-list"
     >
       <li
-        v-for="(row, i) in evidence"
+        v-for="(row, i) in displayEvidence"
         :key="i"
         class="ev-row"
         :class="{ 'ev-row--pulse': activeEvidenceIndex === i }"

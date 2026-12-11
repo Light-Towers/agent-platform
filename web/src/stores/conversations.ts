@@ -21,6 +21,7 @@ import {
   type ChatHistoryItem,
   type SessionInfo,
 } from '../api/sessions.ts'
+import { listSessionTasks, type TaskRunInfo } from '../api/tasks.ts'
 import { useSessionStore } from './session.ts'
 
 
@@ -30,12 +31,31 @@ const currentId = ref<string>('')
 const history = ref<ChatHistoryItem[]>([])
 const loading = ref(false)
 const notice = ref('')
+/** 当前会话的任务列表（任务级可观测性，migration 034）。
+ *  历史 assistant 气泡「查看过程」入口的数据源；加载失败降级为无入口（console.warn
+ *  留痕、不上屏——它不拦对话主链路，而「上屏的话只来自服务端信封」纪律禁止自造文案）。 */
+const taskList = ref<TaskRunInfo[]>([])
 
 const sessionList = computed<readonly SessionInfo[]>(() => sessions.value)
 const activeSessionId = computed(() => currentId.value)
 const chatHistory = computed<readonly ChatHistoryItem[]>(() => history.value)
 const conversationsBusy = computed(() => loading.value)
 const conversationsNotice = computed(() => notice.value)
+const sessionTasks = computed<readonly TaskRunInfo[]>(() => taskList.value)
+
+/** 拉取当前会话的任务列表（admin-only 端点；viewer/失败 ⇒ 空列表 = 无入口）。 */
+async function loadTasks(): Promise<void> {
+  if (!currentId.value) {
+    taskList.value = []
+    return
+  }
+  try {
+    taskList.value = await listSessionTasks(useSessionStore().authToken, currentId.value)
+  } catch (err) {
+    console.warn('任务列表加载失败（历史过程回放入口不可用，不影响对话）', err)
+    taskList.value = []
+  }
+}
 
 /** 拉取会话列表；若当前选中已不在列表（被删/越权）则清掉。 */
 async function loadSessions(): Promise<void> {
@@ -76,12 +96,13 @@ async function newSession(): Promise<void> {
   }
 }
 
-/** 切换会话：更新选中态并回填该会话的历史消息。 */
+/** 切换会话：更新选中态并回填该会话的历史消息与任务列表（任务列表失败不拦切换）。 */
 async function selectSession(id: string): Promise<void> {
   if (id === currentId.value && history.value.length) return
   useSessionStore().resetRound()
   currentId.value = id
   await loadHistory()
+  await loadTasks()
 }
 
 /** 手动改会话标题；成功用服务端返回值回填（拿到 title_source=manual），失败给出提示。 */
@@ -134,16 +155,20 @@ async function loadHistory(): Promise<void> {
 }
 
 /** R3：提问入口收口到会话目录 —— App.vue 不再中转 currentSessionId。
- * 没有当前会话时先自动建一个，确保每轮问答都归属某个会话窗口；随后直接调会话层的 ask。 */
+ * 没有当前会话时先自动建一个，确保每轮问答都归属某个会话窗口；随后直接调会话层的 ask。
+ * 问答结束后刷新任务列表（fire-and-forget：本轮任务已落库，历史气泡「查看过程」
+ * 入口因此立刻可用，不必等下次切换会话）。 */
 async function askCurrent(fetchImpl?: typeof fetch): Promise<void> {
   if (!currentId.value) await newSession()
   await useSessionStore().ask(fetchImpl, currentId.value || undefined)
+  void loadTasks()
 }
 
 /** 登出/换账号时清空会话态（当前 id 也清，避免把上一人的选中态带给下一人）。 */
 function clearConversations(): void {
   sessions.value = []
   history.value = []
+  taskList.value = []
   notice.value = ''
   currentId.value = ''
 }
@@ -154,12 +179,14 @@ function clearConversations(): void {
     chatHistory,
     conversationsBusy,
     conversationsNotice,
+    sessionTasks,
     loadSessions,
     newSession,
     selectSession,
     renameSession,
     removeSession,
     loadHistory,
+    loadTasks,
     clearConversations,
     askCurrent,
   }

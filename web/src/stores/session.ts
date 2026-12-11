@@ -60,8 +60,9 @@ import {
   type Credentials,
 } from '../api/auth.ts'
 import { announceToken, onSharedToken, requestToken } from '../api/tabSync.ts'
+import { fetchTaskObservability, type TaskRunInfo } from '../api/tasks.ts'
 import { streamQuery, type StreamQueryOptions } from '../api/sse.ts'
-import { initialState, pushBanner, type StreamSnapshot, type Terminal, type TimelineEntry } from './sseReducer.ts'
+import { applyFrame, initialState, pushBanner, type StreamSnapshot, type Terminal, type TimelineEntry } from './sseReducer.ts'
 
 /** 终态三值的类型从本件再转一次：组件读的是本件的 `terminal`，不该为了拿一个类型
  *  而去 import 传输层（那条边会把 PR-2 的组件绑回 sse.ts 的形状上）。同一条理由也适用于
@@ -93,6 +94,23 @@ const pendingImages = ref<string[]>([])
 const snap = ref<StreamSnapshot>(initialState())
 const bannerList = ref<string[]>([])
 const foldedCount = ref(0)
+
+/* ---- 任务级可观测性（回放态）----
+ * 实时轮的数据住在 `snap`（易失：ask 开头/resetRound 即清）；历史任务的过程住在
+ * 服务端（migration 034：task_runs/task_events/task_evidence）。`replay` 非 null =
+ * 正在查看历史任务，两个过程面板（EvidenceList/Timeline）的数据源由 display* computed
+ * 切到 `replay.snap`。回放重建**不走第二套渲染逻辑**：把服务端落库的帧 payload 逐帧
+ * 重喂给与实时同一条 `applyFrame` 归约器——依据进表门（count>0 且 preview 非空）与
+ * 时间线形状因此与实时完全一致，不存在"回放另拼一份文案"的实现漂移。 */
+interface ReplayState {
+  task: TaskRunInfo
+  snap: StreamSnapshot
+  loading: boolean
+  error: '' | 'forbidden' | 'missing' | 'failed'
+}
+const replay = ref<ReplayState | null>(null)
+/** 本轮（最近一次 ask）的任务 ID。回答完成后任务已落库，"答完即回放"与历史入口都靠它。 */
+const currentTaskId = ref('')
 
 /* ---- 登录态（PR-2b）----
  * `authToken` 是内存位（页面每次读都从这一份走），`sessionStorage` 只是「刷新后还能捡回来」
@@ -156,6 +174,43 @@ const busy = computed(() => streaming.value)
 const hasRound = computed(() => ranOnce.value)
 const banners = computed<readonly string[]>(() => bannerList.value)
 const dropped = computed(() => foldedCount.value)
+
+/* ---- 回放态的只读视图（两个过程面板读 display*，不各自判源）----
+ * 回放态显示历史任务快照，实时态显示本轮 snap——组件只认 display*，数据源切换只在此一处。 */
+const isReplaying = computed(() => replay.value !== null)
+const replayTask = computed<TaskRunInfo | null>(() => replay.value?.task ?? null)
+const replayLoading = computed(() => replay.value?.loading === true)
+const replayError = computed(() => replay.value?.error ?? '')
+/** 回放态下面板的状态行文案（loading/无权/无留存/失败四支单一实现，两组件共用）。 */
+const replayNote = computed(() => {
+  const state = replay.value
+  if (state === null) return ''
+  if (state.loading) return '正在加载该任务的过程…'
+  switch (state.error) {
+    case 'forbidden':
+      return '当前账号无权查看该任务的过程（查看过程仅管理员）。'
+    case 'missing':
+      return '该任务没有留存过程数据（可能产生于本能力上线前，或服务端未记录到帧）。'
+    case 'failed':
+      return '任务过程回放加载失败，请稍后重试。'
+    default:
+      return ''
+  }
+})
+const displayTimeline = computed<readonly TimelineEntry[]>(() =>
+  replay.value ? replay.value.snap.timeline : snap.value.timeline)
+const displayEvidence = computed(() =>
+  replay.value ? replay.value.snap.evidence : snap.value.evidence)
+const displayTerminal = computed<Terminal>(() => {
+  if (replay.value === null) return snap.value.terminal
+  const status = replay.value.task.status
+  if (status === 'completed') return 'completed'
+  if (status === 'failed' || status === 'rejected') return 'failed'
+  return 'open'  // running/未知：按未完成渲染，不猜终态
+})
+const displayRequestId = computed(() =>
+  replay.value ? replay.value.task.request_id : snap.value.requestId)
+const displayEventCount = computed(() => displayTimeline.value.length)
 
 /** 提交按钮的可用性。只看两态：正在流、输入为空。 */
 const canSubmit = computed(() => !streaming.value && question.value.trim() !== '')
@@ -262,6 +317,9 @@ async function ask(fetchImpl?: typeof fetch, sessionId?: string): Promise<void> 
     activeController = null
     streaming.value = false
     pendingImages.value = []  // 图片是一次性的，发完即清（避免下一轮误带）
+    // 本轮任务 ID：request_id 来自 X-Trace-Id 响应头（服务端落库键）。答完后
+    // "查看本任务过程"与提交后的自动回放都以它锚定；拿不到（旧后端/异常早退）保持空。
+    currentTaskId.value = snap.value.requestId
   }
 }
 
@@ -283,11 +341,47 @@ function clearBanners(): void {
 }
 
 /** 切换会话时清掉本轮快照：那轮对话已从服务端 /history 回填成消息，本轮气泡不能再挂着
- * 造成重复显示。只重置"本轮"三态（答案/事件/徽标+hasRound），不动登录态、提示、问题输入。 */
+ *  造成重复显示。只重置"本轮"三态（答案/事件/徽标+hasRound），不动登录态、提示、问题输入。 */
 function resetRound(): void {
   snap.value = initialState()
   ranOnce.value = false
   promoted = 0
+}
+
+/* ---- 任务过程回放动作 ---- */
+
+/** 打开一个历史任务的过程回放：拉服务端落库帧，逐帧重喂 applyFrame 重建快照。 */
+async function openTaskReplay(taskId: string, fetchImpl?: typeof fetch): Promise<void> {
+  if (taskId === '') return
+  const emptyTask: TaskRunInfo = {
+    request_id: taskId, thread_id: '', session_id: '', status: '',
+    question_preview: '', answer_preview: '', error: '',
+    started_at: null, finished_at: null,
+  }
+  replay.value = { task: emptyTask, snap: initialState(), loading: true, error: '' }
+  const result = await fetchTaskObservability(authToken.value, taskId, fetchImpl)
+  // 回放途中人可能已切走（再次点击/关闭）：只有仍是本任务时才落值，防旧响应盖新视图。
+  if (replay.value === null || replay.value.task.request_id !== taskId) return
+  if (result.kind === 'ok') {
+    let rebuilt = initialState()
+    rebuilt = { ...rebuilt, requestId: result.task.request_id, threadId: result.task.thread_id }
+    for (const ev of result.events) {
+      rebuilt = applyFrame(rebuilt, ev.event, JSON.stringify(ev.payload))
+    }
+    replay.value = { task: result.task, snap: rebuilt, loading: false, error: '' }
+    return
+  }
+  replay.value = {
+    task: replay.value.task,
+    snap: initialState(),
+    loading: false,
+    error: result.kind === 'failed' ? 'failed' : result.kind,
+  }
+}
+
+/** 关闭回放：面板数据源切回实时本轮快照。 */
+function closeTaskReplay(): void {
+  replay.value = null
 }
 
 /** 空态那个示例按钮：只填输入框，不直接发请求 —— 发不发由人按提交决定。 */
@@ -542,5 +636,18 @@ async function signOut(fetchImpl?: typeof fetch): Promise<void> {
     submitCredentials,
     resumeSession,
     signOut,
+    currentTaskId,
+    isReplaying,
+    replayTask,
+    replayLoading,
+    replayError,
+    replayNote,
+    displayTimeline,
+    displayEvidence,
+    displayTerminal,
+    displayRequestId,
+    displayEventCount,
+    openTaskReplay,
+    closeTaskReplay,
   }
 })

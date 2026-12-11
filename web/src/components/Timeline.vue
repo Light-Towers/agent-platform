@@ -17,11 +17,16 @@ import { computed, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useSessionStore } from '../stores/session'
 const sessionStore = useSessionStore()
-const { busy, eventCount, hasRound, terminal, timeline } = storeToRefs(sessionStore)
+// display*：回放历史任务时数据源切到服务端落库快照，实时轮仍是本轮 snap——组件不判源。
+const {
+  busy, displayEventCount, hasRound, displayTerminal, displayTimeline,
+  isReplaying, replayNote,
+} = storeToRefs(sessionStore)
 
 import { iconPathOf, rowClassOf } from './icons'
 
-/* R5a 渐进折叠：流式期展开；正常完成后延迟 300ms 收敛为摘要；手动操作优先；失败保持展开。 */
+/* R5a 渐进折叠：流式期展开；正常完成后延迟 300ms 收敛为摘要；手动操作优先；失败保持展开。
+ * 回放态恒展开（加载中/无权/无留存/失败这些空态文案也被折叠就没人看得见了）。 */
 import { activeEvidenceIndex, forceTimelineOpen } from './answerLink.ts'
 const emit = defineEmits<{ stop: [] }>()
 const manualOpen = ref(false)
@@ -35,14 +40,16 @@ watch([busy, hasRound], ([streaming, ran]) => {
 })
 
 const expanded = computed(() =>
-  !collapsed.value || forceTimelineOpen.value || busy.value || terminal.value === 'failed')
+  isReplaying.value
+    ? true
+    : !collapsed.value || forceTimelineOpen.value || busy.value || displayTerminal.value === 'failed')
 
-/** 证据卡片反向溯源：第 n 条依据对应时间线里第 n 个 evidence 行。 */
+/** 证据卡片反向溯源：第 n 条依据对应时间线里第 n 个 evidence 行（回放快照同一形状，对齐成立）。 */
 const highlightedRow = computed(() => {
   if (activeEvidenceIndex.value === null) return -1
   let seen = 0
-  for (let i = 0; i < timeline.value.length; i += 1) {
-    if (timeline.value[i]?.event === 'evidence') {
+  for (let i = 0; i < displayTimeline.value.length; i += 1) {
+    if (displayTimeline.value[i]?.event === 'evidence') {
       if (seen === activeEvidenceIndex.value) return i
       seen += 1
     }
@@ -54,6 +61,7 @@ const highlightedRow = computed(() => {
 <template>
   <div class="tl-wrap">
     <button
+      v-if="!isReplaying"
       type="button"
       class="ry-btn tl-toggle"
       :aria-expanded="expanded"
@@ -71,10 +79,10 @@ const highlightedRow = computed(() => {
       停止生成
     </button>
     <p
-      v-if="collapsed && !expanded"
+      v-if="!isReplaying && collapsed && !expanded"
       class="hint tl-summary"
     >
-      本轮 {{ eventCount }} 个过程事件（已收敛；展开可看明细）
+      本轮 {{ displayEventCount }} 个过程事件（已收敛；展开可看明细）
     </p>
 
     <div
@@ -84,14 +92,28 @@ const highlightedRow = computed(() => {
       :class="{ open: expanded }"
     >
       <p
-        v-if="!hasRound && eventCount === 0"
+        v-if="isReplaying && replayNote !== ''"
+        class="hint col-hint"
+      >
+        {{ replayNote }}
+      </p>
+
+      <p
+        v-else-if="isReplaying && displayEventCount === 0"
+        class="hint col-hint"
+      >
+        该任务没有留存任何事件帧。
+      </p>
+
+      <p
+        v-else-if="!isReplaying && !hasRound && displayEventCount === 0"
         class="hint col-hint"
       >
         还没有事件。提问后这里会按类型逐条出现过程事件。
       </p>
 
       <div
-        v-for="(row, i) in timeline"
+        v-for="(row, i) in displayTimeline"
         :key="i"
         class="ev"
         :class="[rowClassOf(row), { 'ev--pulse': i === highlightedRow }]"
@@ -114,7 +136,7 @@ const highlightedRow = computed(() => {
       </template>
 
       <p
-        v-if="hasRound && eventCount === 0 && !busy"
+        v-if="!isReplaying && hasRound && displayEventCount === 0 && !busy"
         class="hint"
       >
         这一轮没有读到任何事件帧。
