@@ -892,21 +892,47 @@ a.ry-btn { text-decoration: none; }
   .kb-workspace__sidebar { position: static; }
 }
 
-/* ---- 主流 chat 三栏外壳（2026-11-16 重构）----
- * 左 260px 会话侧栏 / 中弹性消息流+输入 / 右 300px 可核抽屉。
+
+/* ---- 气泡过程折叠卡（2026-12-11 过程内嵌化）----
+ * 每轮 assistant 气泡下方的过程卡：头部一行（状态/计数），点击就地展开
+ * 时间线与依据（对标 AI SDK message.parts 模式）；展开态手风琴互斥
+ * （同一时刻至多一张卡可见，与 store 单槽回放对齐）。 */
+.process-card {
+  margin-top: var(--sp-2);
+  border: 1px solid var(--border-decor);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  min-width: 0;
+}
+.process-card__head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  justify-content: flex-start;
+}
+.process-card__arrow { margin-inline-start: auto; }
+.process-card__body {
+  padding: var(--sp-2) var(--sp-3);
+  border-top: 1px solid var(--border-decor);
+  display: grid;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+/* ---- 主流 chat 两栏外壳（2026-12-11 过程内嵌化：右抽屉删除）----
+ * 左 260px 会话侧栏 / 中弹性消息流+输入；过程以折叠卡内嵌每轮气泡下方
+ * （对标 AI SDK/ChatGPT 的 message.parts 模式），不再占独立一栏。
  * 用 minmax(0, …) 与 min-width:0 防止长 token 顶破轨道（沿用 .grid 那条教训）。
- * 窄屏（<1280）抽屉落到消息流下方成普通 details，侧栏收窄；更窄（<900）侧栏改横排在上。 */
+ * 窄屏（<1280）侧栏收窄；更窄（<900）侧栏改横排在上。 */
 .chat-shell {
   display: grid;
-  grid-template-columns: 260px minmax(0, 1fr) 300px;
+  grid-template-columns: 260px minmax(0, 1fr);
   gap: var(--sp-3);
   align-items: stretch;
   margin-top: var(--sp-4);
   min-height: 0;
 }
-/* 过程抽屉未展开时第三列不渲染，grid 收成两列，避免右侧空出 300px。 */
-.chat-shell--no-inspector { grid-template-columns: 260px minmax(0, 1fr); }
-.chat-shell__inspect-toggle { padding-inline: var(--sp-3); }
 .chat-shell__sidebar {
   display: flex;
   flex-direction: column;
@@ -964,7 +990,6 @@ a.ry-btn { text-decoration: none; }
   min-width: 0;
   min-height: 0;
 }
-.chat-shell__trace { padding-inline: var(--sp-3); }
 .chat-shell__composer { margin: 0; padding: var(--sp-3); border-top: 1px solid var(--border-decor); }
 
 .chat-stream { display: flex; flex-direction: column; min-height: 0; }
@@ -1030,26 +1055,13 @@ a.ry-btn { text-decoration: none; }
 }
 
 /* 右栏：可核抽屉，两块 details 默认收起，展开看依据/时间线细节。 */
-.chat-shell__inspector {
-  display: grid;
-  gap: var(--sp-3);
-  align-content: start;
-  min-width: 0;
-  position: sticky;
-  top: var(--sp-3);
-}
-.chat-shell__inspector > details > summary { cursor: pointer; }
 @media (max-width: 1279px) {
   .chat-shell { grid-template-columns: 220px minmax(0, 1fr); }
-  .chat-shell--no-inspector { grid-template-columns: 220px minmax(0, 1fr); }
-  .chat-shell__inspector { grid-column: 1 / -1; grid-template-columns: 1fr 1fr; }
 }
 @media (max-width: 899px) {
   .chat-shell { grid-template-columns: 1fr; }
-  .chat-shell--no-inspector { grid-template-columns: 1fr; }
   .chat-shell__sidebar { position: static; }
   .session-list { max-height: 12rem; }
-  .chat-shell__inspector { grid-column: auto; grid-template-columns: 1fr; }
 }
 /* ============================================================================
  * 登录面容器（PR-2b 登录/建号一屏）—— 给登录面**自己的**骨架
@@ -1151,8 +1163,7 @@ a.ry-btn { text-decoration: none; }
   margin-block-end: var(--sp-3);
 }
 @media (min-width: 768px) and (max-width: 1100px) {
-  .chat-shell,
-  .chat-shell--no-inspector { grid-template-columns: minmax(0, 1fr); }
+  .chat-shell { grid-template-columns: minmax(0, 1fr); }
   .chat-shell__sidebar { display: none; }
 }
 

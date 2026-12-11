@@ -10,10 +10,6 @@ import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 
 import ChatStream from './ChatStream.vue'
-import { resetLink } from './answerLink.ts'
-import EvidenceList from './EvidenceList.vue'
-import Legend from './Legend.vue'
-import Timeline from './Timeline.vue'
 import { useConversationsStore } from '../stores/conversations.ts'
 import { useSessionStore } from '../stores/session.ts'
 import { listKnowledgeBases, type KbKnowledgeBase } from '../api/kb.ts'
@@ -41,15 +37,9 @@ const {
   loadHistory, loadSessions, newSession, removeSession, renameSession, selectSession, askCurrent,
 } = conversationsStore
 const {
-  authRole, authToken, busy, canSubmit, displayEvidence, displayEventCount,
-  isReplaying, replayTask, knowledgeScope, pendingImages, question, displayTerminal, traceNote, waiting,
+  authToken, busy, canSubmit, knowledgeScope, pendingImages, question, displayTerminal, waiting,
 } = storeToRefs(sessionStore)
-const { resetRound, abortCurrent, closeTaskReplay } = sessionStore
-/** 退出回放也复位单轮联动：否则旧高亮 / 旧强制展开会带到下一轮实时过程。 */
-function onCloseReplay(): void {
-  resetLink()
-  closeTaskReplay()
-}
+const { resetRound } = sessionStore
 import { applyCredentialHeaders } from '../api/auth.ts'
 import { extractImageFiles } from '../utils/clipboard.ts'
 
@@ -106,26 +96,6 @@ async function onPasteImage(event: ClipboardEvent): Promise<void> {
   for (const file of files) await uploadImageFile(file)
 }
 
-/** 「查看过程」开关：仅 admin 可见，判据用服务端回读的角色码。
- *  显隐是 UX——服务端 /tasks* 端点另有 require_feature("observability.view") 硬闸。 */
-const canInspect = computed(() => authRole.value === 'admin')
-const showInspector = ref(false)
-
-/** 回放历史任务过程时抽屉自动打开（历史气泡「查看过程」/提交后的自动回放共用一条路径）。 */
-watch(isReplaying, (replaying) => {
-  if (replaying) showInspector.value = true
-})
-
-/** 任务状态 → 屏上文案（与 Answer.vue 的 TERM_LABEL 同一思路：终态用人话）。 */
-const TASK_STATUS_LABEL: Record<string, string> = {
-  running: '进行中', completed: '已完成', failed: '已失败', rejected: '已拒绝',
-}
-const replayStatusLabel = computed(() => {
-  const status = replayTask.value?.status ?? ''
-  if (status !== '') return TASK_STATUS_LABEL[status] ?? status
-  return replayTask.value?.error ? '加载失败' : ''
-})
-
 /* 知识范围清单：本视图的局部 UI 态。拉取失败不拦提问，只退化成「全部知识库」一项。 */
 const knowledgeBases = ref<readonly KbKnowledgeBase[]>([])
 const knowledgeBasesNotice = ref('')
@@ -174,8 +144,8 @@ async function submit(): Promise<void> {
   if (activeSessionId.value && route.params.sessionId !== activeSessionId.value) {
     await router.replace({ name: 'chat', params: { sessionId: activeSessionId.value } })
   }
-  // 交互纪律（对标 LangSmith / Langfuse）：过程查看**全部点击驱动**——答完不自动跳
-  // 回放；要看本轮就在消息流里点该轮气泡的「查看过程」。抽屉随点击自动打开。
+  // 交互纪律（对标 AI SDK message.parts 模式）：过程**内嵌每轮气泡下方的折叠卡**，
+  // 全部点击驱动、无自动跳转；答完要看过程就点消息流里该轮的「过程」卡。
 }
 
 const editingId = ref<string>('')
@@ -197,10 +167,7 @@ async function commitRename(id: string): Promise<void> {
 </script>
 
 <template>
-  <div
-    class="chat-shell"
-    :class="{ 'chat-shell--no-inspector': !showInspector }"
-  >
+  <div class="chat-shell">
     <!-- 左：会话目录 -->
     <aside class="chat-shell__sidebar ry-card">
       <div class="chat-shell__side-head">
@@ -296,25 +263,6 @@ async function commitRename(id: string): Promise<void> {
     <!-- 中：消息流 + 提交区 -->
     <section class="chat-shell__main ry-card">
       <ChatStream />
-      <div
-        v-if="canInspect"
-        class="chat-shell__inspect-toggle"
-      >
-        <button
-          type="button"
-          class="ry-btn ry-btn--text"
-          :aria-expanded="showInspector"
-          @click="showInspector = !showInspector"
-        >
-          {{ showInspector ? '收起过程（依据/事件/图例）' : '查看过程（依据/事件/图例 · 仅管理员）' }}
-        </button>
-      </div>
-      <p
-        v-if="showInspector && (busy || displayEventCount > 0)"
-        class="hint chat-shell__trace"
-      >
-        {{ traceNote }}
-      </p>
       <form
         class="composer chat-shell__composer"
         @submit.prevent="submit"
@@ -406,62 +354,5 @@ async function commitRename(id: string): Promise<void> {
         </p>
       </form>
     </section>
-
-    <!-- 右：可核对抽屉（回放历史任务时数据源由 store 的 display* 切到服务端落库快照） -->
-    <aside
-      v-if="showInspector"
-      class="chat-shell__inspector"
-    >
-      <div
-        v-if="isReplaying && replayTask"
-        class="ry-card chat-shell__replay-head"
-      >
-        <p class="o-head-sm">
-          历史任务过程 · {{ replayStatusLabel }}
-        </p>
-        <p class="hint">
-          任务号 {{ replayTask.request_id }}<br>
-          <template v-if="replayTask.error !== ''">
-            失败原因：{{ replayTask.error }}<br>
-          </template>
-          <template v-if="replayTask.question_preview !== ''">
-            提问：{{ replayTask.question_preview }}
-          </template>
-        </p>
-        <button
-          type="button"
-          class="ry-btn ry-btn--text"
-          @click="onCloseReplay"
-        >
-          返回实时过程
-        </button>
-      </div>
-
-      <!-- 默认展开 + 标题区说明：这两个面板显示的就是当前/所选任务的依据与事件，
-           折叠状态下只有计数徽标会让人误以为没有内容（任务级可观测性验收 5）。 -->
-      <details
-        class="ry-card"
-        open
-      >
-        <summary>
-          <span class="o-head-sm">依据列表</span>
-          <span class="count-badge">{{ displayEvidence.length }}</span>
-          <span class="hint">当前 / 所选任务的依据与事件</span>
-        </summary>
-        <EvidenceList />
-      </details>
-      <details
-        class="ry-card"
-        open
-      >
-        <summary>
-          <span class="o-head-sm">事件时间线</span>
-          <span class="count-badge">{{ displayEventCount }}</span>
-          <span class="hint">当前 / 所选任务的事件过程</span>
-        </summary>
-        <Timeline @stop="abortCurrent" />
-      </details>
-    </aside>
   </div>
-  <Legend v-if="showInspector" />
 </template>
