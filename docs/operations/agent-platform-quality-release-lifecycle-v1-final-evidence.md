@@ -229,3 +229,19 @@ H-11 后不再有已知 P0～P3 证据写入旁路。P0～P3 正式收官。
 | 生产验证 | Pod Ready；`/health` 200；`/ui/` 200；OpenAPI 含 `/chat/upload-file` 与 `/chat/image/{ref:path}`；GIT_REV 回读 `b72c6be5` |
 
 部署结论：对话文件问答与历史附件回显已上线；生产服务与 migration 正常。
+
+## 14. 2026-12-12 部署提速与统一附件按钮
+
+| 项 | 结果 |
+|---|---|
+| 发布入口 | 新增 `scripts/deploy-recipe/deploy_once.sh`：preflight → build → distribute → rollout → verify 一体化，`flock` 禁止并发发布 |
+| preflight | 校验 git rev、磁盘、python 基础镜像 User/Size、registry、kubectl、已有构建/分发进程；实测 `0s` |
+| 增量模板 | 新增 `Dockerfile.delta.template`；用 `BUILD_GIT_REV` 避免底座 `ENV GIT_REV=<old>` 覆盖同名 ARG |
+| 业务提交 | `acf46d34` 图片/文档入口合并为单一「文件」按钮；`67d67256` 拖拽附件走统一分流；`689e6354` 增量镜像 GIT_REV 修复 |
+| 实际部署 rev | `689e6354fd1964d65f337b3f7fc9f54c56906089` |
+| 发布耗时 | 总计 `271s`：build `24s`、distribute `236s`、rollout `8s`、verify `3s` |
+| 对比 | 旧路径含重复分发/冷缓存/串行 SSH/无 preflight，通常 15～30 分钟；本次 4分31秒完成 |
+| 前端验证 | `/srv/agent-platform/web/dist/assets/index-CQRh8t5b.js` 含“文件或图片”；单一「文件」按钮接受图片 + pdf/docx/txt/md，拖拽走同一分流 |
+| 生产验证 | Pod Ready；GIT_REV 回读 `689e6354`；`/health` 200；`/ui/` 200；`/chat/upload-file` 与 `/chat/image/{ref:path}` 在 OpenAPI；migration 最新 35 |
+
+结论：发布入口已具备可复用的 fast path；同类纯前端/小范围增量发布已实测压缩到 5 分钟内。剩余最大耗时是本机 `docker save → ctr import`，后续若改用 BuildKit 直推 registry 还可继续压缩。
