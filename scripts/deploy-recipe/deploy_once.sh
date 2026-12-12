@@ -96,8 +96,12 @@ case "$MODE" in
     EMBEDDED_BASE=$(docker run --rm "$BASE_IMAGE" cat /srv/agent-platform/GIT_REV)
     [ "$EMBEDDED_BASE" = "$BASE_REV" ] || die "BASE_IMAGE rev=$EMBEDDED_BASE != BASE_REV=$BASE_REV"
     log "build incremental: $BASE_IMAGE -> $IMAGE elapsed=$(elapsed)"
+    # 增量底座自带 ENV GIT_REV=<old-rev>；用独立 BUILD_GIT_REV 避免 ENV 覆盖同名 ARG。
+    # 同时传 GIT_REV 保持与旧 Dockerfile.delta 模板兼容。
     docker build --network=host -f "$DELTA_DIR/Dockerfile.delta" \
-      --build-arg GIT_REV="$REV" -t "$IMAGE" "$DELTA_DIR"
+      --build-arg BUILD_GIT_REV="$REV" \
+      --build-arg GIT_REV="$REV" \
+      -t "$IMAGE" "$DELTA_DIR"
     ;;
   *)
     die "未知 MODE=$MODE（full|incremental）"

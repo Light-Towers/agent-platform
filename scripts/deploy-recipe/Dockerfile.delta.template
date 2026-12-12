@@ -1,0 +1,14 @@
+# deploy_once.sh incremental 模式模板。
+# 拷贝为 DELTA_DIR/Dockerfile.delta，BASE_IMAGE 由 deploy_once.sh 的 BASE_IMAGE 参数注入。
+FROM agent-platform:<base-rev>
+USER root
+
+# 只复制本次需要覆盖的文件；前端变更至少复制 web/dist/。
+COPY web/dist/ /srv/agent-platform/web/dist/
+
+ARG BUILD_GIT_REV=unknown
+ENV GIT_REV=${BUILD_GIT_REV}
+LABEL org.opencontainers.image.revision=${BUILD_GIT_REV}
+RUN printf '%s\n' "${BUILD_GIT_REV}" > /srv/agent-platform/GIT_REV
+
+USER appuser
