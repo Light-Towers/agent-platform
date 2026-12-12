@@ -25,7 +25,10 @@ import { storeToRefs } from 'pinia'
 import { useConversationsStore } from '../stores/conversations.ts'
 import type { ChatAttachment } from '../api/sessions.ts'
 import type { TaskRunInfo } from '../api/tasks.ts'
-const props = defineProps<{ currentAttachments?: readonly ChatAttachment[] }>()
+const props = defineProps<{
+  currentQuestion?: string
+  currentAttachments?: readonly ChatAttachment[]
+}>()
 const conversationsStore = useConversationsStore()
 const { chatHistory, conversationsNotice, sessionTasks, activeSessionId } = storeToRefs(conversationsStore)
 
@@ -70,6 +73,23 @@ const taskByAssistantIndex = computed(() => {
       const bound: TaskRunInfo = pending
       map.set(i, bound)
       pending = null
+    }
+  })
+  return map
+})
+
+/** 同一轮的历史附件跟着 user 消息走；过程卡引用它，避免“回答谈图片、过程说未见附件”。 */
+const attachmentsByAssistantIndex = computed(() => {
+  const map = new Map<number, readonly ChatAttachment[]>()
+  let pending: readonly ChatAttachment[] = []
+  turns.value.forEach((m, i) => {
+    if (m.role === 'user') {
+      pending = m.attachments ?? []
+      return
+    }
+    if (m.role === 'assistant' && pending.length > 0) {
+      map.set(i, pending)
+      pending = []
     }
   })
   return map
@@ -132,11 +152,8 @@ function taskStatusLabel(task: TaskRunInfo | undefined): string {
   return ''
 }
 
-/** 本轮 user 气泡：用提问时的快照文本，不直接绑 question（输入框会继续被编辑）。 */
-const currentQuestion = ref('')
-watch(hasRound, (round) => {
-  if (round) currentQuestion.value = question.value.trim()
-})
+/** 本轮 user 气泡：用提交时的显式快照，不直接绑输入框（发完即清，避免 watch 时序漂移）。 */
+const currentQuestion = computed(() => props.currentQuestion ?? question.value.trim())
 
 const scroller = ref<HTMLElement | null>(null)
 /** 新消息或答案文本增长时滚到底（chat 的预期行为）。 */
@@ -234,6 +251,7 @@ watch([() => turns.value.length, answerText, busy], async () => {
                     · 失败原因：{{ replayTask.error }}
                   </template>
                 </p>
+                <AttachmentChips :attachments="attachmentsByAssistantIndex.get(i) ?? []" />
                 <Timeline @stop="abortCurrent" />
                 <EvidenceList />
               </template>
@@ -287,6 +305,7 @@ watch([() => turns.value.length, answerText, busy], async () => {
                 >
                   {{ traceNote }}
                 </p>
+                <AttachmentChips :attachments="props.currentAttachments ?? []" />
                 <Timeline @stop="abortCurrent" />
                 <EvidenceList />
               </div>

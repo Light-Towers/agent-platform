@@ -146,6 +146,25 @@ class DeterministicPlanner(Planner):
                 return _plan_from_ctx(ctx, route="blocked", sub_query="", reason="被输入护栏拦截（injection）")
             question = guard["redacted_text"]
 
+        # 附件事实必须先于向量/启发式路由：LLM 只看到 route_query 文本，
+        # 旧实现会在带图提问里产出「当前未见图片附件」这种伪事实，而 _compose 实际用了图。
+        # 这里直接按用户上传事实给出可审计理由，正文证据仍由后续 RAG / 直接合成给出。
+        if ctx.images or getattr(ctx, "files", None):
+            bits: list[str] = []
+            if ctx.images:
+                bits.append(f"本轮附带 {len(ctx.images)} 张图片")
+            ctx_files = getattr(ctx, "files", None) or []
+            if ctx_files:
+                bits.append(f"本轮附带 {len(ctx_files)} 份文档")
+            route, reason = apply_kb_scope(
+                "direct", "；".join(bits) + "，作为模型输入参与作答", ctx.knowledge_id
+            )
+            return _plan_from_ctx(
+                ctx, route=route, sub_query=question, reason=reason,
+                mcp_server=ctx.mcp_server, mcp_tool=ctx.mcp_tool,
+                mcp_params=ctx.mcp_params, images=ctx.images, files=ctx_files,
+            )
+
         # 上下文压缩：多轮会话 token 超阈值时摘要旧消息（与 graph.route_node 同源，
         # 双链路收敛为统一 assembler 入口，行为兼容旧阈值语义）
         if settings.compaction_enabled and ctx.llm is not None:

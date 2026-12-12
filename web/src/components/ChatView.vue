@@ -48,6 +48,7 @@ import type { ChatAttachment } from '../api/sessions.ts'
  * 图片先 POST /chat/upload-image 存 PG，返回 ref 进 pendingImages，随 /query 发送。 */
 const imagePreview = ref<string[]>([])
 const fileUploadError = ref('')
+const submittedQuestion = ref('')
 const currentAttachments = ref<ChatAttachment[]>([])
 const imageUploadError = ref('')
 const IMAGE_MIME_TO_EXT: Record<string, string> = {
@@ -298,12 +299,16 @@ function removeImage(index: number): void {
 }
 
 async function submit(): Promise<void> {
-  // 本轮气泡的附件快照：ask() 发送后会清空 pending*，先留住这一轮用户看到的内容。
+  // 本轮气泡的快照：ask() 发送后输入框/附件都会被清，先留住用户这一刻看到的内容。
+  submittedQuestion.value = question.value.trim()
   currentAttachments.value = [
     ...pendingImages.value.map((ref) => ({ kind: 'image', ref, name: ref.split('/').pop() ?? '' })),
     ...pendingFiles.value.map((f) => ({ kind: 'file', ref: f.ref, name: f.name, mime: f.mime })),
   ]
   await askCurrent()
+  // 发完即清输入框；失败保留原文，否则「重试本轮」无内容可重发。
+  // 本轮 user 气泡已有 currentQuestion 快照，清输入框不会抹掉屏上问题。
+  if (displayTerminal.value === 'completed') question.value = ''
   for (const url of imagePreview.value) URL.revokeObjectURL(url)
   imagePreview.value = []
   imageUploadError.value = ''
@@ -432,7 +437,10 @@ async function commitRename(id: string): Promise<void> {
 
     <!-- 中：消息流 + 提交区 -->
     <section class="chat-shell__main ry-card">
-      <ChatStream :current-attachments="currentAttachments" />
+      <ChatStream
+        :current-question="submittedQuestion"
+        :current-attachments="currentAttachments"
+      />
       <form
         class="composer chat-shell__composer"
         :class="{ 'is-dragging': isDragging }"
