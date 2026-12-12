@@ -81,24 +81,27 @@ async function uploadImageFile(file: File): Promise<void> {
   }
 }
 
-/** 统一附件入口：图片走 /chat/upload-image，文档走 /chat/upload-file。
- *  用户只看到一个「文件」按钮；是否图片由 MIME + 扩展名共同判定，避免系统 MIME 缺失。 */
+/** 单个附件的统一分流：图片走 /chat/upload-image，文档走 /chat/upload-file。
+ *  是否图片由 MIME + 扩展名共同判定，避免系统 MIME 缺失。 */
+async function uploadAttachment(file: File): Promise<void> {
+  const ext = '.' + (file.name.split('.').pop() ?? '').toLowerCase()
+  const isImage = file.type.startsWith('image/')
+    || ['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(ext)
+  if (isImage) {
+    await uploadImageFile(file)
+    return
+  }
+  await uploadChatFile(file)
+}
+
+/** 统一附件入口：用户只看到一个「文件」按钮，图片和文档都从这里进入。 */
 async function onPickAttachment(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
   const files = Array.from(input.files ?? [])
   input.value = ''  // 允许重复选同一文件
   imageUploadError.value = ''
   fileUploadError.value = ''
-  for (const file of files) {
-    const ext = '.' + (file.name.split('.').pop() ?? '').toLowerCase()
-    const isImage = file.type.startsWith('image/')
-      || ['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(ext)
-    if (isImage) {
-      await uploadImageFile(file)
-      continue
-    }
-    await uploadChatFile(file)
-  }
+  for (const file of files) await uploadAttachment(file)
 }
 
 /** 对话文档上传：白名单与后端一致；最多 4 份，返回 ref 随 /query 发送。 */
@@ -220,7 +223,8 @@ async function onDropImage(event: DragEvent): Promise<void> {
   isDragging.value = false
   const files = Array.from(event.dataTransfer?.files ?? [])
   imageUploadError.value = ''
-  for (const file of files) await uploadImageFile(file)
+  fileUploadError.value = ''
+  for (const file of files) await uploadAttachment(file)
 }
 
 /** 单张移除待发图片：预览 URL 与上传 ref 必须同步摘除，否则会多发一张。 */
