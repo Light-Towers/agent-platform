@@ -333,6 +333,7 @@ class DeterministicPlanner(Planner):
                 images=images,
                 vl_llm=vl_llm,
                 files=files_list,
+                on_usage=runtime._on_llm_usage,
             )
             if settings.memory_enabled and runtime.pool is not None:
                 # P0-5：记忆沉淀是写效果；评测态下即使误注入 pool 也必须 Fail Closed。
@@ -437,6 +438,7 @@ class DeterministicPlanner(Planner):
         images: list[str] | None = None,
         vl_llm=None,
         files: list[dict[str, str]] | None = None,
+        on_usage=None,
     ) -> str:
         """答案合成：无 LLM 走模板拼装，有 LLM 走证据约束提示（与 graph._compose 同源）。
 
@@ -495,6 +497,14 @@ class DeterministicPlanner(Planner):
                     {"role": "user", "content": user_content},
                 ]
             )
+            # VL client 是裸 ChatOpenAI（不走 FallbackChatModel.on_usage），
+            # 必须在这里把响应 usage 显式记入当前 ExecutionContext，否则图片任务永远 0。
+            if on_usage is not None:
+                from agent_core.llm.fallback import FallbackChatModel
+
+                tokens = FallbackChatModel._extract_usage(raw)
+                if tokens > 0:
+                    on_usage(tokens, 0.0)
         else:
             raw = await llm.ainvoke(
                 [

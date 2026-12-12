@@ -351,6 +351,12 @@ console.log('§G 消费面：快照契约、依据列表、class 与图标映射
     g3usageN.timeline[0].text.includes('17 tokens') && g3usageN.timeline[0].text.includes('1 个能力步骤'),
     g3usageN.timeline[0].text)
 
+  const g3done = applyFrame(initialState(), 'done', JSON.stringify({
+    type: 'done', thread_id: 'g3', answer: 'ok', tokens_used: 42,
+  }))
+  check('G3b-2d done 帧展示请求级 token 合计（含早段与执行）',
+    g3done.timeline[0].text.includes('本次请求合计 42 tokens'), g3done.timeline[0].text)
+
   // G4–G6 两个纯映射：class 与图标不得拼出 CSS/表里不存在的名字。
   check('G4 kind=transport ⇒ ev--transport / transport 图标（客户端侧行，不伪装成后端事件）',
     rowClassOf({ event: 'transport', kind: 'transport', text: 'x' }) === 'ev--transport' &&

@@ -70,6 +70,31 @@ def test_plan_states_document_attachment_fact():
     assert plan.files == [{"name": "a.txt", "text": "content"}]
 
 
+def test_compose_reports_vl_usage():
+    """VL client 是裸 ChatOpenAI：合成后必须把 usage 显式记入执行计量。"""
+    planner = DeterministicPlanner()
+    vl_llm = _StubLLM()
+    vl_llm.calls  # 保持结构可读
+    usage = []
+
+    class _UsageResp:
+        content = "ok"
+        usage_metadata = {"input_tokens": 12, "output_tokens": 5, "total_tokens": 17}
+
+    async def _ainvoke(messages):
+        vl_llm.calls.append(messages)
+        return _UsageResp()
+
+    vl_llm.ainvoke = _ainvoke  # type: ignore[method-assign]
+    text = asyncio.run(planner._compose(
+        "这张图是什么", [], [], _StubLLM(),
+        images=["data:image/png;base64,AAAA"], vl_llm=vl_llm,
+        on_usage=lambda tokens, cost: usage.append((tokens, cost)),
+    ))
+    assert text == "ok"
+    assert usage == [(17, 0.0)]
+
+
 def test_compose_text_when_no_images():
     planner = DeterministicPlanner()
     text_llm = _StubLLM()

@@ -375,7 +375,14 @@ const EVENT_HANDLERS = {
     // 此时保留前面 `cache_hit` / `answer` 帧已落的答案，不得因"answer 缺席"清空已渲染内容。
     if (answer !== '') s.answer = answer
     s.terminal = 'completed'
-    s.timeline.push({ event: 'done', kind: 'event', text: '回答已定稿' })
+    const total = count(p, 'tokens_used')
+    s.timeline.push({
+      event: 'done',
+      kind: 'event',
+      text: total > 0
+        ? `回答已定稿；本次请求合计 ${total} tokens（含意图/改写与执行）。`
+        : '回答已定稿；本次请求未采集到 token 用量（不代表模型未调用）。',
+    })
   },
 } satisfies Record<StreamEventType, Handler>
 
