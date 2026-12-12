@@ -275,3 +275,19 @@ H-11 后不再有已知 P0～P3 证据写入旁路。P0～P3 正式收官。
 | 最终验证 | 本机浏览器链路：`/ui/` 200、JS 200、CSS 200；`cache-control: no-store`；Pod 内只剩 `index-CdZGomfv.css` 与 `index-CpI3TIQJ.js` 一对资源 |
 
 结论：前端打不开不是 API/网络问题，而是增量镜像静态资源层叠加导致的 HTML/JS hash 漂移；已修复生产，并把校验固化到发布入口。
+
+## 17. 2026-12-12 输入框残留与图片任务过程不一致修复
+
+| 项 | 结果 |
+|---|---|
+| 问题 1 | 提问完成后输入框仍保留上一问；原因是 `ask()` 只读 `question`，提交后没有清零 |
+| 修复 1 | `ChatView.submit()` 提交时先快照 `submittedQuestion` 与附件；成功后清空输入框，失败保留原文以支持「重试本轮」；`ChatStream` 用显式 prop 渲染本轮 user 气泡，不再依赖 watch 时序 |
+| 问题 2 | 图片任务的过程事件写着「当前未见图片附件」，但回答基于图片；生产 `task_events` 实锤路由理由来自纯文本决策，`ctx.images` 没进入 route 判断 |
+| 修复 2 | `DeterministicPlanner.plan()` 在附件存在时先产出可审计事实：`本轮附带 N 张图片 / 本轮附带 N 份文档，作为模型输入参与作答`；带图任务不再让 LLM 臆测附件不存在 |
+| 过程卡 | 实时/历史过程卡都显示同一轮 `AttachmentChips`；依据列表为 0 时不再与图片回答互相矛盾 |
+| 测试 | 多模态路由新增 2 例（图片/文档事实），前端 6 项门禁全绿；确定性全量 `1381 passed / 40 skipped` |
+| 实际部署 rev | `d78ad84ebfad4ff45714654eae343a648c52729d` |
+| 发布耗时 | `268s`：build `48s`、distribute `183s`、rollout `35s`、verify `2s` |
+| 生产验证 | Pod Ready；GIT_REV 回读 `d78ad84`；`/ui/` 200、JS/CSS 200；`/health` 200；线上 Planner 实测 `route=direct`、`reason=本轮附带 1 张图片，作为模型输入参与作答` |
+
+结论：输入框生命周期已收口；图片/文档作为模型输入的事实进入可观测性和历史过程卡，任务过程与回答内容不再互相矛盾。
