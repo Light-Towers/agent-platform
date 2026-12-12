@@ -245,3 +245,19 @@ H-11 后不再有已知 P0～P3 证据写入旁路。P0～P3 正式收官。
 | 生产验证 | Pod Ready；GIT_REV 回读 `689e6354`；`/health` 200；`/ui/` 200；`/chat/upload-file` 与 `/chat/image/{ref:path}` 在 OpenAPI；migration 最新 35 |
 
 结论：发布入口已具备可复用的 fast path；同类纯前端/小范围增量发布已实测压缩到 5 分钟内。剩余最大耗时是本机 `docker save → ctr import`，后续若改用 BuildKit 直推 registry 还可继续压缩。
+
+## 15. 2026-12-12 上传类型/大小/TTL 边界收紧
+
+| 项 | 结果 |
+|---|---|
+| 问题 | 原实现虽有扩展名/大小判断，但是先无上限读入内存再判断；图片只信 Content-Type；文档只信文件名后缀；无 TTL 回收；前端无上传前预检 |
+| 后端 | 图片：Content-Type 白名单 + PNG/JPEG/WEBP/GIF 魔数一致；文档：扩展名白名单 + PDF/DOCX/TXT/MD 内容结构校验；两者均改为 `limit+1` 有界读取 |
+| 边界 | `session_id` 限 `[A-Za-z0-9_-]{1,128}`；文件名去路径/控字符并限 255；返回 MIME 由服务端规范化，不回显客户端声明 |
+| 前端 | 单一「文件」按钮接受图片/文档；按 5MB 图片、20MB 文档上限预检；MIME 伪装按扩展名归一化；无会话时先自动建会话；最多 4 图 + 4 文档 |
+| TTL | 新增 `CHAT_FILE_TTL_DAYS=7`；`chat_files.delete_expired()`；lifespan 启动与每日一次清理图片/文档附件，退出时取消任务 |
+| 测试 | 新增 `tests/api/test_chat_upload_guards.py` 覆盖类型伪装、超限有界读取、非法 session、文件名穿越、DOCX zip 结构、TTL；确定性全量 `1381 passed / 40 skipped` |
+| 实际部署 rev | `d9080b58f11dffb6155602f2ece3444eabc0d31b` |
+| 发布耗时 | `282s`：build `35s`、distribute `221s`、rollout `22s`、verify `4s` |
+| 生产验证 | Pod Ready；GIT_REV 回读 `d9080b58`；`/health` 200；`/ui/` 200；OpenAPI 路由齐；migration 35；线上 helper 实测 PNG→`png`、伪 PDF→`None`、`bad/id`→`SESSION_ID_INVALID` |
+
+结论：上传边界已从“前端提示 + 后端弱校验”升级为“前端预检 + 服务端权威校验 + TTL 回收”；生产已生效。
