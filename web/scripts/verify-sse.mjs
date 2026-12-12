@@ -418,7 +418,7 @@ console.log('§G 消费面：快照契约、依据列表、class 与图标映射
   check('G11e 可恢复操作文案明确写可恢复', revMsg[0].includes('可恢复') && !revMsg[0].includes('不可恢复'))
 
   // G12 粘贴图片提问：只挑 image/* 项，纯文本粘贴不干预（clipboard.ts）
-  const { extractImageFiles } = await import('../src/utils/clipboard.ts')
+  const { extractImageFiles, extractImageFromClipboardData } = await import('../src/utils/clipboard.ts')
   const fakeItem = (type, file) => ({ type, getAsFile: () => file })
   const pngFile = { name: 'p.png' }
   const mixed = [fakeItem('text/plain', null), fakeItem('image/png', pngFile), fakeItem('text/html', null)]
@@ -427,6 +427,22 @@ console.log('§G 消费面：快照契约、依据列表、class 与图标映射
   check('G12c clipboardData 缺失返回空数组', extractImageFiles(undefined).length === 0)
   const noFile = [fakeItem('image/png', null)]
   check('G12d getAsFile 为 null 的项被跳过', extractImageFiles(noFile).length === 0)
+
+  // G12e-h：网页/聊天工具复制图片（text/html 里的 data URI，无 image file item）的兜底。
+  const ONE_PX_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+  const htmlData = { getData: (t) => t === 'text/html' ? `<img src="data:image/png;base64,${ONE_PX_PNG}">` : '' }
+  const fromHtml = extractImageFromClipboardData(htmlData)
+  check('G12e HTML 里的 data:image 能补提为 File',
+    fromHtml !== null && fromHtml.type === 'image/png' && fromHtml.size > 0)
+  const uriData = { getData: (t) => t === 'text/uri-list' ? `data:image/png;base64,${ONE_PX_PNG}` : '' }
+  const fromUri = extractImageFromClipboardData(uriData)
+  check('G12f text/uri-list 的 data:image 能补提为 File', fromUri !== null && fromUri.type === 'image/png')
+  check('G12g 外域 URL 不拉取（边界：只认 data:）',
+    extractImageFromClipboardData({ getData: (t) => t === 'text/uri-list' ? 'https://evil.example/x.png' : '' }) === null)
+  check('G12h 空剪贴板返回 null', extractImageFromClipboardData(null) === null)
+  // 合成反证：喂一段无 data:image 的 HTML，必须判 null（否则兜底是空转）
+  check('G12i 无图 HTML 不得误判为有图（反证）',
+    extractImageFromClipboardData({ getData: (t) => t === 'text/html' ? '<b>plain</b>' : '' }) === null)
 }
 
 /* ---- §H 会话层：stores/session.ts 在 Node 里真驱动（不发网络）---- */
