@@ -154,6 +154,9 @@
   --ry-input-border: var(--n-500);
   --ry-input-focus: var(--ry-primary);
 
+  /* 对话输入卡片（对齐 Dify / Open WebUI 的圆角输入卡） */
+  --composer-max-h: 160px;       /* textarea 自增高封顶，超出内部滚动 */
+
   --ry-tag-success-bg: var(--green-tint);    --ry-tag-success-border: var(--green-600);
   --ry-tag-warning-bg: var(--amber-tint);    --ry-tag-warning-border: var(--amber-600);
   --ry-tag-danger-bg:  var(--red-tint);      --ry-tag-danger-border:  var(--red-600);

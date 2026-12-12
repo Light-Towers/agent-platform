@@ -247,18 +247,71 @@ a.ry-btn { text-decoration: none; }
 
 
 
-.composer { display: grid; gap: var(--sp-2); margin-top: var(--sp-3); }
+/* 对话输入卡片（Dify / Open WebUI 同构：圆角卡 + 自增高 textarea + 底部工具条） */
+.composer {
+  display: grid;
+  gap: var(--sp-2);
+  margin-top: var(--sp-3);
+  padding: var(--sp-3);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-1);
+}
+.composer.is-dragging { border-style: dashed; border-color: var(--ry-primary); }
 
-/* 提交钮与它那句理由并排，窄栏换行（两条都是文案，不靠 tooltip） */
-.composer__row { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-2); }
+/* 自增高输入：一行起，封顶后内部滚动（高度由 JS 按 scrollHeight 写，封顶走令牌） */
+.composer__input {
+  display: block;
+  width: 100%;
+  min-height: var(--sp-6);
+  max-height: var(--composer-max-h);
+  padding: var(--sp-2);
+  resize: none;
+  overflow-y: auto;
+  border: 0;
+  background: transparent;
+  color: var(--text-1);
+  font: inherit;
+  line-height: var(--lh-body);
+}
+.composer__input:focus { outline: none; }
+.composer__input::placeholder { color: var(--text-3); }
 
-/* 会话传图：待发送缩略图 + 文件选择（plan-image-qa-fullstack） */
+/* 底部工具条：左附件/知识范围，右发送；窄栏换行 */
+.composer__row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.composer__row .spacer { flex: 1 1 auto; }
+
+/* 图标按钮承载隐藏的原生 file input：不显示「未选择任何文件」文本 */
+.composer__attach { position: relative; display: inline-flex; align-items: center; }
+.composer__file {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+/* 会话传图：待发送缩略图（可单张移除）+ 拖拽提示 */
 .composer__images { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.composer__thumb-wrap { position: relative; display: inline-flex; }
 .composer__thumb {
   width: 56px; height: 56px; object-fit: cover; display: block;
   border: 1px solid var(--border-decor); border-radius: var(--radius-sm);
 }
-.composer__file { max-width: 180px; font-size: var(--fs-xs); }
+.composer__thumb-remove {
+  position: absolute;
+  top: 0;
+  right: 0;
+  min-width: 0;
+  padding: var(--sp-1);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface);
+  color: var(--text-1);
+  cursor: pointer;
+  line-height: var(--lh-tight);
+}
 
 /* 鉴权图片加载占位（AuthImage）：失败/加载中保持可见文字，不空着 */
 .rich-img-failed, .rich-img-loading {
@@ -990,7 +1043,8 @@ a.ry-btn { text-decoration: none; }
   min-width: 0;
   min-height: 0;
 }
-.chat-shell__composer { margin: 0; padding: var(--sp-3); border-top: 1px solid var(--border-decor); }
+/* 输入卡自带边框与内边距，这里只留外边距归零 */
+.chat-shell__composer { margin: 0; }
 
 .chat-stream { display: flex; flex-direction: column; min-height: 0; }
 .chat-stream__scroll {

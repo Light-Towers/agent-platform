@@ -5,7 +5,7 @@
  * 本件无 <style> 块，形状类落 base.css（理由见 ThemeToggle.vue 头注）。
  * ==========================================================================-->
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 
@@ -37,7 +37,7 @@ const {
   loadHistory, loadSessions, newSession, removeSession, renameSession, selectSession, askCurrent,
 } = conversationsStore
 const {
-  authToken, busy, canSubmit, knowledgeScope, pendingImages, question, displayTerminal, waiting,
+  authToken, busy, canSubmit, knowledgeScope, pendingImages, question, displayTerminal,
 } = storeToRefs(sessionStore)
 const { resetRound } = sessionStore
 import { applyCredentialHeaders } from '../api/auth.ts'
@@ -128,10 +128,47 @@ async function createSession(): Promise<void> {
 
 onMounted(() => { void refreshKnowledgeBases() })
 
-const submitHint = computed(() =>
-  waiting.value
-    ? '等待 done…（判定完成只看 done 帧，转圈不是完成信号）'
-    : canSubmit.value ? '' : '输入为空时不能提交')
+/* ---- 输入卡交互（对齐 Dify / Open WebUI）----
+ * textarea 自增高：一行起，按 scrollHeight 写高度，封顶走 --composer-max-h（CSS 内滚）。
+ * 用 textarea 而不是 contenteditable：本仓只做轻量对齐，不引 ProseMirror 那套编辑器。 */
+const inputRef = ref<HTMLTextAreaElement | null>(null)
+function autoResize(): void {
+  const el = inputRef.value
+  if (!el) return
+  el.style.height = 'auto'
+  el.style.height = `${el.scrollHeight}px`
+}
+
+/* 输入法组合态：中文选字时按 Enter 是「确认候选字」不是「发送」，必须吞掉。
+ * 原生 e.isComposing 覆盖主流浏览器；isComposing ref 兜 compositionstart/end 之间那一段。 */
+const isComposing = ref(false)
+function onComposingEnd(): void {
+  // Safari 的 compositionend 早于 keydown，延迟一拍再放行，避免按 Enter 选字误发。
+  setTimeout(() => { isComposing.value = false }, 50)
+}
+function onInputKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Enter') return
+  if (event.isComposing || isComposing.value) return
+  if (event.shiftKey) return  // Shift+Enter 换行，交给 textarea 默认行为
+  event.preventDefault()
+  void submit()
+}
+
+/* 拖拽上传：整个输入卡是投放区，图片走与选文件/粘贴相同的上传链路。 */
+const isDragging = ref(false)
+async function onDropImage(event: DragEvent): Promise<void> {
+  isDragging.value = false
+  const files = Array.from(event.dataTransfer?.files ?? [])
+  imageUploadError.value = ''
+  for (const file of files) await uploadImageFile(file)
+}
+
+/** 单张移除待发图片：预览 URL 与上传 ref 必须同步摘除，否则会多发一张。 */
+function removeImage(index: number): void {
+  URL.revokeObjectURL(imagePreview.value[index] ?? '')
+  imagePreview.value = imagePreview.value.filter((_, i) => i !== index)
+  pendingImages.value = pendingImages.value.filter((_, i) => i !== index)
+}
 
 async function submit(): Promise<void> {
   await askCurrent()
@@ -265,32 +302,56 @@ async function commitRename(id: string): Promise<void> {
       <ChatStream />
       <form
         class="composer chat-shell__composer"
+        :class="{ 'is-dragging': isDragging }"
         @submit.prevent="submit"
+        @dragover.prevent="isDragging = true"
+        @dragleave.prevent="isDragging = false"
+        @drop.prevent="onDropImage"
       >
-        <input
-          v-model="question"
-          class="ry-input"
-          type="text"
-          placeholder="输入问题，Enter 发送…（可直接粘贴图片）"
-          autocomplete="off"
-          aria-label="问题"
-          @paste="onPasteImage"
-        >
         <div
           v-if="imagePreview.length > 0"
           class="composer__images"
         >
-          <img
+          <span
             v-for="(src, i) in imagePreview"
             :key="src"
-            :src="src"
-            class="composer__thumb"
-            :alt="`待发送图片 ${i + 1}`"
+            class="composer__thumb-wrap"
           >
+            <img
+              :src="src"
+              class="composer__thumb"
+              :alt="`待发送图片 ${i + 1}`"
+            >
+            <button
+              type="button"
+              class="composer__thumb-remove"
+              :aria-label="`移除图片 ${i + 1}`"
+              @click="removeImage(i)"
+            >×</button>
+          </span>
           <span class="hint">本轮附带 {{ imagePreview.length }} 张图片</span>
         </div>
+        <textarea
+          ref="inputRef"
+          v-model="question"
+          class="composer__input"
+          rows="1"
+          placeholder="输入问题，Enter 发送，Shift+Enter 换行（可直接粘贴 / 拖入图片）"
+          aria-label="问题"
+          @input="autoResize"
+          @paste="onPasteImage"
+          @compositionstart="isComposing = true"
+          @compositionend="onComposingEnd"
+          @keydown="onInputKeydown"
+        />
         <div class="composer__row">
-          <label class="o-head-sm">
+          <span class="composer__attach">
+            <button
+              type="button"
+              class="ry-btn"
+              aria-label="上传图片提问"
+              title="上传图片"
+            >＋ 图片</button>
             <input
               type="file"
               accept="image/png,image/jpeg,image/webp,image/gif"
@@ -299,12 +360,7 @@ async function commitRename(id: string): Promise<void> {
               aria-label="上传图片提问"
               @change="onPickImage"
             >
-            图片
-          </label>
-          <span
-            v-if="imageUploadError !== ''"
-            class="hint"
-          >{{ imageUploadError }}</span>
+          </span>
           <label class="o-head-sm">
             知识范围
             <select
@@ -324,17 +380,11 @@ async function commitRename(id: string): Promise<void> {
               </option>
             </select>
           </label>
-          <button
-            type="submit"
-            class="ry-btn ry-btn--primary"
-            :aria-disabled="!canSubmit"
-          >
-            {{ busy ? '等待 done…' : '发送' }}
-          </button>
           <span
-            v-if="submitHint !== ''"
+            v-if="imageUploadError !== ''"
             class="hint"
-          >{{ submitHint }}</span>
+          >{{ imageUploadError }}</span>
+          <span class="spacer" />
           <button
             v-if="displayTerminal === 'failed' && !busy"
             type="button"
@@ -342,6 +392,13 @@ async function commitRename(id: string): Promise<void> {
             @click="submit"
           >
             重试本轮
+          </button>
+          <button
+            type="submit"
+            class="ry-btn ry-btn--primary"
+            :disabled="!canSubmit"
+          >
+            {{ busy ? '等待 done…' : '发送' }}
           </button>
         </div>
         <p
