@@ -212,3 +212,20 @@ H-11 后不再有已知 P0～P3 证据写入旁路。P0～P3 正式收官。
 | 交互形态 | 按用户拍板 + LangSmith/Langfuse 官方文档调研：过程查看全部点击驱动（历史气泡「查看过程（状态）」→ 右侧抽屉回放），无自动跳转 |
 
 教训两条入册：① 测试替身形状必须逐项对齐 psycopg3 真相源（协程 fetch、tuple Row 两次失真皆因此）；② 增量镜像的 FROM 基线必须是"上一次部署的增量镜像"，每次从 base 重打会静默丢层。
+
+## 13. 2026-12-12 对话文件问答 + 历史附件回显生产部署
+
+| 项 | 结果 |
+|---|---|
+| 业务提交 | `f0ddc31c`：粘贴图片 data URI 兜底；`3c18efeb`：网页/聊天工具复制图片粘贴修复；`b72c6be5`：对话文件问答 + 历史附件回显 |
+| 后端能力 | `POST /chat/upload-file` 白名单 pdf/docx/txt/md，20MB 上限 PG 存储；`GET /chat/image/{ref:path}` 历史缩略图；`/query` 抽文本注入 prompt、缓存键含 `fls` 文件指纹、历史写 `attachments` |
+| 前端能力 | 工具条「文件」按钮 + 待发文档 chip；`context.files` 随提问发送；历史与本轮 user 气泡统一 `AttachmentChips`；无引用角标也能展开证据片段 |
+| Migration | `035_chat_files.up/down.sql`；生产 `schema_migrations` 最新版本 `35`，`chat_files` 表在场 |
+| 实际部署 rev | `b72c6be5bdc011ecee79c6baf1cead7f2f92b116` |
+| 部署优化 | `distribute_registry_fast.sh` 并行分发；同 digest 跳过本机 import、每节点一次 SSH；生产分发覆盖 241/125/126 全部成功 |
+| 构建环境 | 241 上被误顶成 appuser 镜像的 `python:3.11-slim` 已恢复为干净 125MB 官方镜像；新镜像内 `pypdf` / `python-docx` 在位 |
+| 测试 | 确定性全量：`1369 passed / 40 skipped`；前端 6 项门禁全绿；API / 历史附件定向 16 passed |
+| 非回归失败 | 全量 pytest 中 5 个 `tests/skill_live_check` 因外部 `192.168.100.9` 超时失败，与本批代码无关 |
+| 生产验证 | Pod Ready；`/health` 200；`/ui/` 200；OpenAPI 含 `/chat/upload-file` 与 `/chat/image/{ref:path}`；GIT_REV 回读 `b72c6be5` |
+
+部署结论：对话文件问答与历史附件回显已上线；生产服务与 migration 正常。
