@@ -81,12 +81,24 @@ async function uploadImageFile(file: File): Promise<void> {
   }
 }
 
-async function onPickImage(event: Event): Promise<void> {
+/** 统一附件入口：图片走 /chat/upload-image，文档走 /chat/upload-file。
+ *  用户只看到一个「文件」按钮；是否图片由 MIME + 扩展名共同判定，避免系统 MIME 缺失。 */
+async function onPickAttachment(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
   const files = Array.from(input.files ?? [])
-  input.value = ''  // 允许重复选同一张
+  input.value = ''  // 允许重复选同一文件
   imageUploadError.value = ''
-  for (const file of files) await uploadImageFile(file)
+  fileUploadError.value = ''
+  for (const file of files) {
+    const ext = '.' + (file.name.split('.').pop() ?? '').toLowerCase()
+    const isImage = file.type.startsWith('image/')
+      || ['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(ext)
+    if (isImage) {
+      await uploadImageFile(file)
+      continue
+    }
+    await uploadChatFile(file)
+  }
 }
 
 /** 对话文档上传：白名单与后端一致；最多 4 份，返回 ref 随 /query 发送。 */
@@ -123,14 +135,6 @@ async function uploadChatFile(file: File): Promise<void> {
   } catch {
     fileUploadError.value = '文档上传失败（服务端不可达）'
   }
-}
-
-async function onPickFile(event: Event): Promise<void> {
-  const input = event.target as HTMLInputElement
-  const files = Array.from(input.files ?? [])
-  input.value = ''
-  fileUploadError.value = ''
-  for (const file of files) await uploadChatFile(file)
 }
 
 function removeFile(index: number): void {
@@ -417,7 +421,7 @@ async function commitRename(id: string): Promise<void> {
           v-model="question"
           class="composer__input"
           rows="1"
-          placeholder="输入问题，Enter 发送，Shift+Enter 换行（可直接粘贴 / 拖入图片）"
+          placeholder="输入问题，Enter 发送，Shift+Enter 换行（可粘贴图片或点「文件」上传图片/文档）"
           aria-label="问题"
           @input="autoResize"
           @paste="onPasteImage"
@@ -430,32 +434,16 @@ async function commitRename(id: string): Promise<void> {
             <button
               type="button"
               class="ry-btn"
-              aria-label="上传图片提问"
-              title="上传图片"
-            >＋ 图片</button>
-            <input
-              type="file"
-              accept="image/png,image/jpeg,image/webp,image/gif"
-              multiple
-              class="composer__file"
-              aria-label="上传图片提问"
-              @change="onPickImage"
-            >
-          </span>
-          <span class="composer__attach">
-            <button
-              type="button"
-              class="ry-btn"
-              aria-label="上传文档提问"
-              title="上传 pdf/docx/txt/md 文档"
+              aria-label="上传文件或图片提问"
+              title="上传图片或 pdf/docx/txt/md 文档"
             >＋ 文件</button>
             <input
               type="file"
-              accept=".pdf,.docx,.txt,.md,.markdown"
+              accept="image/png,image/jpeg,image/webp,image/gif,.pdf,.docx,.txt,.md,.markdown"
               multiple
               class="composer__file"
-              aria-label="上传文档提问"
-              @change="onPickFile"
+              aria-label="上传文件或图片提问"
+              @change="onPickAttachment"
             >
           </span>
           <label class="o-head-sm">
