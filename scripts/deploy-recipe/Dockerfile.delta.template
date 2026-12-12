@@ -4,6 +4,8 @@ FROM agent-platform:<base-rev>
 USER root
 
 # 只复制本次需要覆盖的文件；前端变更至少复制 web/dist/。
+# 必须先删旧 dist：Docker COPY 是叠加，旧 hash 文件残留会掩盖 HTML/JS 版本漂移。
+RUN rm -rf /srv/agent-platform/web/dist
 COPY web/dist/ /srv/agent-platform/web/dist/
 
 ARG BUILD_GIT_REV=unknown

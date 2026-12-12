@@ -261,3 +261,17 @@ H-11 后不再有已知 P0～P3 证据写入旁路。P0～P3 正式收官。
 | 生产验证 | Pod Ready；GIT_REV 回读 `d9080b58`；`/health` 200；`/ui/` 200；OpenAPI 路由齐；migration 35；线上 helper 实测 PNG→`png`、伪 PDF→`None`、`bad/id`→`SESSION_ID_INVALID` |
 
 结论：上传边界已从“前端提示 + 后端弱校验”升级为“前端预检 + 服务端权威校验 + TTL 回收”；生产已生效。
+
+## 16. 2026-12-12 前端静态资源漂移事故修复
+
+| 项 | 结果 |
+|---|---|
+| 现象 | 浏览器打开 `/ui/` 白屏 / JS 404；服务端 `/health` 与 `/ui/` 均返回 200，容易误判为服务正常 |
+| 根因 | 增量镜像用 `COPY web/dist/` 叠加到旧 dist：旧 hash JS 文件残留，且某次构建中 `index.html` 引用了未随层进入镜像的新 hash JS（`index-CpI3TIQJ.js`）|
+| 快速定位 | 浏览器链路返回 `ui=200`，但 `assets/index-CpI3TIQJ.js` 返回 404；Pod 内 index 引用 CpI3，assets 目录只有旧 CQRh8 / DdED9tKK |
+| 修复镜像 | 以被污染的 `agent-platform:dev` 为底座，`RUN rm -rf /srv/agent-platform/web/dist` 后重新 `COPY dist/`，镜像 ID `b3151a4209c7` |
+| 发布 | 并行分发到 241/125 后 rollout；新 Pod `agent-platform-ff4cd4f98-qf9pk` Ready；GIT_REV 仍为 `d9080b58`（同一业务版本，修复静态层） |
+| 防复发 | `Dockerfile.delta.template` 增加 `RUN rm -rf .../web/dist`；`deploy_once.sh` 发布前校验 HTML 引用的所有 assets 在镜像内真实存在，缺失即中止 |
+| 最终验证 | 本机浏览器链路：`/ui/` 200、JS 200、CSS 200；`cache-control: no-store`；Pod 内只剩 `index-CdZGomfv.css` 与 `index-CpI3TIQJ.js` 一对资源 |
+
+结论：前端打不开不是 API/网络问题，而是增量镜像静态资源层叠加导致的 HTML/JS hash 漂移；已修复生产，并把校验固化到发布入口。

@@ -110,6 +110,28 @@ esac
 
 EMBEDDED=$(docker run --rm "$IMAGE" cat /srv/agent-platform/GIT_REV)
 [ "$EMBEDDED" = "$REV" ] || die "镜像 GIT_REV=$EMBEDDED != $REV"
+
+# 前端 HTML 引用的 hash 资源必须真实存在。Docker COPY 是叠加语义，旧 dist 残留
+# 会制造「index.html 是新版、JS 仍是旧版」，浏览器因此白屏/404；发布前硬闸拦住。
+log "check web assets elapsed=$(elapsed)"
+docker run --rm -i "$IMAGE" python - <<'PY'
+import pathlib
+import re
+import sys
+
+dist = pathlib.Path("/srv/agent-platform/web/dist")
+index = dist / "index.html"
+if not index.exists():
+    print("web dist missing: index.html", file=sys.stderr)
+    raise SystemExit(1)
+html = index.read_text(encoding="utf-8")
+refs = sorted(set(re.findall(r"assets/([^\" ]+)", html)))
+missing = [ref for ref in refs if not (dist / "assets" / ref).exists()]
+print("web refs:", refs)
+print("web missing:", missing)
+raise SystemExit(1 if not refs or missing else 0)
+PY
+
 log "build OK elapsed=$(elapsed)"
 
 # ---------- distribute ----------
