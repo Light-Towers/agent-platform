@@ -329,6 +329,28 @@ console.log('§G 消费面：快照契约、依据列表、class 与图标映射
     !g3.timeline.some((t) => t.text.includes(CANARY)) && g3.timeline[0].text.includes('片段见依据列表'),
     g3.timeline[0].text)
 
+  // G3b-2 status 双语义：意图帧不得被误译成 token 用量；0 不得冒充真实消耗。
+  const g3intent = applyFrame(initialState(), 'status', JSON.stringify({
+    type: 'status', phase: 'intent', intent: 'direct', rewrite_changed: false, rewrite_len: 0,
+  }))
+  check('G3b-2a 意图状态显示意图与改写情况，不显示 tokens',
+    g3intent.timeline[0].text.includes('意图识别') && g3intent.timeline[0].text.includes('direct') &&
+    !g3intent.timeline[0].text.includes('tokens'), g3intent.timeline[0].text)
+
+  const g3usage0 = applyFrame(initialState(), 'status', JSON.stringify({
+    type: 'status', phase: 'usage', tokens_used: 0, steps: [],
+  }))
+  check('G3b-2b token 未采集时明说未采集，不显示「0 tokens」',
+    g3usage0.timeline[0].text.includes('未采集到') && !g3usage0.timeline[0].text.includes('0 tokens'),
+    g3usage0.timeline[0].text)
+
+  const g3usageN = applyFrame(initialState(), 'status', JSON.stringify({
+    type: 'status', phase: 'usage', tokens_used: 17, steps: [{ name: 'rag' }],
+  }))
+  check('G3b-2c 有真实 token 时才显示数值，并带能力步骤数',
+    g3usageN.timeline[0].text.includes('17 tokens') && g3usageN.timeline[0].text.includes('1 个能力步骤'),
+    g3usageN.timeline[0].text)
+
   // G4–G6 两个纯映射：class 与图标不得拼出 CSS/表里不存在的名字。
   check('G4 kind=transport ⇒ ev--transport / transport 图标（客户端侧行，不伪装成后端事件）',
     rowClassOf({ event: 'transport', kind: 'transport', text: 'x' }) === 'ev--transport' &&

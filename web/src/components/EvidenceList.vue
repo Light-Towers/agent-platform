@@ -16,9 +16,12 @@
  *   `base.css`。
  * ==========================================================================-->
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
+import type { ChatAttachment } from '../api/sessions.ts'
 import { useSessionStore } from '../stores/session'
+const props = defineProps<{ attachments?: readonly ChatAttachment[] }>()
+const attachmentCount = computed(() => props.attachments?.length ?? 0)
 const sessionStore = useSessionStore()
 // displayEvidence：回放历史任务时数据源切到服务端落库快照，实时轮仍是本轮 snap——
 // 数据源切换单一在本件（store），组件不判源。
@@ -50,7 +53,9 @@ watch(activeEvidenceIndex, async (idx) => {
       v-else-if="isReplaying && displayEvidence.length === 0"
       class="hint"
     >
-      该任务的服务端记录里没有可展示的依据片段。
+      该任务没有检索到可展示的依据片段<template v-if="attachmentCount > 0">
+        ；本轮附带 {{ attachmentCount }} 个文件/图片，已作为模型输入参与作答（见上方附件）
+      </template>。
     </p>
 
     <ul
@@ -90,7 +95,9 @@ watch(activeEvidenceIndex, async (idx) => {
       v-else-if="displayEvidence.length === 0"
       class="hint"
     >
-      这一轮服务端没有给出可展示的依据片段。
+      这一轮没有检索到可展示的依据片段<template v-if="attachmentCount > 0">
+        ；本轮附带 {{ attachmentCount }} 个文件/图片，已作为模型输入参与作答（见上方附件）
+      </template>。
     </p>
 
     <button

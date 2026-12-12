@@ -234,6 +234,7 @@ class DeterministicPlanner(Planner):
         # review P2-7：只发标签与长度/变更标志，不发改写全文（缩小隐私出站面）。
         if plan.intent or plan.rewritten_query:
             yield StreamEvent(type="status", payload={
+                "phase": "intent",
                 "intent": plan.intent,
                 "rewrite_changed": bool(plan.rewritten_query and plan.rewritten_query != plan.question),
                 "rewrite_len": len(plan.rewritten_query),
@@ -341,7 +342,7 @@ class DeterministicPlanner(Planner):
                     facts = await extract_memory_facts(runtime.llm, question, answer)
                 await remember(runtime.pool, workspace_id, f"Q: {question}\nA: {answer}", facts=facts, tenant_id=plan.tenant_id)
                 await maybe_consolidate(runtime.pool, workspace_id, tenant_id=plan.tenant_id)
-            yield StreamEvent(type="status", payload=self._status_payload(runtime))
+            yield StreamEvent(type="status", payload={"phase": "usage", **self._status_payload(runtime)})
             yield StreamEvent(type="answer", payload={"text": answer})
 
     @staticmethod

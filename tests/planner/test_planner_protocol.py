@@ -215,6 +215,8 @@ async def test_execute_emits_route_evidence_status_answer():
     ev_ev = events[1]
     assert ev_ev.payload["count"] == 2
     assert ev_ev.payload["preview"] == "搜索证据一"
+    # status 必须自报阶段：前端据此把意图帧与 token 统计帧翻成不同人话。
+    assert events[2].payload["phase"] == "usage"
     answer_ev = events[3]
     assert "（无 LLM 模式）" in answer_ev.payload["text"]
     assert "搜索证据一" in answer_ev.payload["text"]
@@ -232,6 +234,7 @@ async def test_status_event_does_not_leak_rewritten_query(monkeypatch):
     status_events = [e for e in events if e.type == "status"]
     # 第一个 status 是意图/改写事件（execute 开头），不应含改写全文
     first = status_events[0]
+    assert first.payload["phase"] == "intent"
     assert first.payload["intent"] == "rag_knowledge"
     assert first.payload["rewrite_changed"] is True
     assert "知识图谱那篇文档的图片" not in str(first.payload)

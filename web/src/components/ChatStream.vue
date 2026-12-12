@@ -253,7 +253,7 @@ watch([() => turns.value.length, answerText, busy], async () => {
                 </p>
                 <AttachmentChips :attachments="attachmentsByAssistantIndex.get(i) ?? []" />
                 <Timeline @stop="abortCurrent" />
-                <EvidenceList />
+                <EvidenceList :attachments="attachmentsByAssistantIndex.get(i) ?? []" />
               </template>
             </div>
           </div>
@@ -307,7 +307,7 @@ watch([() => turns.value.length, answerText, busy], async () => {
                 </p>
                 <AttachmentChips :attachments="props.currentAttachments ?? []" />
                 <Timeline @stop="abortCurrent" />
-                <EvidenceList />
+                <EvidenceList :attachments="props.currentAttachments ?? []" />
               </div>
             </div>
           </li>

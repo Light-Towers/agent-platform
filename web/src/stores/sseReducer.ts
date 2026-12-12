@@ -316,9 +316,20 @@ const EVENT_HANDLERS = {
     s.timeline.push({ event: 'memory', kind: 'event', text: `召回记忆 ${Array.isArray(p.notes) ? p.notes.length : 0} 条` })
   },
   status: (s, p) => {
-    // 只报用量一项：payload 里另有 snapshot / cost_used，两者都不是一行时间线该承接的东西
-    // （snapshot 展开属 PR-2，金额属 §6 的成本面板射程）。不 dump 未知形状。
-    s.timeline.push({ event: 'status', kind: 'event', text: `模型用量：${count(p, 'tokens_used')} tokens` })
+    // status 有两种真实阶段：意图识别（intent/rewrite_*）与执行统计（tokens_used/steps）。
+    // 旧实现把两者都翻成「模型用量」，连没有 token 字段的意图帧也显示 0 tokens。
+    let text = '执行状态：未给出明细'
+    if (p.phase === 'intent' || 'intent' in p) {
+      const intent = orNone(p, 'intent')
+      const rewritten = p.rewrite_changed === true ? '已改写' : '未改写'
+      text = `意图识别：${intent}；问题${rewritten}`
+    } else if ('tokens_used' in p || 'steps' in p) {
+      const tokens = count(p, 'tokens_used')
+      const steps = Array.isArray(p.steps) ? p.steps.length : 0
+      const usage = tokens > 0 ? `模型用量 ${tokens} tokens` : 'token 用量未采集到（不代表模型未调用）'
+      text = `执行统计：${steps} 个能力步骤；${usage}`
+    }
+    s.timeline.push({ event: 'status', kind: 'event', text })
   },
   replan: (s, p) => {
     s.timeline.push({ event: 'replan', kind: 'event', text: `推翻前判：${orNone(p, 'from_route')} → ${orNone(p, 'to_route')} ${orNone(p, 'reason')}` })
