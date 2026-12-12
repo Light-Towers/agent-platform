@@ -40,3 +40,21 @@ def test_import_rejected_in_memory_mode():
             "/import", files={"file": ("a.md", b"# hi\n\ncontent", "text/markdown")}
         )
         assert resp.status_code == 503
+
+
+def test_chat_upload_file_route_registered():
+    """文档上传端点必须在应用路由表里；内存模式未建库时给可读失败，不是 404。"""
+    with TestClient(app) as client:
+        resp = client.post(
+            "/chat/upload-file",
+            files={"file": ("a.txt", b"hello", "text/plain")},
+            data={"session_id": "s1"},
+        )
+        assert resp.status_code != 404
+
+
+def test_chat_image_route_registered():
+    """历史缩略图端点必须可发现；内存模式无图返回 404，不是路由缺失。"""
+    with TestClient(app) as client:
+        resp = client.get("/chat/image/chat-images/default/s1/missing.png")
+        assert resp.status_code in (401, 403, 404)

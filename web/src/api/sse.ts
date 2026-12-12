@@ -61,6 +61,11 @@ export interface StreamQueryOptions {
    */
   readonly images?: readonly string[]
   /**
+   * 会话上传文档的不透明引用；服务端按 ref 取字节、抽文本进 prompt。
+   * 元素可为 ref 字符串或带 name/mime 的对象，与后端 _resolve_files 契约同形。
+   */
+  readonly files?: readonly { ref: string; name?: string; mime?: string }[]
+  /**
    * 登录令牌（PR-2b，方案 D-a/D-i）。非空 ⇒ 本请求带 `Authorization: Bearer`；
    * 空 ⇒ 不发入口凭据头（生产现网后端会回 401）。
    * 装配规则不在这里写，在 `auth.ts` 的 `applyCredentialHeaders`。
@@ -99,9 +104,12 @@ export async function streamQuery(opts: StreamQueryOptions): Promise<StreamSnaps
     if (opts.sessionId !== undefined) body.session_id = opts.sessionId
     if (opts.tenantId !== undefined) body.tenant_id = opts.tenantId
     if (opts.knowledgeId !== undefined && opts.knowledgeId !== '') body.knowledge_id = opts.knowledgeId
-    if (opts.images !== undefined && opts.images.length > 0) {
-      body.context = { images: [...opts.images] }
+    const context: Payload = {}
+    if (opts.images !== undefined && opts.images.length > 0) context.images = [...opts.images]
+    if (opts.files !== undefined && opts.files.length > 0) {
+      context.files = opts.files.map((f) => ({ ref: f.ref, name: f.name ?? '', mime: f.mime ?? '' }))
     }
+    if (Object.keys(context).length > 0) body.context = context
     const doFetch = opts.fetchImpl ?? globalThis.fetch
     // `signal` 单独条件赋值：`RequestInit.signal` 在 exactOptionalPropertyTypes 下接
     // `AbortSignal | null`，把 `AbortSignal | undefined` 直接摊进对象字面量会当场红。

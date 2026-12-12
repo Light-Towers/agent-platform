@@ -112,6 +112,7 @@ def _plan_from_ctx(ctx: PlannerContext, **kw: Any) -> "Plan":
         last_snapshot=ctx.last_snapshot,
         intent=ctx.intent,
         rewritten_query=ctx.rewritten_query,
+        files=list(getattr(ctx, "files", []) or []),
     )
     base.update(kw)
     return Plan(**base)
@@ -207,6 +208,7 @@ class DeterministicPlanner(Planner):
         question = plan.question or plan.sub_query or ""
         workspace_id = plan.workspace_id
         images = list(plan.images)  # 会话传图：重规划时回填，避免丢失（plan-image-qa-fullstack）
+        files_list = list(plan.files)  # 会话文档：重规划时回填，避免丢失
 
         yield StreamEvent(type="route", payload={"capability": plan.route, "reason": plan.reason})
         # 层次2：意图/改写作为 status 事件带出（复用既有 type，零前端门禁变更）
@@ -266,6 +268,7 @@ class DeterministicPlanner(Planner):
                             messages=[],
                             llm=runtime.llm,
                             images=images,
+                            files=list(plan.files),
                             intent=plan.intent,              # P3-9: re-plan 继承意图/改写，观测连续
                             rewritten_query=plan.rewritten_query,
                             # P0-5：re-plan 不得丢副作用策略（评测态降级成生产态即 Fail Closed 失效）
@@ -309,6 +312,7 @@ class DeterministicPlanner(Planner):
                 snapshot=plan.last_snapshot,
                 images=images,
                 vl_llm=vl_llm,
+                files=list(plan.files),
             )
             if settings.memory_enabled and runtime.pool is not None:
                 # P0-5：记忆沉淀是写效果；评测态下即使误注入 pool 也必须 Fail Closed。
@@ -412,6 +416,7 @@ class DeterministicPlanner(Planner):
         snapshot: dict[str, Any] | None = None,
         images: list[str] | None = None,
         vl_llm=None,
+        files: list[dict[str, str]] | None = None,
     ) -> str:
         """答案合成：无 LLM 走模板拼装，有 LLM 走证据约束提示（与 graph._compose 同源）。
 
@@ -444,6 +449,15 @@ class DeterministicPlanner(Planner):
             blocks.append("## 对话上下文\n" + context_text)
         if snapshot_text:
             blocks.append("## 任务状态\n" + snapshot_text)
+        if files:
+            file_blocks = []
+            for f in files:
+                name = (f.get("name") or "文件").strip()
+                text = (f.get("text") or "").strip()
+                if text:
+                    file_blocks.append(f"### {name}\n{text}")
+            if file_blocks:
+                blocks.append("## 附带文件内容\n" + "\n\n".join(file_blocks))
         blocks.append(f"## 问题\n{question}")
         blocks_text = "\n\n".join(blocks)
         # 会话传图（plan-image-qa-fullstack）：有图 + VL 客户端 ⇒ 用多模态 message；

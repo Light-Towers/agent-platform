@@ -131,8 +131,10 @@ export async function fetchImageBlob(
   token: string,
   fetchImpl: typeof fetch = globalThis.fetch,
 ): Promise<{ ok: true; blob: Blob } | { ok: false }> {
-  if (!isSafeImageUrl(url)) return { ok: false }
-  const proxyUrl = toProxyImageUrl(url)
+  // 会话内已上传图片的回放路径（相对 URL + Bearer）：放行，fetch 相对路径用当前 origin。
+  const chatImage = url.startsWith('/chat/image/')
+  if (!chatImage && !isSafeImageUrl(url)) return { ok: false }
+  const proxyUrl = chatImage ? url : toProxyImageUrl(url)
   const init: RequestInit = {}
   if (token !== '') {
     init.headers = { Authorization: `Bearer ${token}` }

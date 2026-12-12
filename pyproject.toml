@@ -28,6 +28,8 @@ dependencies = [
     "sqlglot>=30.24.0", 
     "anyio>=4.15.1",  # Dependabot: AnyIO TLSStream IDNA 2003 / process-pool 阻塞（critical+medium，first_patched 4.14.2；现下界已高于修复版）
     "minio>=7.2.20",  # 图片代理端点（plan-image-qa-fullstack）：私有桶取字节流式回前端
+    "pypdf>=6.21.2",  # 对话上传 PDF 当场抽文本问答；知识库 PDF 路径亦可复用
+    "python-docx>=1.1",  # 对话上传 docx 当场抽文本问答
 ]
 
 [project.optional-dependencies]

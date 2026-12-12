@@ -219,6 +219,15 @@ class RevertResponse(BaseModel):
     reverted_at: str
 
 
+class HistoryAttachment(BaseModel):
+    """用户随消息附带的附件元数据（图片/文件），供历史气泡回显。"""
+
+    kind: str  # 'image' | 'file'
+    ref: str   # 不透明引用，走 /chat/upload-image 或 /chat/upload-file 产生；读取服务端断言租户
+    name: str = ""
+    mime: str = ""
+
+
 # 优化 I：精确回忆——按 thread_id 回溯历史对话原文
 class HistoryItem(BaseModel):
     index: int
@@ -226,6 +235,7 @@ class HistoryItem(BaseModel):
     content: str
     id: str | None = None
     created_at: str | None = None
+    attachments: list[HistoryAttachment] = []
 
 
 class HistoryResponse(BaseModel):

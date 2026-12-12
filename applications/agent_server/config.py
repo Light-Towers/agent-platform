@@ -60,6 +60,7 @@ class Settings(BaseLLMSettings):
     image_qa_force_deterministic: bool = True  # 带图请求强制走 deterministic（graph 路径不支持图）
     # 会话上传图片存 PG bytea（chat_images 表）；单张上限字节数 + 保留天数（TTL 清理）
     chat_image_max_bytes: int = 5 * 1024 * 1024
+    chat_file_max_bytes: int = 20 * 1024 * 1024   # 对话文档上传单文件大小上限（PDF/docx/txt/md）
     chat_image_ttl_days: int = 7
 
     # Embedding 补充字段
