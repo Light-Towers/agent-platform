@@ -37,15 +37,18 @@ const {
   loadHistory, loadSessions, newSession, removeSession, renameSession, selectSession, askCurrent,
 } = conversationsStore
 const {
-  authToken, busy, canSubmit, knowledgeScope, pendingImages, question, displayTerminal,
+  authToken, busy, canSubmit, knowledgeScope, pendingImages, pendingFiles, question, displayTerminal,
 } = storeToRefs(sessionStore)
 const { resetRound } = sessionStore
 import { applyCredentialHeaders } from '../api/auth.ts'
 import { extractImageFiles, extractImageFromClipboardData } from '../utils/clipboard.ts'
+import type { ChatAttachment } from '../api/sessions.ts'
 
 /* 会话传图（plan-image-qa-fullstack）：本地预览 + 上传后的不透明 ref。
  * 图片先 POST /chat/upload-image 存 PG，返回 ref 进 pendingImages，随 /query 发送。 */
 const imagePreview = ref<string[]>([])
+const fileUploadError = ref('')
+const currentAttachments = ref<ChatAttachment[]>([])
 const imageUploadError = ref('')
 /** 单张图片上传（P3 单一实现）：选文件与粘贴两条入口共用同一套校验/上传/预览。 */
 async function uploadImageFile(file: File): Promise<void> {
@@ -84,6 +87,54 @@ async function onPickImage(event: Event): Promise<void> {
   input.value = ''  // 允许重复选同一张
   imageUploadError.value = ''
   for (const file of files) await uploadImageFile(file)
+}
+
+/** 对话文档上传：白名单与后端一致；最多 4 份，返回 ref 随 /query 发送。 */
+async function uploadChatFile(file: File): Promise<void> {
+  const ext = '.' + (file.name.split('.').pop() ?? '').toLowerCase()
+  if (!['.pdf', '.docx', '.txt', '.md', '.markdown'].includes(ext)) {
+    fileUploadError.value = '仅支持 pdf / docx / txt / md 文档'
+    return
+  }
+  if (pendingFiles.value.length >= 4) {
+    fileUploadError.value = '最多 4 份文档'
+    return
+  }
+  const form = new FormData()
+  form.append('file', file)
+  form.append('session_id', activeSessionId.value || '')
+  const headers = new Headers()
+  applyCredentialHeaders(headers, { token: authToken.value })
+  try {
+    const resp = await fetch('/chat/upload-file', { method: 'POST', headers, body: form })
+    if (!resp.ok) {
+      fileUploadError.value = `上传失败（HTTP ${resp.status}）`
+      return
+    }
+    const data = await resp.json() as { file_ref?: string; name?: string; mime?: string }
+    if (data.file_ref) {
+      pendingFiles.value = [...pendingFiles.value, {
+        ref: data.file_ref,
+        name: data.name || file.name,
+        mime: data.mime || file.type || '',
+      }]
+      fileUploadError.value = ''
+    }
+  } catch {
+    fileUploadError.value = '文档上传失败（服务端不可达）'
+  }
+}
+
+async function onPickFile(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files ?? [])
+  input.value = ''
+  fileUploadError.value = ''
+  for (const file of files) await uploadChatFile(file)
+}
+
+function removeFile(index: number): void {
+  pendingFiles.value = pendingFiles.value.filter((_, i) => i !== index)
 }
 
 /** 粘贴图片提问：剪贴板里的图片 File 直接走与选文件相同的上传链路。
@@ -176,10 +227,16 @@ function removeImage(index: number): void {
 }
 
 async function submit(): Promise<void> {
+  // 本轮气泡的附件快照：ask() 发送后会清空 pending*，先留住这一轮用户看到的内容。
+  currentAttachments.value = [
+    ...pendingImages.value.map((ref) => ({ kind: 'image', ref, name: ref.split('/').pop() ?? '' })),
+    ...pendingFiles.value.map((f) => ({ kind: 'file', ref: f.ref, name: f.name, mime: f.mime })),
+  ]
   await askCurrent()
   for (const url of imagePreview.value) URL.revokeObjectURL(url)
   imagePreview.value = []
   imageUploadError.value = ''
+  fileUploadError.value = ''
   await loadHistory()
   resetRound()
   await loadSessions()
@@ -304,7 +361,7 @@ async function commitRename(id: string): Promise<void> {
 
     <!-- 中：消息流 + 提交区 -->
     <section class="chat-shell__main ry-card">
-      <ChatStream />
+      <ChatStream :current-attachments="currentAttachments" />
       <form
         class="composer chat-shell__composer"
         :class="{ 'is-dragging': isDragging }"
@@ -336,6 +393,25 @@ async function commitRename(id: string): Promise<void> {
           </span>
           <span class="hint">本轮附带 {{ imagePreview.length }} 张图片</span>
         </div>
+        <div
+          v-if="pendingFiles.length > 0"
+          class="composer__images"
+        >
+          <span
+            v-for="(f, i) in pendingFiles"
+            :key="f.ref"
+            class="attach-chip"
+          >
+            📄 {{ f.name }}
+            <button
+              type="button"
+              class="composer__thumb-remove"
+              :aria-label="`移除文件 ${f.name}`"
+              @click="removeFile(i)"
+            >×</button>
+          </span>
+          <span class="hint">本轮附带 {{ pendingFiles.length }} 份文档</span>
+        </div>
         <textarea
           ref="inputRef"
           v-model="question"
@@ -366,6 +442,22 @@ async function commitRename(id: string): Promise<void> {
               @change="onPickImage"
             >
           </span>
+          <span class="composer__attach">
+            <button
+              type="button"
+              class="ry-btn"
+              aria-label="上传文档提问"
+              title="上传 pdf/docx/txt/md 文档"
+            >＋ 文件</button>
+            <input
+              type="file"
+              accept=".pdf,.docx,.txt,.md,.markdown"
+              multiple
+              class="composer__file"
+              aria-label="上传文档提问"
+              @change="onPickFile"
+            >
+          </span>
           <label class="o-head-sm">
             知识范围
             <select
@@ -386,9 +478,9 @@ async function commitRename(id: string): Promise<void> {
             </select>
           </label>
           <span
-            v-if="imageUploadError !== ''"
+            v-if="imageUploadError !== '' || fileUploadError !== ''"
             class="hint"
-          >{{ imageUploadError }}</span>
+          >{{ imageUploadError || fileUploadError }}</span>
           <span class="spacer" />
           <button
             v-if="displayTerminal === 'failed' && !busy"

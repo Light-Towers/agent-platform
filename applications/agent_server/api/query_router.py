@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import StreamingResponse
 from shared_schemas import sse_pack
 
+from agent_server import chat_files as _chat_files
 from agent_server import chat_images as _chat_images
 from agent_server.api import sessions_service as _sessions
 from agent_server.api import task_observability as _task_obs
@@ -58,6 +59,9 @@ async def query(
     # _stream() 的 PlannerContext 共用。有图时缓存键加图片签名、强制 deterministic。
     images = await _resolve_images(req.context, tenant) if settings.image_qa_enabled else []
     img_sig = _image_signature(images)
+    # 对话文档上传：抽取文本注入 prompt，并把已解析文件指纹并入缓存键，避免同文不同文件串味。
+    files_list = await _resolve_files(req.context, tenant)
+    fls_sig = _file_signature(files_list)
     graph = request.app.state.graph
     planner = getattr(request.app.state, "planner", None)
     planner_runtime = getattr(request.app.state, "planner_runtime", None)
@@ -309,6 +313,8 @@ async def query(
         kb_scope = {"kb": req.knowledge_id} if req.knowledge_id else None
         if img_sig:  # 有图：图片签名纳入缓存键，同文不同图不串味（plan-image-qa-fullstack）
             kb_scope = {**(kb_scope or {}), "imgs": img_sig}
+        if fls_sig:  # 有文档：文件指纹纳入缓存键，同文不同文件不串味
+            kb_scope = {**(kb_scope or {}), "fls": fls_sig}
         # 阶段 1：L1 精确探测（脱敏原文、无 embedding、无意图/改写 LLM）——命中零额外成本
         try:
             cache_hit = await cache_backend.get(
@@ -481,6 +487,7 @@ async def query(
                     last_snapshot=last_snapshot,
                     governed_memories=governed_memories,
                     images=images,
+                    files=files_list,
                     intent=intent_str,
                     rewritten_query=rewritten_query,
                 )
@@ -550,6 +557,8 @@ async def query(
             kb_scope = {"kb": req.knowledge_id} if req.knowledge_id else None
             if img_sig:
                 kb_scope = {**(kb_scope or {}), "imgs": img_sig}
+            if fls_sig:
+                kb_scope = {**(kb_scope or {}), "fls": fls_sig}
             should_cache = should_cache_answer(
                 final_answer, cache_backend.enabled, is_rag_route, had_evidence,
             )
@@ -570,12 +579,46 @@ async def query(
             if final_answer and checkpointer is not None:
                 # P0-5：评测态下会话历史写入一律拒绝（Fail Closed）。
                 guard_effect(SESSION_WRITE)
+                # 本轮附带的图片（opaque chat-images refs）记进历史，供历史气泡回显。
+                # data:/http: 是瞬时输入，不在 PG / 外链可靠承载，不写进历史附件。
+                _attachments: list[dict[str, Any]] = []
+                _req_ctx = req.context if isinstance(req.context, dict) else {}
+                _imgs = _req_ctx.get("images")
+                if isinstance(_imgs, list):
+                    for _item in _imgs:
+                        if isinstance(_item, str) and _item.startswith("chat-images/"):
+                            _attachments.append({
+                                "kind": "image",
+                                "ref": _item,
+                                "name": _item.rsplit("/", 1)[-1],
+                                "mime": "",
+                            })
+                _flist = _req_ctx.get("files")
+                if isinstance(_flist, list):
+                    for _f in _flist:
+                        _fref = ""
+                        _fname = ""
+                        _fmime = ""
+                        if isinstance(_f, str):
+                            _fref = _f
+                        elif isinstance(_f, dict):
+                            _fref = str(_f.get("ref") or _f.get("file_ref") or "")
+                            _fname = str(_f.get("name") or "")
+                            _fmime = str(_f.get("mime") or "")
+                        if isinstance(_fref, str) and _fref.startswith("chat-files/"):
+                            _attachments.append({
+                                "kind": "file",
+                                "ref": _fref,
+                                "name": _fname or _fref.rsplit("/", 1)[-1],
+                                "mime": _fmime,
+                            })
                 await _thread_persist.append_thread(
                     checkpointer,
                     thread_id,
                     req.query,
                     final_answer,
                     snapshot=round_snapshot,
+                    attachments=_attachments,
                 )
             # 首轮标题生成：首轮问答落库后按内容生成短标题（best-effort，不阻断 done）。
             # 仅对服务端签发且归属匹配的会话生效（session_thread 非空）；
@@ -682,6 +725,59 @@ async def query(
     )
 
 
+_FILE_MAX_PER_FILE_CHARS = 30_000  # 单个附件抽取文本上限（防 token 膨胀）
+_FILE_MAX_FILES = 4
+
+
+async def _resolve_files(context: dict, tenant: str) -> list[dict[str, str]]:
+    """从 QueryRequest.context.files 取文档 ref，抽文本返回 [{name, text}]。
+
+    - ref 前缀 `chat-files/`；opaque ref 由 chat_files.get_file 做租户校验（不匹配返回 None）；
+    - 解析失败的单个文件静默跳过，不阻塞整轮；
+    - 抽取文本过 guard_input（PII 脱敏 + 注入检测）；
+    - 每文件 `_FILE_MAX_PER_FILE_CHARS` 截断，最多 `_FILE_MAX_FILES` 个。"""
+    raw = context.get("files") if isinstance(context, dict) else None
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, str]] = []
+    for item in raw[:_FILE_MAX_FILES]:
+        ref = ""
+        name = ""
+        if isinstance(item, str):
+            ref = item
+        elif isinstance(item, dict):
+            ref = str(item.get("ref") or item.get("file_ref") or "")
+            name = str(item.get("name") or "")
+        if not ref.startswith("chat-files/"):
+            continue
+        try:
+            got = await _chat_files.get_file(ref, tenant)
+        except Exception:
+            logger.warning("chat file fetch failed: ref=%s", ref, exc_info=True)
+            continue
+        if got is None:
+            continue
+        content, _content_type, db_name = got
+        name = name or db_name or ref.rsplit("/", 1)[-1]
+        try:
+            from agent_server.api.import_router import extract_text
+            text = extract_text(name, content)
+        except Exception:  # noqa: BLE001 — 单个文件解析失败不阻塞整轮
+            logger.warning("chat file extract failed: ref=%s name=%s", ref, name, exc_info=True)
+            continue
+        text = (text or "").strip()
+        if not text:
+            continue
+        if get_settings().guard_enabled:
+            from agent_core.guardrails.input_guard import guard_input
+            _g = guard_input(text)
+            text = _g["redacted_text"]
+            if _g["blocked"]:
+                text = "[已拦截：文件内容包含疑似注入指令]"
+        out.append({"name": name, "text": text[:_FILE_MAX_PER_FILE_CHARS]})
+    return out
+
+
 async def _resolve_images(context: dict, tenant: str) -> list[str]:
     """从 QueryRequest.context.images 取图片 ref，按租户取字节转 data URI（plan-image-qa-fullstack）。
 
@@ -717,6 +813,14 @@ async def _resolve_images(context: dict, tenant: str) -> list[str]:
         b64 = base64.b64encode(content).decode("ascii")
         out.append(f"data:{content_type};base64,{b64}")
     return out
+
+
+def _file_signature(files: list[dict[str, str]]) -> str:
+    """已解析附件指纹（name + 内容），纳入缓存键，避免同文不同文件串味。"""
+    if not files:
+        return ""
+    joined = "|".join(sorted(f"{f.get('name', '')}:{f.get('text', '')}" for f in files))
+    return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:16]
 
 
 def _image_signature(images: list[str]) -> str:

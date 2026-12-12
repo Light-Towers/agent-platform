@@ -38,8 +38,24 @@ def _extract_pdf(raw: bytes) -> str:
     return "\n\n".join((page.extract_text() or "") for page in reader.pages)
 
 
+def _extract_docx(raw: bytes) -> str:
+    """docx → 文本：段落 + 表格单元格。空文件/无文本返回空串。"""
+    import io
+
+    from docx import Document
+
+    document = Document(io.BytesIO(raw))
+    parts = [p.text for p in document.paragraphs if p.text and p.text.strip()]
+    for table in document.tables:
+        for row in table.rows:
+            cells = [c.text.strip() for c in row.cells if c.text and c.text.strip()]
+            if cells:
+                parts.append(" | ".join(cells))
+    return "\n".join(parts)
+
+
 def extract_text(filename: str, raw: bytes) -> str:
-    """按后缀抽取文本：.md/.markdown/.txt 直接解码，.pdf 用 pypdf。
+    """按后缀抽取文本：.md/.markdown/.txt 直接解码，.pdf 用 pypdf，.docx 用 python-docx。
 
     公共解析入口（/import 与 /kb/uploads 的 pgvector 本地分支共用）；
     不支持的后缀抛 ValueError，由调用方决定 HTTP 形状。
@@ -49,6 +65,8 @@ def extract_text(filename: str, raw: bytes) -> str:
         return raw.decode("utf-8", errors="replace")
     if suffix == ".pdf":
         return _extract_pdf(raw)
+    if suffix == ".docx":
+        return _extract_docx(raw)
     raise ValueError(f"不支持的文件类型: {suffix or '未知'}")
 
 

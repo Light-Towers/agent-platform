@@ -91,6 +91,8 @@ const ranOnce = ref(false)
 const knowledgeScope = ref('')
 /** 会话传图（plan-image-qa-fullstack）：本轮待发送的图片 ref，ask() 后清空。 */
 const pendingImages = ref<string[]>([])
+/** 本轮待发送的文档附件（chat-files 不透明 ref + 展示元数据），ask() 后清空。 */
+const pendingFiles = ref<{ ref: string; name: string; mime: string }[]>([])
 const snap = ref<StreamSnapshot>(initialState())
 const bannerList = ref<string[]>([])
 const foldedCount = ref(0)
@@ -299,6 +301,7 @@ async function ask(fetchImpl?: typeof fetch, sessionId?: string): Promise<void> 
     ...(sessionId !== undefined && sessionId !== '' ? { sessionId } : {}),
     ...(knowledgeScope.value !== '' ? { knowledgeId: knowledgeScope.value } : {}),
     ...(pendingImages.value.length > 0 ? { images: [...pendingImages.value] } : {}),
+    ...(pendingFiles.value.length > 0 ? { files: pendingFiles.value.map((f) => ({ ...f })) } : {}),
   }
   try {
     const final = await streamQuery(opts)
@@ -318,6 +321,7 @@ async function ask(fetchImpl?: typeof fetch, sessionId?: string): Promise<void> 
     activeController = null
     streaming.value = false
     pendingImages.value = []  // 图片是一次性的，发完即清（避免下一轮误带）
+    pendingFiles.value = []
   }
 }
 
@@ -627,6 +631,7 @@ async function signOut(fetchImpl?: typeof fetch): Promise<void> {
     authToken,
     knowledgeScope,
     pendingImages,
+    pendingFiles,
     canSubmit,
     waiting,
     traceNote,

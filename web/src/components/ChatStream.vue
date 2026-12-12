@@ -16,13 +16,16 @@ import { computed, nextTick, ref, watch } from 'vue'
 
 import Answer from './Answer.vue'
 import { resetLink } from './answerLink.ts'
+import AttachmentChips from './AttachmentChips.vue'
 import EvidenceList from './EvidenceList.vue'
 import Legend from './Legend.vue'
 import MarkdownText from './MarkdownText.vue'
 import Timeline from './Timeline.vue'
 import { storeToRefs } from 'pinia'
 import { useConversationsStore } from '../stores/conversations.ts'
+import type { ChatAttachment } from '../api/sessions.ts'
 import type { TaskRunInfo } from '../api/tasks.ts'
+const props = defineProps<{ currentAttachments?: readonly ChatAttachment[] }>()
 const conversationsStore = useConversationsStore()
 const { chatHistory, conversationsNotice, sessionTasks, activeSessionId } = storeToRefs(conversationsStore)
 
@@ -187,6 +190,10 @@ watch([() => turns.value.length, answerText, busy], async () => {
           <div class="msg__bubble msg__bubble--md">
             <MarkdownText :text="m.content" />
           </div>
+          <AttachmentChips
+            v-if="m.role === 'user'"
+            :attachments="m.attachments ?? []"
+          />
 
           <!-- 过程折叠卡（内嵌消息流；展开态手风琴互斥，数据源 = store 单槽回放） -->
           <div
@@ -244,6 +251,7 @@ watch([() => turns.value.length, answerText, busy], async () => {
             <div class="msg__bubble msg__bubble--md">
               <MarkdownText :text="currentQuestion" />
             </div>
+            <AttachmentChips :attachments="props.currentAttachments ?? []" />
           </li>
           <li class="msg msg--assistant">
             <span class="msg__label">助手</span>

@@ -67,6 +67,7 @@ async def append_thread(
     question: str,
     answer: str,
     snapshot: dict[str, Any] | None = None,
+    attachments: list[dict[str, Any]] | None = None,
 ) -> None:
     """把一轮 (user, assistant) 追加写回线程 checkpoint（可选携带本轮 snapshot）。
 
@@ -74,6 +75,8 @@ async def append_thread(
     与 graph.astream 写入的 checkpoint 结构同构；新线程用 empty_checkpoint() 初始化。
     ``snapshot`` 非空时同步写入 ``channel_values.task_snapshot``（覆盖式，只留最新
     一轮），供下一轮 ``read_thread_snapshot`` 读出注入 prompt（WS-2）。
+    ``attachments`` 是本轮用户附带的图片/文件元数据，写进 HumanMessage.additional_kwargs
+    ——不破坏 ``content: str`` 契约，老数据没有该键时读侧自然回落为空列表。
     """
     if checkpointer is None or not answer:
         return
@@ -101,7 +104,10 @@ async def append_thread(
     messages_version = channel_versions.get("messages", 0) + 1
     channel_versions["messages"] = messages_version
     new_versions = {"messages": messages_version}
-    messages.append(HumanMessage(content=question, id=str(uuid4())))
+    user_msg_kwargs: dict[str, Any] = {}
+    if attachments:
+        user_msg_kwargs["attachments"] = list(attachments)
+    messages.append(HumanMessage(content=question, id=str(uuid4()), additional_kwargs=user_msg_kwargs))
     messages.append(AIMessage(content=answer, id=str(uuid4())))
     channel_values["messages"] = messages
     if snapshot:

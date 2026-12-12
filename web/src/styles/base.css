@@ -1079,6 +1079,23 @@ a.ry-btn { text-decoration: none; }
 /* Markdown 气泡：换行交给块结构，不再用 pre-wrap（否则与解析后的 <br>/列表叠加空行） */
 .msg__bubble--md { white-space: normal; }
 
+/* ---- 附件回显（AttachmentChips.vue）---- */
+.attach-list { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-1); }
+.attach-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-2);
+  border: 1px solid var(--border-decor);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  font-size: var(--fs-xs);
+  color: var(--text-1);
+}
+.attach-thumb { width: 56px; height: 56px; object-fit: cover; border-radius: var(--radius-sm); display: block; }
+.attach-file-ico { font-size: var(--fs-md); }
+.attach-name { overflow-wrap: anywhere; }
+
 /* ---- 聊天气泡的极简 Markdown 渲染（MarkdownText.vue，全插值无 v-html）---- */
 .md-text { display: grid; gap: var(--sp-2); min-width: 0; }
 .md-text__p { margin: 0; }

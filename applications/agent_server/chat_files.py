@@ -1,0 +1,49 @@
+# -*- coding: utf-8 -*-
+"""会话内文档上传的存储层（PG bytea），与 chat_images 同形但独立表 chat_files。
+
+ref 不透明、带租户前缀；读取时服务端断言 tenant。对话链路只抽文本喂模型、
+**不入知识库**；TTL 复用 CHAT_IMAGE_TTL_DAYS 思路（见 config）。"""
+
+from __future__ import annotations
+
+import uuid
+
+from agent_runtime.db import get_pool
+
+
+def make_ref(tenant_id: str, session_id: str, ext: str) -> str:
+    """不透明引用，首段是租户（读取时校验），不含 host/端口。"""
+    return f"chat-files/{tenant_id}/{session_id}/{uuid.uuid4().hex}.{ext}"
+
+
+async def save_file(
+    ref: str, tenant_id: str, session_id: str, name: str,
+    content: bytes, content_type: str,
+) -> None:
+    pool = get_pool()
+    if pool is None:
+        raise RuntimeError("chat_files: 数据库未配置")
+    async with pool.connection() as conn:
+        await conn.execute(
+            "INSERT INTO chat_files (ref, tenant_id, session_id, name, content, content_type, byte_size) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+            (ref, tenant_id, session_id, name, content, content_type, len(content)),
+        )
+
+
+async def get_file(ref: str, tenant_id: str) -> tuple[bytes, str, str] | None:
+    """按 ref 取文件；返回 (content, content_type, name); tenant 不匹配返回 None。"""
+    if not ref.startswith(f"chat-files/{tenant_id}/"):
+        return None
+    pool = get_pool()
+    if pool is None:
+        return None
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT content, content_type, name FROM chat_files WHERE ref=%s AND tenant_id=%s",
+            (ref, tenant_id),
+        )
+        row = await cur.fetchone()
+    if row is None:
+        return None
+    return bytes(row[0]), row[1], row[2]
