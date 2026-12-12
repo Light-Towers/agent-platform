@@ -41,7 +41,7 @@ const {
 } = storeToRefs(sessionStore)
 const { resetRound } = sessionStore
 import { applyCredentialHeaders } from '../api/auth.ts'
-import { extractImageFiles } from '../utils/clipboard.ts'
+import { extractImageFiles, extractImageFromClipboardData } from '../utils/clipboard.ts'
 
 /* 会话传图（plan-image-qa-fullstack）：本地预览 + 上传后的不透明 ref。
  * 图片先 POST /chat/upload-image 存 PG，返回 ref 进 pendingImages，随 /query 发送。 */
@@ -89,7 +89,12 @@ async function onPickImage(event: Event): Promise<void> {
 /** 粘贴图片提问：剪贴板里的图片 File 直接走与选文件相同的上传链路。
  *  图片是"附带"不是文字，阻止默认行为避免被塞进 question 输入框。 */
 async function onPasteImage(event: ClipboardEvent): Promise<void> {
-  const files = extractImageFiles(event.clipboardData?.items)
+  let files = extractImageFiles(event.clipboardData?.items)
+  // 网页/聊天工具复制的图片没有 image file item，藏在 text/html 的 data: URI 里——补兜底。
+  if (files.length === 0) {
+    const extra = extractImageFromClipboardData(event.clipboardData)
+    if (extra) files = [extra]
+  }
   if (files.length === 0) return  // 纯文本粘贴照常，不干预
   event.preventDefault()
   imageUploadError.value = ''
