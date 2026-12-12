@@ -3,6 +3,7 @@
 所有全局资源在 lifespan 一次性初始化（带锁），请求路径零懒加载竞态。
 """
 
+import asyncio
 import pathlib
 from contextlib import asynccontextmanager
 
@@ -264,6 +265,27 @@ def _build_admission_controller(pool, settings):
     return None
 
 
+async def _chat_upload_gc_loop(stop: asyncio.Event) -> None:
+    """会话图片/文档 TTL 清理：启动即跑一次，此后每天一次；退出时立即收。"""
+    from agent_server import chat_files, chat_images
+
+    while not stop.is_set():
+        for name, cleaner in (
+            ("chat_images", chat_images.delete_expired),
+            ("chat_files", chat_files.delete_expired),
+        ):
+            try:
+                deleted = await cleaner()
+                if deleted:
+                    logger.info("chat upload TTL cleanup: %s deleted=%d", name, deleted)
+            except Exception:  # noqa: BLE001 — 清理失败不阻断服务，日志留痕
+                logger.warning("chat upload TTL cleanup failed: %s", name, exc_info=True)
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=86400)
+        except TimeoutError:
+            continue
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
@@ -284,7 +306,10 @@ async def lifespan(app: FastAPI):
         db_pool_max_size=settings.db_pool_max_size,
     )
     pool = get_pool()
+    chat_gc_stop = asyncio.Event()
+    chat_gc_task: asyncio.Task | None = None
     if pool is not None:
+        chat_gc_task = asyncio.create_task(_chat_upload_gc_loop(chat_gc_stop))
         from agent_runtime.workspace_registry import server_tenant_id
 
         from agent_server.api import evaluation_service as eval_service
@@ -694,6 +719,13 @@ async def lifespan(app: FastAPI):
         settings.runtime_mode,
     )
     yield
+    # 会话图片/文档 TTL 清理任务：先置停止事件再 await，避免 lifespan 退出后残留。
+    chat_gc_stop.set()
+    if chat_gc_task is not None:
+        try:
+            await chat_gc_task
+        except asyncio.CancelledError:
+            pass
     # V3 Phase 3: Scheduler Reaper 停止
     reaper = getattr(app.state, "scheduler_reaper", None)
     if reaper is not None:

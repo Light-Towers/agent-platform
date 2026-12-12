@@ -50,19 +50,76 @@ const imagePreview = ref<string[]>([])
 const fileUploadError = ref('')
 const currentAttachments = ref<ChatAttachment[]>([])
 const imageUploadError = ref('')
+const IMAGE_MIME_TO_EXT: Record<string, string> = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+}
+const IMAGE_EXT_TO_MIME: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+}
+const DOC_EXTS = new Set(['.pdf', '.docx', '.txt', '.md', '.markdown'])
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024
+const MAX_DOC_BYTES = 20 * 1024 * 1024
+
+function fileExt(name: string): string {
+  return '.' + (name.split('.').pop() ?? '').toLowerCase()
+}
+
+function formatBytes(bytes: number): string {
+  return `${(bytes / 1024 / 1024).toFixed(1)}MB`
+}
+
+/** 上传需要 session_id；没有会话时先建一个，避免合法文件因缺会话被服务端拒绝。 */
+async function ensureSessionForUpload(): Promise<string> {
+  if (activeSessionId.value) return activeSessionId.value
+  await createSession()
+  return activeSessionId.value
+}
+
+function imageMimeForUpload(file: File): string | null {
+  const mime = file.type.toLowerCase()
+  const ext = fileExt(file.name)
+  if (IMAGE_MIME_TO_EXT[mime] !== undefined) return mime
+  return IMAGE_EXT_TO_MIME[ext] ?? null
+}
+
+function isSupportedImage(file: File): boolean {
+  return imageMimeForUpload(file) !== null
+}
+
 /** 单张图片上传（P3 单一实现）：选文件与粘贴两条入口共用同一套校验/上传/预览。 */
 async function uploadImageFile(file: File): Promise<void> {
-  if (!file.type.startsWith('image/')) {
-    imageUploadError.value = '仅支持图片文件'
+  if (!isSupportedImage(file)) {
+    imageUploadError.value = '仅支持 png / jpeg / webp / gif 图片'
+    return
+  }
+  if (file.size > MAX_IMAGE_BYTES) {
+    imageUploadError.value = `图片超过 ${formatBytes(MAX_IMAGE_BYTES)}，当前 ${formatBytes(file.size)}`
     return
   }
   if (pendingImages.value.length >= 4) {
     imageUploadError.value = '最多 4 张图片'
     return
   }
+  const sessionId = await ensureSessionForUpload()
+  if (!sessionId) {
+    imageUploadError.value = '会话创建失败，请稍后重试'
+    return
+  }
+  const canonicalMime = imageMimeForUpload(file)
+  if (canonicalMime === null) {
+    imageUploadError.value = '仅支持 png / jpeg / webp / gif 图片'
+    return
+  }
   const form = new FormData()
-  form.append('file', file)
-  form.append('session_id', activeSessionId.value || '')
+  form.append('file', new File([file], file.name, { type: canonicalMime }))
+  form.append('session_id', sessionId)
   const headers = new Headers()
   applyCredentialHeaders(headers, { token: authToken.value })
   try {
@@ -84,10 +141,7 @@ async function uploadImageFile(file: File): Promise<void> {
 /** 单个附件的统一分流：图片走 /chat/upload-image，文档走 /chat/upload-file。
  *  是否图片由 MIME + 扩展名共同判定，避免系统 MIME 缺失。 */
 async function uploadAttachment(file: File): Promise<void> {
-  const ext = '.' + (file.name.split('.').pop() ?? '').toLowerCase()
-  const isImage = file.type.startsWith('image/')
-    || ['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(ext)
-  if (isImage) {
+  if (isSupportedImage(file)) {
     await uploadImageFile(file)
     return
   }
@@ -106,18 +160,27 @@ async function onPickAttachment(event: Event): Promise<void> {
 
 /** 对话文档上传：白名单与后端一致；最多 4 份，返回 ref 随 /query 发送。 */
 async function uploadChatFile(file: File): Promise<void> {
-  const ext = '.' + (file.name.split('.').pop() ?? '').toLowerCase()
-  if (!['.pdf', '.docx', '.txt', '.md', '.markdown'].includes(ext)) {
+  const ext = fileExt(file.name)
+  if (!DOC_EXTS.has(ext)) {
     fileUploadError.value = '仅支持 pdf / docx / txt / md 文档'
+    return
+  }
+  if (file.size > MAX_DOC_BYTES) {
+    fileUploadError.value = `文档超过 ${formatBytes(MAX_DOC_BYTES)}，当前 ${formatBytes(file.size)}`
     return
   }
   if (pendingFiles.value.length >= 4) {
     fileUploadError.value = '最多 4 份文档'
     return
   }
+  const sessionId = await ensureSessionForUpload()
+  if (!sessionId) {
+    fileUploadError.value = '会话创建失败，请稍后重试'
+    return
+  }
   const form = new FormData()
   form.append('file', file)
-  form.append('session_id', activeSessionId.value || '')
+  form.append('session_id', sessionId)
   const headers = new Headers()
   applyCredentialHeaders(headers, { token: authToken.value })
   try {

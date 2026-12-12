@@ -7,8 +7,11 @@ ref 不透明、带租户前缀；读取时服务端断言 tenant。对话链路
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime, timedelta
 
 from agent_runtime.db import get_pool
+
+from agent_server.config import get_settings
 
 
 def make_ref(tenant_id: str, session_id: str, ext: str) -> str:
@@ -47,3 +50,14 @@ async def get_file(ref: str, tenant_id: str) -> tuple[bytes, str, str] | None:
     if row is None:
         return None
     return bytes(row[0]), row[1], row[2]
+
+
+async def delete_expired() -> int:
+    """清理超过 TTL 的文档附件，返回删除条数。图片侧同形状（chat_images.delete_expired）。"""
+    pool = get_pool()
+    if pool is None:
+        return 0
+    cutoff = datetime.now(UTC) - timedelta(days=get_settings().chat_file_ttl_days)
+    async with pool.connection() as conn:
+        cur = await conn.execute("DELETE FROM chat_files WHERE created_at < %s", (cutoff,))
+        return cur.rowcount

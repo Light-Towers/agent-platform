@@ -62,6 +62,7 @@ class Settings(BaseLLMSettings):
     chat_image_max_bytes: int = 5 * 1024 * 1024
     chat_file_max_bytes: int = 20 * 1024 * 1024   # 对话文档上传单文件大小上限（PDF/docx/txt/md）
     chat_image_ttl_days: int = 7
+    chat_file_ttl_days: int = 7                   # chat_files 与图片同 TTL，启动时+每日回收
 
     # Embedding 补充字段
     embedding_mode: str = "auto"  # auto | mock | remote

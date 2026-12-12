@@ -1,0 +1,231 @@
+"""对话上传边界回归：类型魔数、有界读取、会话 ID、文件名、TTL。"""
+
+from __future__ import annotations
+
+import io
+import zipfile
+from types import SimpleNamespace
+
+import pytest
+from agent_core.guardrails.errors import AppError
+from agent_server import chat_files
+from agent_server.api import chat_router
+
+
+class _Upload:
+    def __init__(self, *, filename: str, content_type: str, content: bytes):
+        self.filename = filename
+        self.content_type = content_type
+        self.content = content
+        self.read_sizes: list[int] = []
+
+    async def read(self, size: int = -1) -> bytes:
+        self.read_sizes.append(size)
+        if size < 0:
+            return self.content
+        return self.content[:size]
+
+
+@pytest.fixture
+def upload_settings(monkeypatch):
+    settings = SimpleNamespace(
+        default_tenant_id="tenant-a",
+        chat_image_max_bytes=16,
+        chat_file_max_bytes=2048,
+        chat_file_ttl_days=7,
+        chat_image_ttl_days=7,
+    )
+    monkeypatch.setattr(chat_router, "get_settings", lambda: settings)
+    monkeypatch.setattr(chat_router, "server_tenant_id", lambda _default: "tenant-a")
+    return settings
+
+
+def _code_of(exc: AppError) -> str:
+    return str(getattr(exc, "code", ""))
+
+
+@pytest.mark.asyncio
+async def test_image_upload_accepts_valid_png(monkeypatch, upload_settings):
+    saved: dict = {}
+
+    async def _save(ref, tenant, session, content, content_type):
+        saved.update(ref=ref, tenant=tenant, session=session, content=content, content_type=content_type)
+
+    monkeypatch.setattr(chat_router._store, "save_image", _save)
+    png = b"\x89PNG\r\n\x1a\n" + b"x" * 8
+    result = await chat_router.upload_chat_image(
+        file=_Upload(filename="a.png", content_type="image/png", content=png),
+        session_id="sess-1",
+        _auth=None,
+        _feature=None,
+    )
+    assert result["image_ref"].startswith("chat-images/tenant-a/sess-1/")
+    assert saved["content_type"] == "image/png"
+
+
+@pytest.mark.asyncio
+async def test_image_upload_rejects_declared_type_mismatch(monkeypatch, upload_settings):
+    async def _save(*args, **kwargs):
+        raise AssertionError("类型不匹配不得落库")
+
+    monkeypatch.setattr(chat_router._store, "save_image", _save)
+    png = b"\x89PNG\r\n\x1a\n" + b"x" * 8
+    with pytest.raises(AppError) as exc:
+        await chat_router.upload_chat_image(
+            file=_Upload(filename="a.jpg", content_type="image/jpeg", content=png),
+            session_id="sess-1",
+            _auth=None,
+            _feature=None,
+        )
+    assert _code_of(exc.value) == "IMAGE_CONTENT_MISMATCH"
+
+
+@pytest.mark.asyncio
+async def test_image_upload_reads_bounded(upload_settings):
+    upload = _Upload(
+        filename="big.png",
+        content_type="image/png",
+        content=b"\x89PNG\r\n\x1a\n" + b"x" * 32,
+    )
+    with pytest.raises(AppError) as exc:
+        await chat_router.upload_chat_image(
+            file=upload, session_id="sess-1", _auth=None, _feature=None
+        )
+    assert _code_of(exc.value) == "IMAGE_TOO_LARGE"
+    assert upload.read_sizes == [upload_settings.chat_image_max_bytes + 1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("session_id", ["", "bad/session", "x" * 129])
+async def test_upload_rejects_invalid_session_id(session_id, upload_settings):
+    with pytest.raises(AppError) as exc:
+        await chat_router.upload_chat_image(
+            file=_Upload(filename="a.png", content_type="image/png", content=b"\x89PNG\r\n\x1a\n"),
+            session_id=session_id,
+            _auth=None,
+            _feature=None,
+        )
+    assert _code_of(exc.value) == "SESSION_ID_INVALID"
+
+
+@pytest.mark.asyncio
+async def test_document_upload_sanitizes_name_and_sets_canonical_mime(monkeypatch, upload_settings):
+    saved: dict = {}
+
+    async def _save(ref, tenant, session, name, content, content_type):
+        saved.update(ref=ref, tenant=tenant, session=session, name=name, content_type=content_type)
+
+    monkeypatch.setattr(chat_router._file_store, "save_file", _save)
+    result = await chat_router.upload_chat_file(
+        file=_Upload(filename="../../notes.TXT", content_type="text/plain", content=b"hello"),
+        session_id="sess-1",
+        _auth=None,
+        _feature=None,
+    )
+    assert saved["name"] == "notes.TXT"
+    assert saved["content_type"] == "text/plain"
+    assert result["mime"] == "text/plain"
+
+
+@pytest.mark.asyncio
+async def test_document_upload_rejects_magic_mismatch(monkeypatch, upload_settings):
+    async def _save(*args, **kwargs):
+        raise AssertionError("类型不匹配不得落库")
+
+    monkeypatch.setattr(chat_router._file_store, "save_file", _save)
+    with pytest.raises(AppError) as exc:
+        await chat_router.upload_chat_file(
+            file=_Upload(filename="fake.pdf", content_type="application/pdf", content=b"not pdf"),
+            session_id="sess-1",
+            _auth=None,
+            _feature=None,
+        )
+    assert _code_of(exc.value) == "FILE_CONTENT_MISMATCH"
+
+
+@pytest.mark.asyncio
+async def test_document_upload_rejects_binary_text(upload_settings):
+    with pytest.raises(AppError) as exc:
+        await chat_router.upload_chat_file(
+            file=_Upload(filename="a.txt", content_type="text/plain", content=b"\x00\x01binary"),
+            session_id="sess-1",
+            _auth=None,
+            _feature=None,
+        )
+    assert _code_of(exc.value) == "FILE_CONTENT_MISMATCH"
+
+
+@pytest.mark.asyncio
+async def test_document_upload_accepts_docx_zip_shape(monkeypatch, upload_settings):
+    saved: dict = {}
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("word/document.xml", "<w:document/>")
+    raw = buffer.getvalue()
+
+    async def _save(ref, tenant, session, name, content, content_type):
+        saved.update(name=name, content=content, content_type=content_type)
+
+    monkeypatch.setattr(chat_router._file_store, "save_file", _save)
+    result = await chat_router.upload_chat_file(
+        file=_Upload(
+            filename="a.docx",
+            content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            content=raw,
+        ),
+        session_id="sess-1",
+        _auth=None,
+        _feature=None,
+    )
+    assert result["mime"].startswith("application/vnd.openxmlformats")
+    assert saved["content"] == raw
+
+
+@pytest.mark.asyncio
+async def test_document_upload_reads_bounded(upload_settings):
+    upload = _Upload(
+        filename="big.txt",
+        content_type="text/plain",
+        content=b"x" * (upload_settings.chat_file_max_bytes + 8),
+    )
+    with pytest.raises(AppError) as exc:
+        await chat_router.upload_chat_file(
+            file=upload, session_id="sess-1", _auth=None, _feature=None
+        )
+    assert _code_of(exc.value) == "FILE_TOO_LARGE"
+    assert upload.read_sizes == [upload_settings.chat_file_max_bytes + 1]
+
+
+@pytest.mark.asyncio
+async def test_chat_files_ttl_delete(monkeypatch, upload_settings):
+    class _Cursor:
+        rowcount = 3
+
+        async def fetchone(self):
+            return None
+
+    class _Conn:
+        def __init__(self):
+            self.sql = ""
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def execute(self, sql, params=None):
+            self.sql = sql
+            return _Cursor()
+
+    conn = _Conn()
+
+    class _Pool:
+        def connection(self):
+            return conn
+
+    monkeypatch.setattr(chat_files, "get_pool", lambda: _Pool())
+    monkeypatch.setattr(chat_files, "get_settings", lambda: upload_settings)
+    deleted = await chat_files.delete_expired()
+    assert deleted == 3
+    assert "DELETE FROM chat_files" in conn.sql

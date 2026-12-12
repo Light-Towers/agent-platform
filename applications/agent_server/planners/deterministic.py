@@ -268,7 +268,7 @@ class DeterministicPlanner(Planner):
                             messages=[],
                             llm=runtime.llm,
                             images=images,
-                            files=list(plan.files),
+                            files=files_list,
                             intent=plan.intent,              # P3-9: re-plan 继承意图/改写，观测连续
                             rewritten_query=plan.rewritten_query,
                             # P0-5：re-plan 不得丢副作用策略（评测态降级成生产态即 Fail Closed 失效）
@@ -312,7 +312,7 @@ class DeterministicPlanner(Planner):
                 snapshot=plan.last_snapshot,
                 images=images,
                 vl_llm=vl_llm,
-                files=list(plan.files),
+                files=files_list,
             )
             if settings.memory_enabled and runtime.pool is not None:
                 # P0-5：记忆沉淀是写效果；评测态下即使误注入 pool 也必须 Fail Closed。
