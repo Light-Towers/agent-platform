@@ -822,9 +822,8 @@ def _resolve_web_ui_dist() -> pathlib.Path | None:
 # 为什么不改进 identity_middleware.py 的默认集：``skip_paths`` 本就是构造入参
 # （``identity_middleware.py:113`` 实取），改默认集会同时波及另外五个服务的同形契约，
 # 而那个文件此刻正被并行线修改（D-h）。
-# ⚠ 匹配是**精确相等**（``scope["path"] in self._skip``）而非前缀 ⇒ 本集盖不住带子路径的
-# 挂载面（/ui 的 assets），enforce 档下的静态资源面是已知缺口，登记在方案 §9。
-# 两处默认集不一致时不会报错、只会“登录页在 observe 档能用、enforce 档登不进”⇒ 靠 A5 用例钉。
+# 静态 UI 壳与 assets 走 ``skip_prefixes=("/ui",)`` 放行；数据接口仍由路由依赖严格鉴权。
+# 精确 skip_paths 只覆盖健康 / 文档 / 登录端点，不承载挂载前缀。
 _IDENTITY_SKIP_PATHS: tuple[str, ...] = (
     "/health",
     "/healthz",
@@ -924,7 +923,7 @@ def create_app() -> FastAPI:
     # （``add_middleware\s*\(\s*IdentityMiddleware``，lint_architecture.py:855 取 splitlines 逐行比）
     # ⇒ 拆行会把 “装了门卫” 的服务判成漏装（本轮实踩：改 skip_paths 时拆成多行，P13 当场报红）。
     # skip_paths 显式列写 = 中间件构造默认集 + 两个登录端点（方案 D-h/A5），理由见常量注释。
-    app.add_middleware(IdentityMiddleware, skip_paths=_IDENTITY_SKIP_PATHS)
+    app.add_middleware(IdentityMiddleware, skip_paths=_IDENTITY_SKIP_PATHS, skip_prefixes=("/ui",))
     app.include_router(router)
     # 前端产物只发页面壳与静态资源：鉴权仍由各数据接口的 verify_api_key 依赖把守（与
     # /console.html 同惯例：壳免鉴权、数据要登录令牌）——本仓鉴权是每路由依赖而非中间件，

@@ -3,11 +3,23 @@
 
 from __future__ import annotations
 
+import io
+
 from agent_core.guardrails.errors import install_error_handlers
 from agent_server.api.auth import require_feature, verify_api_key
 from agent_server.api.chat_router import router
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from PIL import Image
+
+
+def _png_bytes() -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (2, 2), color=(1, 2, 3)).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+_TINY_PNG = _png_bytes()
 
 
 def _client() -> TestClient:
@@ -32,7 +44,7 @@ def test_multipart_session_id_recognized(monkeypatch):
     client = _client()
     resp = client.post(
         "/chat/upload-image",
-        files={"file": ("a.png", b"\x89PNG\r\n\x1a\nfake", "image/png")},
+        files={"file": ("a.png", _TINY_PNG, "image/png")},
         data={"session_id": "sess-123"},
     )
     assert resp.status_code == 200, resp.text
@@ -54,7 +66,7 @@ def test_reject_missing_session_id(monkeypatch):
     client = _client()
     resp = client.post(
         "/chat/upload-image",
-        files={"file": ("a.png", b"\x89PNG\r\n\x1a\nfake", "image/png")},
+        files={"file": ("a.png", _TINY_PNG, "image/png")},
         data={},
     )
     assert resp.status_code == 400

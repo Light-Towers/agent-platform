@@ -3,7 +3,6 @@
 import base64
 import hashlib
 import logging
-import re
 import uuid
 from typing import Any
 
@@ -28,6 +27,7 @@ from agent_server.api.auth import require_feature, resolve_thread_id, verify_api
 from agent_server.config import get_settings
 from agent_server.document_parse import DocumentParseError, parse_document_isolated
 from agent_server.evidence_sink import bind_sink, reset_sink
+from agent_server.image_validation import is_image_data_uri_shape, validate_image_data_uri
 from agent_server.memory import thread_persist as _thread_persist
 from agent_server.rag.embed import embed_query
 from agent_server.rich_answer_adapter import to_rich_answer
@@ -963,6 +963,13 @@ async def _resolve_images(
         if not isinstance(item, str) or not item:
             continue
         if _is_allowed_image_data_uri(item):
+            try:
+                validate_image_data_uri(item)
+            except AppError as exc:
+                if issues is not None:
+                    issues.append(f"inline-image: {exc.code}")
+                logger.warning("inline image data URI rejected: code=%s", exc.code)
+                continue
             out.append(item)
             continue
         if item.startswith("http://") or item.startswith("https://"):
@@ -1002,18 +1009,9 @@ def _ref_signature(items: list[str]) -> str:
     return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:16]
 
 
-_ALLOWED_IMAGE_DATA_URI_RE = re.compile(
-    r"^data:image/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$", re.IGNORECASE
-)
-_MAX_IMAGE_DATA_URI_CHARS = 8 * 1024 * 1024  # 约 6MB 解码后图片，防超大 data URI 进 prompt
-
-
 def _is_allowed_image_data_uri(value: str) -> bool:
-    """受控 data URI：白名单 MIME + 纯 base64 + 长度上限；不接收 SVG/脚本型 URI。"""
-    return (
-        len(value) <= _MAX_IMAGE_DATA_URI_CHARS
-        and _ALLOWED_IMAGE_DATA_URI_RE.fullmatch(value) is not None
-    )
+    """准入前只做轻量形状判断；真正 Base64 与图片解码在 _resolve_images 内做。"""
+    return is_image_data_uri_shape(value)
 
 
 def _image_ref_signature(context: dict, tenant: str, session_id: str) -> str:
