@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import io
 from pathlib import Path
@@ -50,6 +51,48 @@ async def test_isolated_extract_returns_budgeted_text():
     raw = b"y" * (MAX_PARSE_CHARS + 50)
     text = await parse_document_isolated("a.txt", raw)
     assert len(text) == MAX_PARSE_CHARS
+
+
+def test_child_program_sets_os_resource_limits():
+    from agent_server.document_parse import _CHILD_PROGRAM
+
+    assert "RLIMIT_CPU" in _CHILD_PROGRAM
+    assert "RLIMIT_AS" in _CHILD_PROGRAM
+    assert "RLIMIT_FSIZE" in _CHILD_PROGRAM
+
+
+@pytest.mark.asyncio
+async def test_isolated_parser_cleans_child_on_cancellation(monkeypatch):
+    from agent_server import document_parse
+
+    class _FakeProcess:
+        returncode = None
+        killed = False
+        waited = False
+
+        async def communicate(self, raw=b""):
+            await asyncio.sleep(10)
+
+        def kill(self):
+            self.killed = True
+            self.returncode = -9
+
+        async def wait(self):
+            self.waited = True
+            return self.returncode or 0
+
+    fake = _FakeProcess()
+
+    async def _fake_exec(*args, **kwargs):
+        return fake
+
+    monkeypatch.setattr(document_parse.asyncio, "create_subprocess_exec", _fake_exec)
+    task = asyncio.create_task(document_parse.parse_document_isolated("a.txt", b"x", timeout=60))
+    await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert fake.killed and fake.waited
 
 
 def test_isolated_parser_does_not_depend_on_caller_main_guard():

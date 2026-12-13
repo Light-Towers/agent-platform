@@ -65,6 +65,29 @@ async def get_image(
     return bytes(row[0]), _LEGACY_CONTENT_TYPES.get(content_type.lower(), content_type)
 
 
+async def get_image_metadata(
+    ref: str, tenant_id: str, session_id: str | None = None
+) -> tuple[str, str] | None:
+    """只取 content_type/name，不读 bytea：返回 (mime, name)。"""
+    if not ref.startswith(f"chat-images/{tenant_id}/"):
+        return None
+    pool = get_pool()
+    if pool is None:
+        return None
+    sql = "SELECT content_type FROM chat_images WHERE ref=%s AND tenant_id=%s"
+    params: tuple = (ref, tenant_id)
+    if session_id is not None:
+        sql += " AND session_id=%s"
+        params = (ref, tenant_id, session_id)
+    async with pool.connection() as conn:
+        cur = await conn.execute(sql, params)
+        row = await cur.fetchone()
+    if row is None:
+        return None
+    mime = str(row[0] or "")
+    return _LEGACY_CONTENT_TYPES.get(mime.lower(), mime), ""
+
+
 async def _delete_expired_with_conn(conn) -> int:
     cutoff = datetime.now(UTC) - timedelta(days=get_settings().chat_image_ttl_days)
     cur = await conn.execute("DELETE FROM chat_images WHERE created_at < %s", (cutoff,))

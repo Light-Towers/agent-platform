@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import logging
+import re
 import uuid
 from typing import Any
 
@@ -347,6 +348,25 @@ async def query(
                     cached = str(cache_hit.value.get("answer") or "")
             except Exception:
                 logger.warning("L2 cache lookup failed; continue", exc_info=True)
+    async def _persist_completed_turn(
+        answer: str,
+        *,
+        snapshot=None,
+        attachments: list[dict[str, Any]] | None = None,
+    ) -> None:
+        """正常回答与缓存命中共用的历史落库出口；评测态仍 fail-closed。"""
+        if not answer or checkpointer is None:
+            return
+        guard_effect(SESSION_WRITE)
+        await _thread_persist.append_thread(
+            checkpointer,
+            thread_id,
+            req.query,
+            answer,
+            snapshot=snapshot,
+            attachments=[dict(a) for a in (attachments or [])],
+        )
+
     if cached:
         await lease.release()
         # P0-1（方案 B）：cache-hit 从未经 try_start 认领，但 submit 已留下 QUEUED 行——
@@ -360,6 +380,11 @@ async def query(
         async def _cached_stream():
             await _task_begin()
             yield _sse(await _emit({"type": "cache_hit", "text": cached}))
+            # 缓存命中同样形成一轮对话历史；轻量 ref 只保存服务端可验证的附件元数据。
+            cached_attachments = await _validated_attachment_metadata(
+                req.context, tenant, attachment_session
+            )
+            await _persist_completed_turn(cached, attachments=cached_attachments)
             await _task_finish("completed", answer_preview=cached)
             yield _sse(await _emit({"type": "done", "thread_id": thread_id, "tokens_used": request_usage["pre"] + request_usage["main"]}))
 
@@ -423,18 +448,30 @@ async def query(
         # 独立进程 + 页数/文本预算 + 硬超时，失败文件逐个跳过。
         if not cached:
             images = await _resolve_images(
-                req.context, tenant, attachment_session, validated_attachments
+                req.context, tenant, attachment_session, validated_attachments, attachment_issues
             ) if settings.image_qa_enabled else []
             parsed_files, parsed_file_attachments = await _resolve_files(
                 req.context, tenant, attachment_session, attachment_issues
             )
             files_list = parsed_files
             validated_attachments.extend(parsed_file_attachments)
-            if attachment_issues:
+            attachment_requested = (
+                len(req.context.get("images") or []) if isinstance(req.context, dict) else 0
+            ) + (
+                len(req.context.get("files") or []) if isinstance(req.context, dict) else 0
+            )
+            # accepted 指真正进入模型输入的附件；validated_attachments 只是可写历史的子集
+            # （data URI 可参与回答但不写历史，不能算跳过）。
+            accepted = len(images) + len(files_list)
+            rejected = len(attachment_issues)
+            skipped = max(0, attachment_requested - accepted - rejected)
+            if attachment_requested:
                 yield _sse(await _emit({
                     "type": "status",
                     "phase": "attachment",
-                    "skipped": len(attachment_issues),
+                    "accepted": accepted,
+                    "rejected": rejected,
+                    "skipped": skipped,
                     "reasons": attachment_issues[:8],
                 }))
 
@@ -781,6 +818,9 @@ async def _resolve_files(
             continue
         text = (text or "").strip()
         if not text:
+            if issues is not None:
+                issues.append(f"{name}: EMPTY_TEXT")
+            logger.warning("chat file extracted empty: ref=%s name=%s", ref, name)
             continue
         if get_settings().guard_enabled:
             from agent_core.guardrails.input_guard import guard_input
@@ -800,17 +840,47 @@ async def _resolve_files(
     return out, validated
 
 
+async def _validated_attachment_metadata(
+    context: dict, tenant: str, session_id: str
+) -> list[dict[str, str]]:
+    """缓存命中路径专用：只验证 ref 归属并取展示元数据，不读取字节、不解析。"""
+    if not session_id or not isinstance(context, dict):
+        return []
+    out: list[dict[str, str]] = []
+    for item in (context.get("images") or [])[:4]:
+        if not isinstance(item, str) or not item.startswith(f"chat-images/{tenant}/{session_id}/"):
+            continue
+        got = await _chat_images.get_image_metadata(item, tenant, session_id=session_id)
+        if got is None:
+            continue
+        mime, name = got
+        out.append({"kind": "image", "ref": item, "name": name or item.rsplit("/", 1)[-1], "mime": mime})
+    for item in (context.get("files") or [])[:_FILE_MAX_FILES]:
+        ref = item if isinstance(item, str) else (
+            str(item.get("ref") or item.get("file_ref") or "") if isinstance(item, dict) else ""
+        )
+        if not ref.startswith(f"chat-files/{tenant}/{session_id}/"):
+            continue
+        got = await _chat_files.get_file_metadata(ref, tenant, session_id=session_id)
+        if got is None:
+            continue
+        mime, name = got
+        out.append({"kind": "file", "ref": ref, "name": name or ref.rsplit("/", 1)[-1], "mime": mime})
+    return out
+
+
 async def _resolve_images(
     context: dict,
     tenant: str,
     session_id: str = "",
     validated: list[dict[str, str]] | None = None,
+    issues: list[str] | None = None,
 ) -> list[str]:
     """从 QueryRequest.context.images 取图片 ref，按租户+会话取字节转 data URI。
 
     - 最多 4 张，防 prompt 膨胀；
     - chat-images ref 必须属于 `tenant/session_id`；`session_id` 为空时不接受会话图片；
-    - data URI / 外部 http(s) URL 不经过会话附件存储，保持原行为；
+    - 只接受受控 data URI 与服务端签发 ref；外部 HTTP(S) URL 一律拒绝（SSRF 防线）；
     - 任一失败静默跳过该张（不拖垮问答），全部失败返回空 = 纯文本路径。
     """
     raw = context.get("images") if isinstance(context, dict) else None
@@ -820,14 +890,15 @@ async def _resolve_images(
     for item in raw[:4]:
         if not isinstance(item, str) or not item:
             continue
-        if item.startswith("data:image/"):
+        if _is_allowed_image_data_uri(item):
             out.append(item)
             continue
         if item.startswith("http://") or item.startswith("https://"):
-            # 外部可访问 URL 直接透传（VL 服务可拉取时）；集群内 ref 走下面 PG 读取。
-            if item.startswith("http://minio:") or item.startswith("http://minio/"):
-                continue  # 集群内地址 VL 服务访问不到，拒
-            out.append(item)
+            # 不把 URL 交给 VL 服务代抓：其网络位置和 DNS 视图不受本服务控制。
+            # 需要外部图片时先上传到 /chat/upload-image，由服务端生成 chat-images ref。
+            if issues is not None:
+                issues.append("external-image: EXTERNAL_URL_REJECTED")
+            logger.warning("external image URL rejected by SSRF policy")
             continue
         if session_id == "" or not item.startswith(f"chat-images/{tenant}/{session_id}/"):
             continue
@@ -859,8 +930,22 @@ def _ref_signature(items: list[str]) -> str:
     return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:16]
 
 
+_ALLOWED_IMAGE_DATA_URI_RE = re.compile(
+    r"^data:image/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$", re.IGNORECASE
+)
+_MAX_IMAGE_DATA_URI_CHARS = 8 * 1024 * 1024  # 约 6MB 解码后图片，防超大 data URI 进 prompt
+
+
+def _is_allowed_image_data_uri(value: str) -> bool:
+    """受控 data URI：白名单 MIME + 纯 base64 + 长度上限；不接收 SVG/脚本型 URI。"""
+    return (
+        len(value) <= _MAX_IMAGE_DATA_URI_CHARS
+        and _ALLOWED_IMAGE_DATA_URI_RE.fullmatch(value) is not None
+    )
+
+
 def _image_ref_signature(context: dict, tenant: str, session_id: str) -> str:
-    """图片 ref 轻量签名；只接受同一 tenant/session 的 chat-images ref 与 data/http 瞬时图片。"""
+    """图片 ref 轻量签名；只接受同一 tenant/session 的 chat-images ref 与受控 data URI。"""
     raw = context.get("images") if isinstance(context, dict) else None
     if not isinstance(raw, list):
         return ""
@@ -868,11 +953,7 @@ def _image_ref_signature(context: dict, tenant: str, session_id: str) -> str:
     for item in raw[:4]:
         if not isinstance(item, str) or not item:
             continue
-        if item.startswith("data:image/") or (
-            item.startswith("http://") and not item.startswith("http://minio:")
-        ) or (
-            item.startswith("https://") and not item.startswith("https://minio:")
-        ):
+        if _is_allowed_image_data_uri(item):
             items.append(hashlib.sha256(item.encode("utf-8")).hexdigest())
             continue
         if session_id and item.startswith(f"chat-images/{tenant}/{session_id}/"):

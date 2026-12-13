@@ -360,10 +360,12 @@ console.log('§G 消费面：快照契约、依据列表、class 与图标映射
     g3done.timeline[0].text.includes('本次请求合计 42 tokens'), g3done.timeline[0].text)
 
   const g3attach = applyFrame(initialState(), 'status', JSON.stringify({
-    type: 'status', phase: 'attachment', skipped: 1, reasons: ['a.pdf: PARSE_TIMEOUT'],
+    type: 'status', phase: 'attachment', accepted: 1, rejected: 1, skipped: 0,
+    reasons: ['a.pdf: PARSE_TIMEOUT'],
   }))
   check('G3b-2e 附件解析失败在过程里可见，不静默吞掉',
-    g3attach.timeline[0].text.includes('附件解析：跳过 1 项') &&
+    g3attach.timeline[0].text.includes('参与 1 项') &&
+    g3attach.timeline[0].text.includes('拒绝 1 项') &&
     g3attach.timeline[0].text.includes('解析超时'), g3attach.timeline[0].text)
 
   // G3b-3 失败重试必须恢复附件：只保留文字会让带图/带文档提问重试时静默丢附件。

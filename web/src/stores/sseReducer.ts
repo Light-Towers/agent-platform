@@ -324,6 +324,8 @@ const EVENT_HANDLERS = {
       const rewritten = p.rewrite_changed === true ? '已改写' : '未改写'
       text = `意图识别：${intent}；问题${rewritten}`
     } else if (p.phase === 'attachment') {
+      const accepted = count(p, 'accepted')
+      const rejected = count(p, 'rejected')
       const skipped = count(p, 'skipped')
       const reasonLabels: Record<string, string> = {
         PARSE_TIMEOUT: '解析超时',
@@ -331,7 +333,10 @@ const EVENT_HANDLERS = {
         PDF_ENCRYPTED: '加密 PDF 不支持',
         FILE_TYPE_UNSUPPORTED: '类型不支持',
         TOTAL_BUDGET_EXCEEDED: '附件总量超限',
+        EMPTY_TEXT: '解析结果为空',
         PARSE_FAILED: '解析失败',
+        PARSE_PROCESS_EXITED: '解析进程异常退出',
+        EXTERNAL_URL_REJECTED: '外部 URL 已拒绝',
       }
       const reasons = Array.isArray(p.reasons)
         ? p.reasons.slice(0, 3).map((raw) => {
@@ -340,7 +345,8 @@ const EVENT_HANDLERS = {
           return value.replace(code, reasonLabels[code] ?? '解析失败')
         }).join('；')
         : ''
-      text = `附件解析：跳过 ${skipped} 项${reasons ? `（${reasons}）` : ''}`
+      text = `附件解析：参与 ${accepted} 项；拒绝 ${rejected} 项；跳过 ${skipped} 项` +
+        (reasons ? `（${reasons}）` : '')
     } else if ('tokens_used' in p || 'steps' in p) {
       const tokens = count(p, 'tokens_used')
       const steps = Array.isArray(p.steps) ? p.steps.length : 0

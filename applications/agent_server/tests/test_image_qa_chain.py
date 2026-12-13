@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 
+import pytest
 from agent_server import chat_images as store
 from agent_server.api import query_router as qr
 from agent_server.planners.deterministic import DeterministicPlanner
@@ -107,6 +108,35 @@ async def test_image_qa_full_chain(monkeypatch):
     await DeterministicPlanner()._compose("这张图是什么", [], [], text, images=images, vl_llm=vl)
     assert len(vl.calls) == 1 and len(text.calls) == 0
     assert any(block.get("type") == "image_url" for block in vl.calls[0][1]["content"])
+
+
+def test_image_url_ssrf_policy():
+    from agent_server.api import query_router as qr
+
+    assert qr._is_allowed_image_data_uri("data:image/png;base64,AAAA")
+    assert not qr._is_allowed_image_data_uri("data:image/svg+xml;base64,AAAA")
+    assert not qr._is_allowed_image_data_uri("data:image/png,AAAA")
+    assert qr._image_ref_signature(
+        {"images": ["https://169.254.169.254/latest/meta-data"]}, "default", "s1"
+    ) == ""
+
+
+@pytest.mark.asyncio
+async def test_external_image_url_rejected(monkeypatch):
+    from agent_server.api import query_router as qr
+
+    fetched = []
+
+    async def _get_image(*args, **kwargs):
+        fetched.append(args)
+        return b"x", "image/png"
+
+    monkeypatch.setattr(qr._chat_images, "get_image", _get_image)
+    assert await qr._resolve_images(
+        {"images": ["http://127.0.0.1:8000/admin", "https://evil.example/a.png"]},
+        "default", "s1",
+    ) == []
+    assert fetched == []
 
 
 async def test_document_resolution_returns_validated_only(monkeypatch):

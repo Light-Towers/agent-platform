@@ -33,6 +33,15 @@ import sys
 
 from agent_server.document_parse import DocumentParseError, _budgeted_extract
 
+# OS 级兜底：解析子进程不是安全沙箱，但至少限制 CPU/内存/写文件大小。
+try:
+    import resource
+    resource.setrlimit(resource.RLIMIT_CPU, (5, 6))
+    resource.setrlimit(resource.RLIMIT_AS, (768 * 1024 * 1024, 768 * 1024 * 1024))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (1024 * 1024, 1024 * 1024))
+except Exception:
+    pass
+
 filename = sys.argv[1]
 max_chars = int(sys.argv[2])
 raw = sys.stdin.buffer.read()
@@ -129,12 +138,22 @@ async def parse_document_isolated(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,  # 原始异常只留子进程，不回显
         )
+        timeout_exc: asyncio.TimeoutError | None = None
+        stdout = b""
         try:
             stdout, _ = await asyncio.wait_for(process.communicate(raw), timeout=timeout)
         except asyncio.TimeoutError as exc:
-            process.kill()
-            await process.communicate()
-            raise DocumentParseError(f"文档解析超时（>{timeout:.0f}s）", "PARSE_TIMEOUT") from exc
+            timeout_exc = exc
+        finally:
+            # 覆盖超时、CancelledError、 communicate 异常三条路径：
+            # 请求结束/客户端断开后不留仍运行的解析子进程。
+            if process.returncode is None:
+                process.kill()
+            await process.wait()
+        if timeout_exc is not None:
+            raise DocumentParseError(
+                f"文档解析超时（>{timeout:.0f}s）", "PARSE_TIMEOUT"
+            ) from timeout_exc
         try:
             payload = json.loads(stdout.decode("utf-8", "replace"))
         except Exception as exc:
