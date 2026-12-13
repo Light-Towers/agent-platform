@@ -6,7 +6,7 @@ import asyncio
 from pathlib import Path
 
 import pytest
-from agent_server.api.query_router import _guarded_task_stream
+from agent_runtime.stream_lifecycle import guarded_task_stream
 
 
 def _state():
@@ -34,9 +34,9 @@ def test_all_query_streams_use_lifecycle_guard():
     root = Path(__file__).resolve().parents[2]
     source = (root / "applications/agent_server/api/query_router.py").read_text(encoding="utf-8")
     for marker in (
-        "_lifecycle_stream(_guard_stream(_blocked_stream()))",
-        "_lifecycle_stream(_guard_stream(_cached_stream()))",
-        "_lifecycle_stream(_guard_stream(_stream_with_usage()))",
+        "_resource_stream(_task_stream(_blocked_stream()))",
+        "_resource_stream(_task_stream(_cached_stream()))",
+        "_resource_stream(_task_stream(_stream_with_usage()))",
     ):
         assert marker in source, marker
 
@@ -51,7 +51,7 @@ async def test_guarded_stream_completed_once():
         await finish("completed", answer_preview="a")
 
     collected = [
-        chunk async for chunk in _guarded_task_stream(
+        chunk async for chunk in guarded_task_stream(
             body(), begin=begin, finish=finish,
             is_finished=is_finished, failure_frame=failure_frame,
         )
@@ -72,7 +72,7 @@ async def test_guarded_stream_exception_finishes_failed():
         raise RuntimeError("secret detail must not leak")
 
     collected = [
-        chunk async for chunk in _guarded_task_stream(
+        chunk async for chunk in guarded_task_stream(
             body(), begin=begin, finish=finish,
             is_finished=is_finished, failure_frame=failure_frame,
         )
@@ -96,7 +96,7 @@ async def test_guarded_stream_cancel_during_begin_finishes_failed():
     def is_finished():
         return bool(state["finished"])
 
-    stream = _guarded_task_stream(
+    stream = guarded_task_stream(
         _empty_body(),
         begin=begin, finish=finish, is_finished=is_finished,
     )
@@ -127,7 +127,7 @@ async def test_guarded_stream_client_close_finishes_failed():
         yield "a"
         await asyncio.Event().wait()
 
-    stream = _guarded_task_stream(
+    stream = guarded_task_stream(
         body(), begin=begin, finish=finish,
         is_finished=is_finished, failure_frame=failure_frame,
     )

@@ -146,7 +146,13 @@ async def upload_chat_image(
     actual_ext = _image_ext_from_content(content)
     if actual_ext is None or actual_ext != declared_ext:
         raise AppError(415, "IMAGE_CONTENT_MISMATCH", "图片内容与声明类型不一致")
-    validated_image = await validate_image_bytes_async(content, actual_ext)
+    validated_image = await validate_image_bytes_async(
+        content, actual_ext,
+        max_pixels=getattr(settings, "image_max_pixels", 20_000_000),
+        max_dimension=getattr(settings, "image_max_dimension", 8192),
+        max_frames=getattr(settings, "image_max_frames", 200),
+        concurrency=getattr(settings, "image_decode_concurrency", 2),
+    )
     actual_ext = validated_image.ext
     canonical_type = _IMAGE_EXT_TO_MIME[actual_ext]
 

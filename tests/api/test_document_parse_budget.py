@@ -237,7 +237,7 @@ async def test_total_attachment_budget_not_exceeded(monkeypatch):
         assert ref in refs
         return b"x", "text/plain", ref.rsplit("/", 1)[-1]
 
-    async def _parse(name, content, *, max_chars=30000):
+    async def _parse(name, content, *, max_chars=30000, **_kwargs):
         return "x" * 30000
 
     monkeypatch.setattr(query_router._chat_files, "get_file", _get_file)

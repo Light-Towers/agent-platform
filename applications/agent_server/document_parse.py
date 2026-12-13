@@ -23,6 +23,7 @@ DEFAULT_PARSE_TIMEOUT_SECONDS = 10.0
 MAX_PARSE_CONCURRENCY = 2
 
 _parse_slots = asyncio.Semaphore(MAX_PARSE_CONCURRENCY)
+_PARSE_SLOTS: dict[int, asyncio.Semaphore] = {}
 
 # 子进程自举代码：只 import 解析模块、从 stdin 读字节、向 stdout 写 JSON。
 # 不用 multiprocessing.spawn，避免依赖调用方主模块的 __main__ 保护。
@@ -30,14 +31,15 @@ _CHILD_PROGRAM = r"""
 import json
 import sys
 
+_budgets = json.loads(sys.argv[3]) if len(sys.argv) > 3 else {}
 # 必须先设 OS 限制，再导入任何解析/应用模块，让导入阶段也处在预算内。
 limits = {}
 try:
     import resource
     for _name, _rid, _budget in (
-        ("cpu", resource.RLIMIT_CPU, 5),
-        ("memory", resource.RLIMIT_AS, 768 * 1024 * 1024),
-        ("file_size", resource.RLIMIT_FSIZE, 1024 * 1024),
+        ("cpu", resource.RLIMIT_CPU, int(_budgets.get("cpu_limit_seconds", 5))),
+        ("memory", resource.RLIMIT_AS, int(_budgets.get("memory_limit_mb", 768)) * 1024 * 1024),
+        ("file_size", resource.RLIMIT_FSIZE, int(_budgets.get("file_size_limit_mb", 1)) * 1024 * 1024),
     ):
         try:
             _cur_soft, _cur_hard = resource.getrlimit(_rid)
@@ -56,7 +58,10 @@ filename = sys.argv[1]
 max_chars = int(sys.argv[2])
 raw = sys.stdin.buffer.read()
 try:
-    result = {**base, "ok": True, "text": _budgeted_extract(filename, raw, max_chars), "code": "OK"}
+    result = {**base, "ok": True, "text": _budgeted_extract(
+        filename, raw, max_chars,
+        pdf_max_pages=int(_budgets.get("pdf_max_pages", 200)),
+    ), "code": "OK"}
 except DocumentParseError as exc:
     result = {**base, "ok": False, "text": "", "code": exc.code}
 except BaseException:
@@ -73,8 +78,15 @@ class DocumentParseError(ValueError):
         self.code = code
 
 
-def _budgeted_extract(filename: str, raw: bytes, max_chars: int = MAX_PARSE_CHARS) -> str:
+def _budgeted_extract(
+    filename: str,
+    raw: bytes,
+    max_chars: int = MAX_PARSE_CHARS,
+    *,
+    pdf_max_pages: int | None = None,
+) -> str:
     """子进程内执行：按预算抽取；限制页数、不先拼全文再截断。"""
+    pdf_max_pages = MAX_PDF_PAGES if pdf_max_pages is None else pdf_max_pages
     suffix = "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     if suffix in {".md", ".markdown", ".txt"}:
         return raw.decode("utf-8", errors="replace")[:max_chars]
@@ -122,9 +134,9 @@ def _budgeted_extract(filename: str, raw: bytes, max_chars: int = MAX_PARSE_CHAR
         reader = PdfReader(io.BytesIO(raw))
         if reader.is_encrypted:
             raise DocumentParseError("加密 PDF 不支持对话附件", "PDF_ENCRYPTED")
-        if len(reader.pages) > MAX_PDF_PAGES:
+        if len(reader.pages) > pdf_max_pages:
             raise DocumentParseError(
-                f"PDF 页数超过 {MAX_PDF_PAGES} 页上限", "PDF_PAGES_EXCEEDED"
+                f"PDF 页数超过 {pdf_max_pages} 页上限", "PDF_PAGES_EXCEEDED"
             )
         parts = []
         used = 0
@@ -147,11 +159,25 @@ async def parse_document_isolated(
     *,
     timeout: float = DEFAULT_PARSE_TIMEOUT_SECONDS,
     max_chars: int = MAX_PARSE_CHARS,
+    pdf_max_pages: int = MAX_PDF_PAGES,
+    cpu_limit_seconds: int = 5,
+    memory_limit_mb: int = 768,
+    file_size_limit_mb: int = 1,
+    concurrency: int = MAX_PARSE_CONCURRENCY,
 ) -> str:
     """在独立 Python 子进程里解析文档；失败/超时抛 DocumentParseError。"""
-    async with _parse_slots:
+    slots = _parse_slots if concurrency == MAX_PARSE_CONCURRENCY else _PARSE_SLOTS.setdefault(
+        concurrency, asyncio.Semaphore(concurrency)
+    )
+    budgets = json.dumps({
+        "pdf_max_pages": pdf_max_pages,
+        "cpu_limit_seconds": cpu_limit_seconds,
+        "memory_limit_mb": memory_limit_mb,
+        "file_size_limit_mb": file_size_limit_mb,
+    })
+    async with slots:
         process = await asyncio.create_subprocess_exec(
-            sys.executable, "-c", _CHILD_PROGRAM, filename, str(max_chars),
+            sys.executable, "-c", _CHILD_PROGRAM, filename, str(max_chars), budgets,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,  # 原始异常只留子进程，不回显

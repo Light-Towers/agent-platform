@@ -205,7 +205,7 @@ const displayTerminal = computed<Terminal>(() => {
   if (replay.value === null) return snap.value.terminal
   const status = replay.value.task.status
   if (status === 'completed') return 'completed'
-  if (status === 'failed' || status === 'rejected') return 'failed'
+  if (status === 'failed' || status === 'rejected' || status === 'cancelled') return 'failed'
   return 'open'  // running/未知：按未完成渲染，不猜终态
 })
 const displayRequestId = computed(() =>

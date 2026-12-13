@@ -21,6 +21,7 @@ MAX_IMAGE_FRAMES = 200
 MAX_IMAGE_DATA_URI_CHARS = 8 * 1024 * 1024
 MAX_IMAGE_DECODE_CONCURRENCY = 2
 _image_decode_slots = asyncio.Semaphore(MAX_IMAGE_DECODE_CONCURRENCY)
+_IMAGE_SLOTS: dict[int, asyncio.Semaphore] = {}
 
 _IMAGE_DATA_URI_RE = re.compile(
     r"^data:image/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]*={0,2}$",
@@ -56,9 +57,9 @@ class ValidatedImage:
     frames: int
 
 
-def is_image_data_uri_shape(value: str) -> bool:
+def is_image_data_uri_shape(value: str, max_chars: int = MAX_IMAGE_DATA_URI_CHARS) -> bool:
     """轻量形状校验：准入前缓存签名可用；不做解码。"""
-    return len(value) <= MAX_IMAGE_DATA_URI_CHARS and _IMAGE_DATA_URI_RE.fullmatch(value) is not None
+    return len(value) <= max_chars and _IMAGE_DATA_URI_RE.fullmatch(value) is not None
 
 
 def _decode_error(detail: str, code: str = "IMAGE_DECODE_FAILED") -> AppError:
@@ -66,8 +67,18 @@ def _decode_error(detail: str, code: str = "IMAGE_DECODE_FAILED") -> AppError:
     return AppError(415, code, detail)
 
 
-def validate_image_bytes(content: bytes, expected_ext: str | None = None) -> ValidatedImage:
+def validate_image_bytes(
+    content: bytes,
+    expected_ext: str | None = None,
+    *,
+    max_pixels: int | None = None,
+    max_dimension: int | None = None,
+    max_frames: int | None = None,
+) -> ValidatedImage:
     """校验图片完整性、类型、尺寸和帧数；失败抛 AppError（固定错误码）。"""
+    max_pixels = MAX_IMAGE_PIXELS if max_pixels is None else max_pixels
+    max_dimension = MAX_IMAGE_DIMENSION if max_dimension is None else max_dimension
+    max_frames = MAX_IMAGE_FRAMES if max_frames is None else max_frames
     if not content:
         raise _decode_error("图片内容为空", "IMAGE_EMPTY")
     try:
@@ -86,11 +97,11 @@ def validate_image_bytes(content: bytes, expected_ext: str | None = None) -> Val
             frames = int(getattr(probe, "n_frames", 1) or 1)
             if width <= 0 or height <= 0:
                 raise _decode_error("图片尺寸无效")
-            if width > MAX_IMAGE_DIMENSION or height > MAX_IMAGE_DIMENSION:
+            if width > max_dimension or height > max_dimension:
                 raise _decode_error("图片尺寸超过上限", "IMAGE_DIMENSION_EXCEEDED")
-            if width * height > MAX_IMAGE_PIXELS:
+            if width * height > max_pixels:
                 raise _decode_error("图片像素规模超过上限", "IMAGE_PIXELS_EXCEEDED")
-            if frames > MAX_IMAGE_FRAMES:
+            if frames > max_frames:
                 raise _decode_error("图片帧数超过上限", "IMAGE_FRAMES_EXCEEDED")
             probe.verify()
     except AppError:
@@ -109,9 +120,17 @@ def validate_image_bytes(content: bytes, expected_ext: str | None = None) -> Val
     return ValidatedImage(ext=ext, mime=_EXT_TO_MIME[ext], width=width, height=height, frames=frames)
 
 
-def validate_image_data_uri(value: str) -> ValidatedImage:
+def validate_image_data_uri(
+    value: str,
+    *,
+    max_chars: int | None = None,
+    max_pixels: int | None = None,
+    max_dimension: int | None = None,
+    max_frames: int | None = None,
+) -> ValidatedImage:
     """严格校验 Data URI：先形状、再 Base64、最后真实图片内容。"""
-    if not is_image_data_uri_shape(value):
+    max_chars = MAX_IMAGE_DATA_URI_CHARS if max_chars is None else max_chars
+    if not is_image_data_uri_shape(value, max_chars=max_chars):
         raise _decode_error("图片 Data URI 格式不合法")
     ext = value.split(",", 1)[0].split("/", 1)[1].split(";", 1)[0].lower()
     encoded = value.split(",", 1)[1]
@@ -119,18 +138,40 @@ def validate_image_data_uri(value: str) -> ValidatedImage:
         raw = base64.b64decode(encoded, validate=True)
     except (ValueError, base64.binascii.Error) as exc:
         raise _decode_error("图片 Base64 编码不合法") from exc
-    return validate_image_bytes(raw, expected_ext=ext)
+    return validate_image_bytes(
+        raw, expected_ext=ext, max_pixels=max_pixels,
+        max_dimension=max_dimension, max_frames=max_frames,
+    )
 
 
-async def validate_image_bytes_async(content: bytes, expected_ext: str | None = None) -> ValidatedImage:
+def _slots_for(limit: int) -> asyncio.Semaphore:
+    """按并发上限缓存 Semaphore；默认仍复用模块实例，兼容既有 monkeypatch。"""
+    if limit == MAX_IMAGE_DECODE_CONCURRENCY:
+        return _image_decode_slots
+    slots = _IMAGE_SLOTS.setdefault(limit, asyncio.Semaphore(limit))
+    return slots
+
+
+async def validate_image_bytes_async(
+    content: bytes,
+    expected_ext: str | None = None,
+    *,
+    max_pixels: int | None = None,
+    max_dimension: int | None = None,
+    max_frames: int | None = None,
+    concurrency: int = MAX_IMAGE_DECODE_CONCURRENCY,
+) -> ValidatedImage:
     """线程池 + 并发上限执行图片解码，避免阻塞事件循环和并发内存峰值。"""
-    async with _image_decode_slots:
-        return await asyncio.to_thread(validate_image_bytes, content, expected_ext)
+    async with _slots_for(concurrency):
+        return await asyncio.to_thread(
+            validate_image_bytes, content, expected_ext,
+            max_pixels=max_pixels, max_dimension=max_dimension, max_frames=max_frames,
+        )
 
 
-async def validate_image_data_uri_async(value: str) -> ValidatedImage:
+async def validate_image_data_uri_async(value: str, **budgets) -> ValidatedImage:
     """Data URI 的异步校验入口（先做零成本形状判断，再进有界线程池）。"""
-    if not is_image_data_uri_shape(value):
+    if not is_image_data_uri_shape(value, max_chars=budgets.get("max_chars") or MAX_IMAGE_DATA_URI_CHARS):
         raise _decode_error("图片 Data URI 格式不合法")
-    async with _image_decode_slots:
-        return await asyncio.to_thread(validate_image_data_uri, value)
+    async with _slots_for(budgets.get("concurrency", MAX_IMAGE_DECODE_CONCURRENCY)):
+        return await asyncio.to_thread(validate_image_data_uri, value, **budgets)

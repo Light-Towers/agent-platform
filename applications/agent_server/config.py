@@ -58,6 +58,23 @@ class Settings(BaseLLMSettings):
     vl_api_key: str = ""
     image_qa_enabled: bool = True  # 关掉时带图请求降级为文本占位，不崩
     image_qa_force_deterministic: bool = True  # 带图请求强制走 deterministic（graph 路径不支持图）
+    # 解析与图片资源预算（plan-query-lifecycle-global-contract-2026-12-13 P2）
+    document_pdf_max_pages: int = 200
+    document_parse_max_files: int = 4
+    document_parse_max_chars_per_file: int = 30000
+    document_parse_total_chars: int = 60000
+    document_parse_timeout_seconds: float = 10.0
+    document_parse_total_timeout_seconds: float = 30.0
+    document_parse_concurrency: int = 2
+    document_parse_cpu_limit_seconds: int = 5
+    document_parse_memory_limit_mb: int = 768
+    document_parse_file_size_limit_mb: int = 1
+    image_max_pixels: int = 20_000_000
+    image_max_dimension: int = 8192
+    image_max_frames: int = 200
+    image_data_uri_max_chars: int = 8 * 1024 * 1024
+    image_decode_concurrency: int = 2
+
     # 会话上传图片存 PG bytea（chat_images 表）；单张上限字节数 + 保留天数（TTL 清理）
     chat_image_max_bytes: int = 5 * 1024 * 1024
     chat_file_max_bytes: int = 20 * 1024 * 1024   # 对话文档上传单文件大小上限（PDF/docx/txt/md）

@@ -153,7 +153,7 @@ async def test_document_resolution_returns_validated_only(monkeypatch):
             return b"hello", "text/plain", "a.txt"
         return None
 
-    async def _parse(name, content, *, max_chars=30000):
+    async def _parse(name, content, *, max_chars=30000, **_kwargs):
         assert name == "a.txt"  # 请求体的 evil.pdf 不得改变服务端可信文件名
         return content.decode("utf-8")
 

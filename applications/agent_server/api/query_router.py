@@ -16,6 +16,7 @@ from agent_runtime.execution_scheduler import QueueFull
 from agent_runtime.planner.execution_policy import SESSION_WRITE, guard_effect
 from agent_runtime.planner.protocol import PlannerContext
 from agent_runtime.schemas import ADMISSION_ADMITTED, ADMISSION_QUEUED, ADMISSION_REJECTED
+from agent_runtime.stream_lifecycle import guarded_task_stream, resource_lifecycle_stream
 from agent_runtime.workspace_registry import asserted_user_id, resolve_workspace, server_tenant_id
 from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import StreamingResponse
@@ -37,55 +38,6 @@ from agent_server.schemas import Priority, QueryRequest
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
-
-_FAILED_STREAM_ERROR = "流异常终止（客户端中断或未到达终态）"
-
-
-async def _guarded_task_stream(
-    body,
-    *,
-    begin,
-    finish,
-    is_finished,
-    failure_frame=None,
-    cancel_status: str = "failed",
-):
-    """统一 SSE 任务生命周期：begin 一次；任何退出路径都必须落终态。
-
-    CancelledError / GeneratorExit 不进 except Exception，由 finally 兜底；
-    Exception 先落 failed 再发固定错误帧（不回显异常原文）。
-    """
-    try:
-        await begin()
-        async for chunk in body:
-            yield chunk
-    except asyncio.CancelledError:
-        if not is_finished():
-            try:
-                await finish(cancel_status, error=_FAILED_STREAM_ERROR)
-            except Exception:  # noqa: BLE001 — 终态写入失败不能再阻断清理
-                logger.warning("task cancelled terminal write failed", exc_info=True)
-        raise
-    except Exception:
-        logger.exception("task stream failed")
-        if not is_finished():
-            try:
-                await finish("failed", error=_FAILED_STREAM_ERROR)
-            except Exception:  # noqa: BLE001 — 终态写入失败不能再阻断清理
-                logger.warning("task failed terminal write failed", exc_info=True)
-        if failure_frame is not None:
-            try:
-                yield await failure_frame()
-            except Exception:  # noqa: BLE001 — 错误帧失败不能覆盖原始退出
-                logger.warning("task failure frame write failed", exc_info=True)
-        return
-    finally:
-        if not is_finished():
-            try:
-                await finish("failed", error=_FAILED_STREAM_ERROR)
-            except Exception:  # noqa: BLE001 — 清理失败只记日志
-                logger.warning("task terminal write failed", exc_info=True)
-
 
 async def compute_intent_rewrite(
     *,
@@ -378,9 +330,9 @@ async def query(
             "INTERNAL_ERROR", "任务流异常终止", get_request_id() or request_id
         )))
 
-    def _guard_stream(body):
-        """所有 SSE 流共用的生命周期外壳。"""
-        return _guarded_task_stream(
+    def _task_stream(body):
+        """SSE 任务生命周期装配：单一实现在 agent_runtime.stream_lifecycle。"""
+        return guarded_task_stream(
             body,
             begin=_task_begin,
             finish=_task_finish,
@@ -389,46 +341,48 @@ async def query(
             cancel_status="cancelled",
         )
 
-    async def _lifecycle_stream(body):
-        """统一资源生命周期：覆盖所有 SSE 流从开始到取消/异常的退出路径。"""
-        try:
-            async for chunk in body:
-                yield chunk
-        except asyncio.CancelledError:
-            nonlocal stream_cancelled
-            stream_cancelled = True
-            raise
-        finally:
-            if scheduler is not None:
-                from agent_runtime.execution_scheduler import QueueStatus
+    def _mark_cancelled() -> None:
+        nonlocal stream_cancelled
+        stream_cancelled = True
 
-                target = (
-                    QueueStatus.COMPLETED if stream_completed
-                    else QueueStatus.CANCELLED if (stream_cancelled or stream_rejected)
-                    else QueueStatus.FAILED
-                )
-                try:
-                    if scheduler_started:
-                        await scheduler.complete(request_id, target)
-                    elif scheduler_enqueued:
-                        await scheduler.cancel(request_id)
-                except Exception:
-                    logger.warning("scheduler terminal cleanup failed", exc_info=True)
-            if status_store is not None:
-                from agent_runtime.execution_status import ExecutionStatus, ExecutionStatusRecord
+    async def _finalize_resources() -> None:
+        """本请求的资源清场策略；循环/状态机由 runtime 外壳保证调用。"""
+        if scheduler is not None:
+            from agent_runtime.execution_scheduler import QueueStatus
 
-                target_status = (
-                    ExecutionStatus.SUCCEEDED if stream_completed
-                    else ExecutionStatus.CANCELLED if (stream_cancelled or stream_rejected)
-                    else ExecutionStatus.FAILED
-                )
-                try:
-                    await status_store.save(ExecutionStatusRecord(
-                        execution_id=request_id, status=target_status
-                    ))
-                except Exception:
-                    logger.warning("status save terminal failed", exc_info=True)
-            await lease.release()
+            target = (
+                QueueStatus.COMPLETED if stream_completed
+                else QueueStatus.CANCELLED if (stream_cancelled or stream_rejected)
+                else QueueStatus.FAILED
+            )
+            try:
+                if scheduler_started:
+                    await scheduler.complete(request_id, target)
+                elif scheduler_enqueued:
+                    await scheduler.cancel(request_id)
+            except Exception:
+                logger.warning("scheduler terminal cleanup failed", exc_info=True)
+        if status_store is not None:
+            from agent_runtime.execution_status import ExecutionStatus, ExecutionStatusRecord
+
+            target_status = (
+                ExecutionStatus.SUCCEEDED if stream_completed
+                else ExecutionStatus.CANCELLED if (stream_cancelled or stream_rejected)
+                else ExecutionStatus.FAILED
+            )
+            try:
+                await status_store.save(ExecutionStatusRecord(
+                    execution_id=request_id, status=target_status
+                ))
+            except Exception:
+                logger.warning("status save terminal failed", exc_info=True)
+        await lease.release()
+
+    def _resource_stream(body):
+        """SSE 资源生命周期装配：单一实现在 agent_runtime.stream_lifecycle。"""
+        return resource_lifecycle_stream(
+            body, finalize=_finalize_resources, on_cancel=_mark_cancelled
+        )
 
     if settings.guard_enabled:
         from agent_core.guardrails.input_guard import guard_input
@@ -444,7 +398,7 @@ async def query(
                 yield _sse(await _emit({"type": "done", "thread_id": thread_id, "tokens_used": request_usage["pre"] + request_usage["main"]}))
 
             return StreamingResponse(
-                _lifecycle_stream(_guard_stream(_blocked_stream())),
+                _resource_stream(_task_stream(_blocked_stream())),
                 media_type="text/event-stream",
                 headers={"X-Trace-Id": request_id},
             )
@@ -555,7 +509,7 @@ async def query(
         # R10：cache_hit 旁路同样落 span 属性（请求级 span 由中间件创建，此处补业务语义）
         record_request_attributes({"cache_hit": True})
         return StreamingResponse(
-            _lifecycle_stream(_guard_stream(_cached_stream())),
+            _resource_stream(_task_stream(_cached_stream())),
             media_type="text/event-stream",
             headers={"X-Trace-Id": request_id},
         )
@@ -627,7 +581,7 @@ async def query(
         # 独立进程 + 页数/文本预算 + 硬超时，失败文件逐个跳过。
         if not cached:
             try:
-                async with asyncio.timeout(_ATTACHMENT_TOTAL_TIMEOUT_SECONDS):
+                async with asyncio.timeout(settings.document_parse_total_timeout_seconds):
                     images = await _resolve_images(
                         req.context, tenant, attachment_session, validated_attachments, attachment_issues
                     ) if settings.image_qa_enabled else []
@@ -898,16 +852,16 @@ async def query(
             await _record_usage()
 
     return StreamingResponse(
-        _lifecycle_stream(_guard_stream(_stream_with_usage())),
+        _resource_stream(_task_stream(_stream_with_usage())),
         media_type="text/event-stream",
         headers={"X-Trace-Id": request_id},
     )
 
 
-_FILE_MAX_PER_FILE_CHARS = 30_000  # 单个附件抽取文本上限（防 token 膨胀）
-_FILE_TOTAL_MAX_CHARS = 60_000    # 单轮所有附件合计上限
+# 以下常量仅为未注入 Settings 的测试默认；生产值来自 config.py 的 *_budgets 配置。
+_FILE_MAX_PER_FILE_CHARS = 30_000
+_FILE_TOTAL_MAX_CHARS = 60_000
 _FILE_MAX_FILES = 4
-_ATTACHMENT_TOTAL_TIMEOUT_SECONDS = 30.0  # 单轮附件解析总 deadline（不是每文件重新计时）
 
 
 async def _resolve_files(
@@ -927,10 +881,14 @@ async def _resolve_files(
     raw = context.get("files") if isinstance(context, dict) else None
     if not isinstance(raw, list):
         return [], []
+    settings = get_settings()
+    max_files = getattr(settings, "document_parse_max_files", _FILE_MAX_FILES)
+    per_file = getattr(settings, "document_parse_max_chars_per_file", _FILE_MAX_PER_FILE_CHARS)
+    total_limit = getattr(settings, "document_parse_total_chars", _FILE_TOTAL_MAX_CHARS)
     out: list[dict[str, str]] = []
     validated: list[dict[str, str]] = []
     total_chars = 0
-    for item in raw[:_FILE_MAX_FILES]:
+    for item in raw[:max_files]:
         ref = ""
         name = ""
         if isinstance(item, str):
@@ -954,7 +912,13 @@ async def _resolve_files(
         name = db_name or ref.rsplit("/", 1)[-1]
         try:
             text = await parse_document_isolated(
-                name, content, max_chars=_FILE_MAX_PER_FILE_CHARS
+                name, content, max_chars=per_file,
+                timeout=getattr(settings, "document_parse_timeout_seconds", 10.0),
+                pdf_max_pages=getattr(settings, "document_pdf_max_pages", 200),
+                cpu_limit_seconds=getattr(settings, "document_parse_cpu_limit_seconds", 5),
+                memory_limit_mb=getattr(settings, "document_parse_memory_limit_mb", 768),
+                file_size_limit_mb=getattr(settings, "document_parse_file_size_limit_mb", 1),
+                concurrency=getattr(settings, "document_parse_concurrency", 2),
             )
         except DocumentParseError as exc:
             if issues is not None:
@@ -972,18 +936,18 @@ async def _resolve_files(
                 issues.append(f"{name}: EMPTY_TEXT")
             logger.warning("chat file extracted empty: ref=%s name=%s", ref, name)
             continue
-        if get_settings().guard_enabled:
+        if settings.guard_enabled:
             from agent_core.guardrails.input_guard import guard_input
             _g = guard_input(text)
             text = _g["redacted_text"]
             if _g["blocked"]:
                 text = "[已拦截：文件内容包含疑似注入指令]"
-        remaining = _FILE_TOTAL_MAX_CHARS - total_chars
+        remaining = total_limit - total_chars
         if remaining <= 0:
             if issues is not None:
                 issues.append(f"{name}: TOTAL_BUDGET_EXCEEDED")
             break
-        budgeted = text[:min(_FILE_MAX_PER_FILE_CHARS, remaining)]
+        budgeted = text[:min(per_file, remaining)]
         out.append({"name": name, "text": budgeted})
         total_chars += len(budgeted)
         validated.append({"kind": "file", "ref": ref, "name": name, "mime": content_type})
@@ -1054,7 +1018,15 @@ async def _resolve_images(
             continue
         if _is_allowed_image_data_uri(item):
             try:
-                await validate_image_data_uri_async(item)
+                settings = get_settings()
+                await validate_image_data_uri_async(
+                    item,
+                    max_chars=getattr(settings, "image_data_uri_max_chars", 8 * 1024 * 1024),
+                    max_pixels=getattr(settings, "image_max_pixels", 20_000_000),
+                    max_dimension=getattr(settings, "image_max_dimension", 8192),
+                    max_frames=getattr(settings, "image_max_frames", 200),
+                    concurrency=getattr(settings, "image_decode_concurrency", 2),
+                )
             except AppError as exc:
                 if issues is not None:
                     issues.append(f"inline-image: {exc.code}")
@@ -1099,9 +1071,11 @@ def _ref_signature(items: list[str]) -> str:
     return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:16]
 
 
-def _is_allowed_image_data_uri(value: str) -> bool:
+def _is_allowed_image_data_uri(value: str, max_chars: int | None = None) -> bool:
     """准入前只做轻量形状判断；真正 Base64 与图片解码在 _resolve_images 内做。"""
-    return is_image_data_uri_shape(value)
+    if max_chars is None:
+        max_chars = getattr(get_settings(), "image_data_uri_max_chars", 8 * 1024 * 1024)
+    return is_image_data_uri_shape(value, max_chars=max_chars)
 
 
 def _image_ref_signature(context: dict, tenant: str, session_id: str) -> str:

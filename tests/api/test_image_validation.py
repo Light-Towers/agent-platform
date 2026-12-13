@@ -63,7 +63,7 @@ async def test_async_image_decode_bounded(monkeypatch):
     active = 0
     peak = 0
 
-    def _validate(_content, _ext=None):
+    def _validate(_content, _ext=None, **_kwargs):
         nonlocal active, peak
         active += 1
         peak = max(peak, active)

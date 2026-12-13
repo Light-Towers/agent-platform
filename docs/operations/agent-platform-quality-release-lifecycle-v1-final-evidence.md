@@ -361,3 +361,17 @@ H-11 后不再有已知 P0～P3 证据写入旁路。P0～P3 正式收官。
 | 测试 | ruff / 架构 / 公开镜像 / 迁移 / 前端门禁全绿；启发式评测 15/15；根套件 `1434 passed / 41 skipped`；agent-runtime `944 passed / 2 skipped`；agent-server `338 passed` |
 
 结论：Query 生命周期已从“多分支手写清理”收敛为统一包装；本轮只提交代码与证据，尚未部署。
+
+## 22. 2026-12-13 全局统一契约收口
+
+| 项 | 结果 |
+|---|---|
+| 前置方案 | `docs/plans/plan-query-lifecycle-global-contract-2026-12-13.md`，先方案后代码 |
+| 单一实现 | `agent_runtime.stream_lifecycle` 提供 `guarded_task_stream` / `resource_lifecycle_stream`；API 层只做装配 |
+| 全局装配 | `/query` 拦截、缓存、正常三条流统一经过 `_resource_stream(_task_stream(...))` |
+| 强制门禁 | `lint_architecture.py` P20 禁止 API 层自建生命周期外壳，并要求 query_router 装配 runtime 实现；自证用例能咬住合成违规 |
+| 终态一致 | 后端 `cancelled` 终态在前端回放映射为 `failed`，不再显示 `open` |
+| 配置分离 | PDF 页数、文件数、单文件/总量字符、单文件/单轮超时、解析并发、CPU/内存/文件限制、图片像素/尺寸/帧数/Data URI 长度/解码并发全部进入 Settings + `.env.example` |
+| 测试 | 根套件 `1436 passed / 41 skipped`；agent-runtime `944 passed / 2 skipped`；agent-server `338 passed`；前端 6 项门禁；P20/迁移/公开镜像门禁全绿 |
+
+结论：本轮补齐的是“机制层”而不是再打补丁；生命周期、终态与预算均从散点实现收敛到统一装配与强制门禁。未部署。
