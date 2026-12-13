@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from agent_core.guardrails.errors import AppError
 from agent_server import chat_files
-from agent_server.api import chat_router
+from agent_server.api import chat_router, import_router
 
 
 class _Upload:
@@ -109,6 +109,26 @@ async def test_upload_rejects_invalid_session_id(session_id, upload_settings):
 
 
 @pytest.mark.asyncio
+async def test_upload_rejects_session_not_owned_by_user(monkeypatch, upload_settings):
+    class _Pool:
+        pass
+
+    async def _no_session(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(chat_router, "get_pool", lambda: _Pool())
+    monkeypatch.setattr(chat_router._sessions, "get_session", _no_session)
+    with pytest.raises(AppError) as exc:
+        await chat_router.upload_chat_image(
+            file=_Upload(filename="a.png", content_type="image/png", content=b"\x89PNG\r\n\x1a\n"),
+            session_id="sess-1",
+            _auth=None,
+            _feature=None,
+        )
+    assert _code_of(exc.value) == "SESSION_NOT_FOUND"
+
+
+@pytest.mark.asyncio
 async def test_document_upload_sanitizes_name_and_sets_canonical_mime(monkeypatch, upload_settings):
     saved: dict = {}
 
@@ -179,6 +199,43 @@ async def test_document_upload_accepts_docx_zip_shape(monkeypatch, upload_settin
     )
     assert result["mime"].startswith("application/vnd.openxmlformats")
     assert saved["content"] == raw
+
+
+def test_validate_docx_rejects_oversized_entry():
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("word/document.xml", "x" * (import_router._MAX_DOCX_ENTRY_BYTES + 1))
+    with pytest.raises(ValueError, match="单文件解压"):
+        import_router.validate_docx_bytes(buffer.getvalue())
+
+
+def test_validate_docx_rejects_too_many_entries():
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for i in range(import_router._MAX_DOCX_ENTRIES + 1):
+            archive.writestr(f"word/e{i}.xml", "x")
+        archive.writestr("word/document.xml", "<w:document/>")
+    with pytest.raises(ValueError, match="文件数量"):
+        import_router.validate_docx_bytes(buffer.getvalue())
+
+
+@pytest.mark.asyncio
+async def test_jpeg_upload_uses_standard_mime(monkeypatch, upload_settings):
+    saved: dict = {}
+
+    async def _save(ref, tenant, session, content, content_type):
+        saved.update(content_type=content_type)
+
+    monkeypatch.setattr(chat_router._store, "save_image", _save)
+    jpeg = b"\xff\xd8\xff" + b"x" * 8
+    result = await chat_router.upload_chat_image(
+        file=_Upload(filename="a.jpg", content_type="image/jpeg", content=jpeg),
+        session_id="sess-1",
+        _auth=None,
+        _feature=None,
+    )
+    assert saved["content_type"] == "image/jpeg"
+    assert result["mime"] == "image/jpeg"
 
 
 @pytest.mark.asyncio

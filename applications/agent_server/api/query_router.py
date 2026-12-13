@@ -56,23 +56,26 @@ async def query(
             req.tenant_id,
             tenant,
         )
+    pool = get_pool()
+    user_id = asserted_user_id() or ""
+    # 多会话：session_id 若是服务端签发且归属匹配的会话 → 切到会话专属 thread_id；
+    # 否则（无 session_id / 旧 id / 归属不符）保持 L39 的断言主体 thread_id 逐字不变（D-l 红线）。
+    session_thread = await _sessions.resolve_session_thread(
+        pool, req.session_id, org_id=tenant, user_id=user_id,
+    )
     # 会话传图（plan-image-qa-fullstack）：在 query() 作用域解析，供缓存键（本函数）与
     # _stream() 的 PlannerContext 共用。有图时缓存键加图片签名、强制 deterministic。
-    images = await _resolve_images(req.context, tenant) if settings.image_qa_enabled else []
+    # 只有归属校验通过的 session 才能使用 chat-images/chat-files ref（跨会话引用直接跳过）。
+    attachment_session = req.session_id if session_thread is not None else ""
+    images = await _resolve_images(req.context, tenant, attachment_session) if settings.image_qa_enabled else []
     img_sig = _image_signature(images)
     # 对话文档上传：抽取文本注入 prompt，并把已解析文件指纹并入缓存键，避免同文不同文件串味。
-    files_list = await _resolve_files(req.context, tenant)
+    files_list = await _resolve_files(req.context, tenant, attachment_session)
     fls_sig = _file_signature(files_list)
     graph = request.app.state.graph
     planner = getattr(request.app.state, "planner", None)
     planner_runtime = getattr(request.app.state, "planner_runtime", None)
     checkpointer = getattr(request.app.state, "checkpointer", None)
-    pool = get_pool()
-    # 多会话：session_id 若是服务端签发且归属匹配的会话 → 切到会话专属 thread_id；
-    # 否则（无 session_id / 旧 id / 归属不符）保持 L39 的断言主体 thread_id 逐字不变（D-l 红线）。
-    session_thread = await _sessions.resolve_session_thread(
-        pool, req.session_id, org_id=tenant, user_id=asserted_user_id() or "",
-    )
     if session_thread is not None:
         thread_id = session_thread
         await _sessions.touch_session(
@@ -730,10 +733,13 @@ _FILE_MAX_PER_FILE_CHARS = 30_000  # 单个附件抽取文本上限（防 token 
 _FILE_MAX_FILES = 4
 
 
-async def _resolve_files(context: dict, tenant: str) -> list[dict[str, str]]:
+async def _resolve_files(
+    context: dict, tenant: str, session_id: str = ""
+) -> list[dict[str, str]]:
     """从 QueryRequest.context.files 取文档 ref，抽文本返回 [{name, text}]。
 
-    - ref 前缀 `chat-files/`；opaque ref 由 chat_files.get_file 做租户校验（不匹配返回 None）；
+    - ref 前缀 `chat-files/`；opaque ref 必须属于 `tenant/session_id`；
+    - `session_id` 为空时不接受任何会话附件（防跨会话引用）；
     - 解析失败的单个文件静默跳过，不阻塞整轮；
     - 抽取文本过 guard_input（PII 脱敏 + 注入检测）；
     - 每文件 `_FILE_MAX_PER_FILE_CHARS` 截断，最多 `_FILE_MAX_FILES` 个。"""
@@ -749,10 +755,12 @@ async def _resolve_files(context: dict, tenant: str) -> list[dict[str, str]]:
         elif isinstance(item, dict):
             ref = str(item.get("ref") or item.get("file_ref") or "")
             name = str(item.get("name") or "")
-        if not ref.startswith("chat-files/"):
+        if not ref.startswith("chat-files/") or session_id == "":
+            continue
+        if not ref.startswith(f"chat-files/{tenant}/{session_id}/"):
             continue
         try:
-            got = await _chat_files.get_file(ref, tenant)
+            got = await _chat_files.get_file(ref, tenant, session_id=session_id)
         except Exception:
             logger.warning("chat file fetch failed: ref=%s", ref, exc_info=True)
             continue
@@ -779,12 +787,14 @@ async def _resolve_files(context: dict, tenant: str) -> list[dict[str, str]]:
     return out
 
 
-async def _resolve_images(context: dict, tenant: str) -> list[str]:
-    """从 QueryRequest.context.images 取图片 ref，按租户取字节转 data URI（plan-image-qa-fullstack）。
+async def _resolve_images(
+    context: dict, tenant: str, session_id: str = ""
+) -> list[str]:
+    """从 QueryRequest.context.images 取图片 ref，按租户+会话取字节转 data URI。
 
     - 最多 4 张，防 prompt 膨胀；
-    - 每条 ref 由 chat_images.get_image 做租户校验（不匹配返回 None）；
-    - 外部 http(s) URL 也接受（已是 data URI 或可访问 URL 直接透传，前端二次校验过）；
+    - chat-images ref 必须属于 `tenant/session_id`；`session_id` 为空时不接受会话图片；
+    - data URI / 外部 http(s) URL 不经过会话附件存储，保持原行为；
     - 任一失败静默跳过该张（不拖垮问答），全部失败返回空 = 纯文本路径。
     """
     raw = context.get("images") if isinstance(context, dict) else None
@@ -803,8 +813,10 @@ async def _resolve_images(context: dict, tenant: str) -> list[str]:
                 continue  # 集群内地址 VL 服务访问不到，拒
             out.append(item)
             continue
+        if session_id == "" or not item.startswith(f"chat-images/{tenant}/{session_id}/"):
+            continue
         try:
-            fetched = await _chat_images.get_image(item, tenant)
+            fetched = await _chat_images.get_image(item, tenant, session_id=session_id)
         except Exception:
             logger.warning("chat image resolve failed: ref=%s", item, exc_info=True)
             continue

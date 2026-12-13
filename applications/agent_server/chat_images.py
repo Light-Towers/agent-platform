@@ -39,19 +39,23 @@ async def save_image(ref: str, tenant_id: str, session_id: str, content: bytes, 
         )
 
 
-async def get_image(ref: str, tenant_id: str) -> tuple[bytes, str] | None:
-    """按 ref 取图；tenant 不匹配返回 None（防跨租户读）。"""
+async def get_image(
+    ref: str, tenant_id: str, session_id: str | None = None
+) -> tuple[bytes, str] | None:
+    """按 ref 取图；tenant（及给定 session）不匹配返回 None。"""
     if not ref.startswith(f"chat-images/{tenant_id}/"):
         return None
     pool = get_pool()
     if pool is None:
         return None
+    sql = "SELECT content, content_type FROM chat_images WHERE ref=%s AND tenant_id=%s"
+    params: tuple = (ref, tenant_id)
+    if session_id is not None:
+        sql += " AND session_id=%s"
+        params = (ref, tenant_id, session_id)
     async with pool.connection() as conn:
         # psycopg3：execute 返回 cursor，再 fetchone（无 asyncpg 的 fetchrow）
-        cur = await conn.execute(
-            "SELECT content, content_type FROM chat_images WHERE ref=%s AND tenant_id=%s",
-            (ref, tenant_id),
-        )
+        cur = await conn.execute(sql, params)
         row = await cur.fetchone()
     if row is None:
         return None

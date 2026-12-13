@@ -7,18 +7,19 @@
 
 from __future__ import annotations
 
-import io
 import re
-import zipfile
 
 from agent_core.guardrails.errors import AppError
 from agent_core.logging import get_logger
-from agent_runtime.workspace_registry import server_tenant_id
+from agent_runtime.db import get_pool
+from agent_runtime.workspace_registry import asserted_user_id, server_tenant_id
 from fastapi import APIRouter, Depends, File, Form, Response, UploadFile
 
 from agent_server import chat_files as _file_store
 from agent_server import chat_images as _store
+from agent_server.api import sessions_service as _sessions
 from agent_server.api.auth import require_feature, verify_api_key
+from agent_server.api.import_router import validate_docx_bytes
 from agent_server.config import get_settings
 
 router = APIRouter()
@@ -34,12 +35,40 @@ _ALLOWED_FILE_MIMES = {
     ".markdown": "text/markdown",
 }
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+_IMAGE_EXT_TO_MIME = {
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "gif": "image/gif",
+    "webp": "image/webp",
+}
 
 
 def _assert_session_id(session_id: str) -> None:
     """session_id 会进 ref 路径，必须拒绝路径分隔符 / 控制字符 / 超长值。"""
     if not _SESSION_ID_RE.fullmatch(session_id or ""):
         raise AppError(400, "SESSION_ID_INVALID", "session_id 格式不合法")
+
+
+async def _assert_session_owner(session_id: str, tenant: str) -> None:
+    """附件必须属于当前断言用户的会话；无 DB 的开发模式跳过（上传本身也会失败）。"""
+    pool = get_pool()
+    if pool is None:
+        return
+    row = await _sessions.get_session(
+        pool, session_id, org_id=tenant, user_id=asserted_user_id() or ""
+    )
+    if row is None:
+        raise AppError(404, "SESSION_NOT_FOUND", "会话不存在或无权访问")
+
+
+def _session_from_ref(ref: str, tenant: str, kind: str) -> str:
+    """从 opaque ref 解出 session_id；格式不符返回空串（调用方按无权处理）。"""
+    prefix = f"chat-{kind}/{tenant}/"
+    if not ref.startswith(prefix):
+        return ""
+    rest = ref[len(prefix):]
+    session_id = rest.split("/", 1)[0] if "/" in rest else ""
+    return session_id if _SESSION_ID_RE.fullmatch(session_id) else ""
 
 
 def _safe_filename(name: str) -> str:
@@ -77,13 +106,9 @@ def _file_ext_from_content(content: bytes, declared_ext: str) -> str | None:
     if declared_ext == ".pdf":
         return declared_ext if content.startswith(b"%PDF-") else None
     if declared_ext == ".docx":
-        if not content.startswith(b"PK\x03\x04"):
-            return None
         try:
-            with zipfile.ZipFile(io.BytesIO(content)) as archive:
-                if "word/document.xml" not in archive.namelist():
-                    return None
-        except Exception:  # noqa: BLE001 — 损坏 zip 统一视为类型不匹配
+            validate_docx_bytes(content)
+        except ValueError:
             return None
         return declared_ext
     if declared_ext in {".txt", ".md", ".markdown"}:
@@ -108,6 +133,7 @@ async def upload_chat_image(
     settings = get_settings()
     tenant = server_tenant_id(settings.default_tenant_id)
     _assert_session_id(session_id)
+    await _assert_session_owner(session_id, tenant)
     declared_ext = _store.ext_for_content_type(file.content_type or "")
     if declared_ext is None:
         raise AppError(415, "IMAGE_TYPE_UNSUPPORTED", "仅支持 png/jpeg/webp/gif")
@@ -119,7 +145,7 @@ async def upload_chat_image(
     actual_ext = _image_ext_from_content(content)
     if actual_ext is None or actual_ext != declared_ext:
         raise AppError(415, "IMAGE_CONTENT_MISMATCH", "图片内容与声明类型不一致")
-    canonical_type = f"image/{actual_ext}"
+    canonical_type = _IMAGE_EXT_TO_MIME[actual_ext]
 
     ref = _store.make_ref(tenant, session_id, actual_ext)
     try:
@@ -142,6 +168,7 @@ async def upload_chat_file(
     settings = get_settings()
     tenant = server_tenant_id(settings.default_tenant_id)
     _assert_session_id(session_id)
+    await _assert_session_owner(session_id, tenant)
     name = _safe_filename(file.filename or "")
     ext = ("." + name.rsplit(".", 1)[-1].lower()) if "." in name else ""
     if ext not in _ALLOWED_FILE_EXTS:
@@ -173,12 +200,15 @@ async def get_chat_image(
     _auth=Depends(verify_api_key),
     _feature=Depends(require_feature("chat.run")),
 ) -> Response:
-    """取回会话内已上传图片字节（历史回显用）。租户隔离：_store.get_image 断言 ref 前缀。"""
+    """取回会话内已上传图片字节：按 ref 解出 session 并校验当前用户所有权。"""
     settings = get_settings()
     tenant = server_tenant_id(settings.default_tenant_id)
-    got = await _store.get_image(ref, tenant)
+    session_id = _session_from_ref(ref, tenant, "images")
+    if session_id == "":
+        raise AppError(404, "IMAGE_NOT_FOUND", "图片不存在或无权访问")
+    await _assert_session_owner(session_id, tenant)
+    got = await _store.get_image(ref, tenant, session_id=session_id)
     if got is None:
-        from agent_core.guardrails.errors import AppError
         raise AppError(404, "IMAGE_NOT_FOUND", "图片不存在或无权访问")
     content, content_type = got
     return Response(content=content, media_type=content_type or "image/png")

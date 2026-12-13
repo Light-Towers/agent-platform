@@ -33,8 +33,10 @@ class _Conn:
             self.mem[ref] = (bytes(content), ctype)
             return _Cursor()
         if sql.strip().startswith("SELECT"):
-            assert isinstance(params, tuple) and len(params) == 2
-            ref, tenant = params
+            assert isinstance(params, tuple) and len(params) in {2, 3}
+            ref, tenant = params[:2]
+            if len(params) == 3:
+                assert params[2]  # 会话绑定查询必须带 session_id
             return _Cursor(row=self.mem.get(ref))
         return _Cursor()
 
@@ -90,8 +92,10 @@ async def test_image_qa_full_chain(monkeypatch):
     assert got is not None and got[0] == _TINY_PNG
     assert await store.get_image(ref, "evil") is None, "跨租户必须拒绝"
 
-    images = await qr._resolve_images({"images": [ref]}, "default")
+    images = await qr._resolve_images({"images": [ref]}, "default", "s1")
     assert len(images) == 1 and images[0].startswith("data:image/png;base64,")
+    assert await qr._resolve_images({"images": [ref]}, "default", "s2") == []
+    assert await qr._resolve_images({"images": [ref]}, "default") == []
 
     vl, text = _StubLLM(), _StubLLM()
     await DeterministicPlanner()._compose("这张图是什么", [], [], text, images=images, vl_llm=vl)

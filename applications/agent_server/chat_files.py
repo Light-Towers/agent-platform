@@ -34,18 +34,22 @@ async def save_file(
         )
 
 
-async def get_file(ref: str, tenant_id: str) -> tuple[bytes, str, str] | None:
-    """按 ref 取文件；返回 (content, content_type, name); tenant 不匹配返回 None。"""
+async def get_file(
+    ref: str, tenant_id: str, session_id: str | None = None
+) -> tuple[bytes, str, str] | None:
+    """按 ref 取文件；tenant（及给定 session）不匹配返回 None。"""
     if not ref.startswith(f"chat-files/{tenant_id}/"):
         return None
     pool = get_pool()
     if pool is None:
         return None
+    sql = "SELECT content, content_type, name FROM chat_files WHERE ref=%s AND tenant_id=%s"
+    params: tuple = (ref, tenant_id)
+    if session_id is not None:
+        sql += " AND session_id=%s"
+        params = (ref, tenant_id, session_id)
     async with pool.connection() as conn:
-        cur = await conn.execute(
-            "SELECT content, content_type, name FROM chat_files WHERE ref=%s AND tenant_id=%s",
-            (ref, tenant_id),
-        )
+        cur = await conn.execute(sql, params)
         row = await cur.fetchone()
     if row is None:
         return None

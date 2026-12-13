@@ -823,8 +823,73 @@ _IDENTITY_SKIP_PATHS: tuple[str, ...] = (
 )
 
 
+class _RequestBodyTooLarge(Exception):
+    pass
+
+
+class RequestBodyLimitMiddleware:
+    """请求体总上限：Content-Length 先知先拒，chunked 则在 receive 流上累计。"""
+
+    def __init__(self, app, max_bytes: int):
+        self.app = app
+        self.max_bytes = max_bytes
+
+    @staticmethod
+    async def _too_large(send) -> None:
+        body = b'{"detail":"REQUEST_BODY_TOO_LARGE"}'
+        await send({
+            "type": "http.response.start",
+            "status": 413,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode("ascii")),
+            ],
+        })
+        await send({"type": "http.response.body", "body": body})
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope.get("method") not in {"POST", "PUT", "PATCH"}:
+            await self.app(scope, receive, send)
+            return
+        headers = {k.lower(): v for k, v in scope.get("headers", [])}
+        raw_length = headers.get(b"content-length")
+        if raw_length:
+            try:
+                if int(raw_length.decode("ascii")) > self.max_bytes:
+                    await self._too_large(send)
+                    return
+            except (ValueError, UnicodeDecodeError):
+                pass
+        seen = 0
+        response_started = False
+
+        async def limited_receive():
+            nonlocal seen
+            message = await receive()
+            if message["type"] == "http.request":
+                seen += len(message.get("body", b""))
+                if seen > self.max_bytes:
+                    raise _RequestBodyTooLarge()
+            return message
+
+        async def tracking_send(message):
+            nonlocal response_started
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, limited_receive, tracking_send)
+        except _RequestBodyTooLarge:
+            if not response_started:
+                await self._too_large(send)
+
+
 def create_app() -> FastAPI:
     app = build_api_app(title="agent-platform", version="0.1.0", lifespan=lifespan, enable_tracing=True)
+    settings = get_settings()
+    request_max = max(settings.chat_image_max_bytes, settings.chat_file_max_bytes) + 1024 * 1024
+    app.add_middleware(RequestBodyLimitMiddleware, max_bytes=request_max)
     # CORS：允许前端跨域调用 /query 等接口；allow_origins 应从环境变量注入，
     # 默认为回环，避免开发期浏览器被阻断的同时不暴露给任意来源。
     app.add_middleware(
