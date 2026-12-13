@@ -81,33 +81,40 @@ def _budgeted_extract(filename: str, raw: bytes, max_chars: int = MAX_PARSE_CHAR
     if suffix in {".md", ".markdown", ".txt"}:
         return raw.decode("utf-8", errors="replace")[:max_chars]
     if suffix == ".docx":
-        validate_docx_bytes(raw)
-        from docx import Document
+        # DOCX 的 ZIP 结构、解压规模、python-docx 打开/遍历都归入固定码；
+        # 异常原文只留服务端日志，不进 SSE。
+        try:
+            validate_docx_bytes(raw)
+            from docx import Document
 
-        document = Document(io.BytesIO(raw))
-        parts: list[str] = []
-        used = 0
-        for paragraph in document.paragraphs:
-            text = (paragraph.text or "").strip()
-            if not text:
-                continue
-            take = min(len(text), max_chars - used)
-            if take <= 0:
-                return "\n".join(parts)
-            parts.append(text[:take])
-            used += take
-        for table in document.tables:
-            for row in table.rows:
-                cells = [cell.text.strip() for cell in row.cells if cell.text and cell.text.strip()]
-                if not cells:
+            document = Document(io.BytesIO(raw))
+            parts: list[str] = []
+            used = 0
+            for paragraph in document.paragraphs:
+                text = (paragraph.text or "").strip()
+                if not text:
                     continue
-                text = " | ".join(cells)
                 take = min(len(text), max_chars - used)
                 if take <= 0:
                     return "\n".join(parts)
                 parts.append(text[:take])
                 used += take
-        return "\n".join(parts)
+            for table in document.tables:
+                for row in table.rows:
+                    cells = [cell.text.strip() for cell in row.cells if cell.text and cell.text.strip()]
+                    if not cells:
+                        continue
+                    text = " | ".join(cells)
+                    take = min(len(text), max_chars - used)
+                    if take <= 0:
+                        return "\n".join(parts)
+                    parts.append(text[:take])
+                    used += take
+            return "\n".join(parts)
+        except DocumentParseError:
+            raise
+        except Exception as exc:
+            raise DocumentParseError("DOCX 结构或解压规模不合法", "DOCX_UNSAFE") from exc
     if suffix == ".pdf":
         try:
             from pypdf import PdfReader

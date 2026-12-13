@@ -453,10 +453,14 @@ async def query(
 
         async def _cached_stream():
             yield _sse(await _emit({"type": "cache_hit", "text": cached}))
-            # 缓存命中同样形成一轮对话历史；轻量 ref 只保存服务端可验证的附件元数据。
-            cached_attachments = await _validated_attachment_metadata(
-                req.context, tenant, attachment_session
-            )
+            # 缓存命中同样形成一轮对话历史；附件元数据是附属展示能力，任何故障降级为空。
+            try:
+                cached_attachments = await _validated_attachment_metadata(
+                    req.context, tenant, attachment_session
+                )
+            except Exception:
+                logger.warning("cached attachment metadata degraded", exc_info=True)
+                cached_attachments = []
             await _persist_completed_turn(cached, attachments=cached_attachments)
             await _task_finish("completed", answer_preview=cached)
             yield _sse(await _emit({"type": "done", "thread_id": thread_id, "tokens_used": request_usage["pre"] + request_usage["main"]}))
@@ -915,14 +919,22 @@ async def _resolve_files(
 async def _validated_attachment_metadata(
     context: dict, tenant: str, session_id: str
 ) -> list[dict[str, str]]:
-    """缓存命中路径专用：只验证 ref 归属并取展示元数据，不读取字节、不解析。"""
+    """缓存命中路径专用：best-effort 取附件展示元数据。
+
+    缓存答案不依赖附件历史展示：任一 DB 查询失败只记日志并降级为空列表，
+    绝不把缓存命中流变成失败流。
+    """
     if not session_id or not isinstance(context, dict):
         return []
     out: list[dict[str, str]] = []
     for item in (context.get("images") or [])[:4]:
         if not isinstance(item, str) or not item.startswith(f"chat-images/{tenant}/{session_id}/"):
             continue
-        got = await _chat_images.get_image_metadata(item, tenant, session_id=session_id)
+        try:
+            got = await _chat_images.get_image_metadata(item, tenant, session_id=session_id)
+        except Exception:
+            logger.warning("cached image metadata lookup failed", exc_info=True)
+            return []
         if got is None:
             continue
         mime, name = got
@@ -933,7 +945,11 @@ async def _validated_attachment_metadata(
         )
         if not ref.startswith(f"chat-files/{tenant}/{session_id}/"):
             continue
-        got = await _chat_files.get_file_metadata(ref, tenant, session_id=session_id)
+        try:
+            got = await _chat_files.get_file_metadata(ref, tenant, session_id=session_id)
+        except Exception:
+            logger.warning("cached file metadata lookup failed", exc_info=True)
+            return []
         if got is None:
             continue
         mime, name = got

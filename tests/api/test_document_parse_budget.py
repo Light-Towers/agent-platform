@@ -53,6 +53,84 @@ async def test_isolated_extract_returns_budgeted_text():
     assert len(text) == MAX_PARSE_CHARS
 
 
+def test_docx_zip_bomb_rejected_with_fixed_code():
+    import zipfile
+
+    from agent_server.document_parse import DocumentParseError
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("word/document.xml", b"x" * 1024 * 1024)
+    with pytest.raises(DocumentParseError) as exc:
+        _budgeted_extract("a.docx", buffer.getvalue())
+    assert exc.value.code == "DOCX_UNSAFE"
+
+
+@pytest.mark.asyncio
+async def test_parse_timeout_kills_and_reaps_child(monkeypatch):
+    from agent_server import document_parse
+
+    class _FakeProcess:
+        returncode = None
+        killed = False
+        waited = False
+
+        async def communicate(self, raw=b""):
+            await asyncio.sleep(10)
+
+        def kill(self):
+            self.killed = True
+            self.returncode = -9
+
+        async def wait(self):
+            self.waited = True
+            return self.returncode or 0
+
+    fake = _FakeProcess()
+
+    async def _fake_exec(*args, **kwargs):
+        return fake
+
+    monkeypatch.setattr(document_parse.asyncio, "create_subprocess_exec", _fake_exec)
+    with pytest.raises(DocumentParseError) as exc:
+        await document_parse.parse_document_isolated("a.txt", b"x", timeout=0.01)
+    assert exc.value.code == "PARSE_TIMEOUT"
+    assert fake.killed and fake.waited
+
+
+@pytest.mark.asyncio
+async def test_parse_concurrency_capped(monkeypatch):
+    from agent_server import document_parse
+
+    active = 0
+    peak = 0
+
+    class _FakeProcess:
+        returncode = 0
+
+        async def communicate(self, raw=b""):
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            await asyncio.sleep(0.05)
+            active -= 1
+            return b'{"ok":true,"text":"x","code":"OK","limits":{"cpu":true,"memory":true,"file_size":true}}', b""
+
+        def kill(self):
+            pass
+
+        async def wait(self):
+            return 0
+
+    async def _fake_exec(*args, **kwargs):
+        return _FakeProcess()
+
+    monkeypatch.setattr(document_parse.asyncio, "create_subprocess_exec", _fake_exec)
+    monkeypatch.setattr(document_parse, "_parse_slots", asyncio.Semaphore(2))
+    await asyncio.gather(*(document_parse.parse_document_isolated("a.txt", b"x") for _ in range(6)))
+    assert peak <= 2
+
+
 def test_child_program_sets_os_resource_limits():
     from agent_server.document_parse import _CHILD_PROGRAM
 
@@ -144,6 +222,53 @@ def test_resource_limit_failure_is_fail_closed_on_posix(monkeypatch):
 
         asyncio.run(document_parse.parse_document_isolated("a.txt", b"x"))
     assert exc.value.code == "RESOURCE_LIMIT_FAILED"
+
+
+@pytest.mark.asyncio
+async def test_total_attachment_budget_not_exceeded(monkeypatch):
+    from agent_server.api import query_router
+
+    refs = [f"chat-files/t/s/{i}.txt" for i in range(4)]
+
+    async def _get_file(ref, tenant, session_id=None):
+        assert ref in refs
+        return b"x", "text/plain", ref.rsplit("/", 1)[-1]
+
+    async def _parse(name, content, *, max_chars=30000):
+        return "x" * 30000
+
+    monkeypatch.setattr(query_router._chat_files, "get_file", _get_file)
+    monkeypatch.setattr(query_router, "parse_document_isolated", _parse)
+    monkeypatch.setattr(query_router, "get_settings", lambda: type("S", (), {"guard_enabled": False})())
+    issues: list[str] = []
+    files, validated = await query_router._resolve_files(
+        {"files": refs}, "t", "s", issues
+    )
+    assert sum(len(f["text"]) for f in files) == query_router._FILE_TOTAL_MAX_CHARS
+    assert len(files) == 2
+    assert len(validated) == 2
+    assert "TOTAL_BUDGET_EXCEEDED" in " ".join(issues)
+
+
+@pytest.mark.asyncio
+async def test_cross_session_file_ref_never_reaches_parser(monkeypatch):
+    from agent_server.api import query_router
+
+    calls: list[str] = []
+
+    async def _get_file(ref, tenant, session_id=None):
+        calls.append(ref)
+        return b"secret", "text/plain", "secret.txt"
+
+    async def _parse(name, content, *, max_chars=30000):
+        raise AssertionError("跨会话附件不得进入解析器")
+
+    monkeypatch.setattr(query_router._chat_files, "get_file", _get_file)
+    monkeypatch.setattr(query_router, "parse_document_isolated", _parse)
+    files, validated = await query_router._resolve_files(
+        {"files": ["chat-files/t/other/s.txt"]}, "t", "s"
+    )
+    assert files == [] and validated == [] and calls == []
 
 
 def test_chat_file_resolver_uses_isolated_parser():

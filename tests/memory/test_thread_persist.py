@@ -70,6 +70,32 @@ async def test_threads_isolated(saver):
 
 
 @pytest.mark.asyncio
+async def test_append_checkpoint_read_failure_is_best_effort():
+    """aget_tuple 异常不得反向破坏已生成的回答。"""
+
+    class _BrokenReader:
+        async def aget_tuple(self, _config):
+            raise RuntimeError("checkpoint read down")
+
+        async def aput(self, *_args):
+            raise AssertionError("读取失败时不应继续写")
+
+    await thread_persist.append_thread(_BrokenReader(), "t1", "q", "a")  # 不抛错
+
+
+@pytest.mark.asyncio
+async def test_append_checkpoint_write_failure_is_best_effort():
+    class _BrokenWriter:
+        async def aget_tuple(self, _config):
+            return None
+
+        async def aput(self, *_args):
+            raise RuntimeError("checkpoint write down")
+
+    await thread_persist.append_thread(_BrokenWriter(), "t1", "q", "a")  # 不抛错
+
+
+@pytest.mark.asyncio
 async def test_no_checkpointer_noop():
     assert await thread_persist.read_thread_messages(None, "t1") == []
     await thread_persist.append_thread(None, "t1", "q", "a")  # 不抛错

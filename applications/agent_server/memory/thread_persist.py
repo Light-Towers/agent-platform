@@ -78,47 +78,55 @@ async def append_thread(
     ``attachments`` 是本轮用户附带的图片/文件元数据，写进 HumanMessage.additional_kwargs
     ——不破坏 ``content: str`` 契约，老数据没有该键时读侧自然回落为空列表。
     """
+    # 注意：评测态的 SESSION_WRITE 硬闸在调用方 guard_effect() 执行，失败会先抛；
+    # 这里只保护 checkpoint 读/写这种附属持久化故障，不吞掉治理决策。
     if checkpointer is None or not answer:
         return
-    # checkpoint_ns 为 LangGraph 线程的命名空间键（graph 执行时的默认值为空串）
-    config = {"configurable": {"thread_id": thread_id, "checkpoint_ns": ""}}
-    latest = await checkpointer.aget_tuple(config)
-    if latest is not None:
-        checkpoint = dict(latest.checkpoint)
-        channel_versions = dict(checkpoint.get("channel_versions", {}))
-        channel_values = dict(checkpoint.get("channel_values", {}))
-        messages = list(channel_values.get("messages", []))
-        metadata = dict(latest.metadata or {})
-    else:
-        from langgraph.checkpoint.base import empty_checkpoint
+    async def _append() -> None:
+        # checkpoint_ns 为 LangGraph 线程的命名空间键（graph 执行时的默认值为空串）
+        config = {"configurable": {"thread_id": thread_id, "checkpoint_ns": ""}}
+        latest = await checkpointer.aget_tuple(config)
+        if latest is not None:
+            checkpoint = dict(latest.checkpoint)
+            channel_versions = dict(checkpoint.get("channel_versions", {}))
+            channel_values = dict(checkpoint.get("channel_values", {}))
+            messages = list(channel_values.get("messages", []))
+            metadata = dict(latest.metadata or {})
+        else:
+            from langgraph.checkpoint.base import empty_checkpoint
 
-        checkpoint = empty_checkpoint()
-        channel_versions = {}
-        channel_values = {}
-        messages = []
-        metadata = {"source": "input", "step": -1, "writes": None, "score": None}
-    # LangGraph saver 的 aput 要求 metadata 含 checkpoint_ns（缺省补空）
-    metadata.setdefault("checkpoint_ns", "")
-    # 关键：channel_values 由 saver 按 channel_versions + new_versions 落 blob 恢复，
-    # 版本号必须推进（缺一则消息通道读不回）。
-    messages_version = channel_versions.get("messages", 0) + 1
-    channel_versions["messages"] = messages_version
-    new_versions = {"messages": messages_version}
-    user_msg_kwargs: dict[str, Any] = {}
-    if attachments:
-        user_msg_kwargs["attachments"] = list(attachments)
-    messages.append(HumanMessage(content=question, id=str(uuid4()), additional_kwargs=user_msg_kwargs))
-    messages.append(AIMessage(content=answer, id=str(uuid4())))
-    channel_values["messages"] = messages
-    if snapshot:
-        # task_snapshot 通道：覆盖式写最新一轮快照，版本号同样须推进
-        snapshot_version = channel_versions.get("task_snapshot", 0) + 1
-        channel_versions["task_snapshot"] = snapshot_version
-        new_versions["task_snapshot"] = snapshot_version
-        channel_values["task_snapshot"] = dict(snapshot)
-    checkpoint["channel_values"] = channel_values
-    checkpoint["channel_versions"] = channel_versions
-    try:
+            checkpoint = empty_checkpoint()
+            channel_versions = {}
+            channel_values = {}
+            messages = []
+            metadata = {"source": "input", "step": -1, "writes": None, "score": None}
+        # LangGraph saver 的 aput 要求 metadata 含 checkpoint_ns（缺省补空）
+        metadata.setdefault("checkpoint_ns", "")
+        # 关键：channel_values 由 saver 按 channel_versions + new_versions 落 blob 恢复，
+        # 版本号必须推进（缺一则消息通道读不回）。
+        messages_version = channel_versions.get("messages", 0) + 1
+        channel_versions["messages"] = messages_version
+        new_versions = {"messages": messages_version}
+        user_msg_kwargs: dict[str, Any] = {}
+        if attachments:
+            user_msg_kwargs["attachments"] = list(attachments)
+        messages.append(
+            HumanMessage(content=question, id=str(uuid4()), additional_kwargs=user_msg_kwargs)
+        )
+        messages.append(AIMessage(content=answer, id=str(uuid4())))
+        channel_values["messages"] = messages
+        if snapshot:
+            # task_snapshot 通道：覆盖式写最新一轮快照，版本号同样须推进
+            snapshot_version = channel_versions.get("task_snapshot", 0) + 1
+            channel_versions["task_snapshot"] = snapshot_version
+            new_versions["task_snapshot"] = snapshot_version
+            channel_values["task_snapshot"] = dict(snapshot)
+        checkpoint["channel_values"] = channel_values
+        checkpoint["channel_versions"] = channel_versions
         await checkpointer.aput(config, checkpoint, metadata, new_versions)
+
+    try:
+        # 读 latest、构造 checkpoint、写 aput 全是附属历史能力，任何失败都不能反向破坏回答。
+        await _append()
     except Exception as exc:
-        logger.warning("写入线程历史失败（忽略）: %s", exc)
+        logger.warning("线程历史持久化失败（忽略）: %s", type(exc).__name__)

@@ -536,6 +536,68 @@ async def test_query_cache_hit_persists_frames_and_sets_trace_header(monkeypatch
             delattr(app.state, attr)
 
 
+async def test_query_cache_hit_survives_attachment_metadata_failure(monkeypatch):
+    """附件元数据查询故障不得把缓存答案变成失败流。"""
+    from agent_server.main import app as _app
+
+    settings = _make_settings()
+    monkeypatch.setattr("agent_server.api.query_router.get_settings", lambda: settings)
+    monkeypatch.setattr("agent_server.api.query_router.get_cache", lambda _name: _FakeCache())
+    monkeypatch.setattr("agent_server.api.query_router.get_pool", lambda: None)
+
+    app = _app
+    app.state.coordinator = _MockCoordinator()
+    app.state.admission_controller = _MockAdmission()
+    app.state.graph = None
+    app.state.planner = None
+    app.state.planner_runtime = None
+    app.state.otel_tracer = None
+
+    finishes: list[dict] = []
+
+    async def spy_begin(pool=None, **kwargs):
+        return None
+
+    async def spy_persist(pool=None, **kwargs):
+        return None
+
+    async def spy_finish(pool=None, **kwargs):
+        finishes.append(kwargs)
+        return True
+
+    from agent_server.api import query_router as qr
+
+    async def _boom(*_args, **_kwargs):
+        raise RuntimeError("metadata db down")
+
+    monkeypatch.setattr(qr, "_validated_attachment_metadata", _boom)
+    monkeypatch.setattr(qr._task_obs, "begin_task", spy_begin)
+    monkeypatch.setattr(qr._task_obs, "persist_frame", spy_persist)
+    monkeypatch.setattr(qr._task_obs, "finish_task", spy_finish)
+
+    import httpx
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        async with client.stream(
+            "POST",
+            "/query",
+            json={"query": "hi", "context": {"files": ["chat-files/t/s/a.txt"]}},
+        ) as resp:
+            assert resp.status_code == 200
+            body = b""
+            async for chunk in resp.aiter_bytes():
+                body += chunk
+
+    assert b"cache_hit" in body and b"cached-text" in body
+    assert b'"type": "done"' in body or b'"type":"done"' in body
+    assert finishes[-1]["status"] == "completed"
+
+    for attr in ("coordinator", "admission_controller", "graph", "planner", "planner_runtime", "otel_tracer"):
+        if hasattr(app.state, attr):
+            delattr(app.state, attr)
+
+
 async def test_query_error_stream_marks_task_failed(monkeypatch):
     """graph 异常路径：error 帧后任务落 failed（error=脱敏文本），done 不再覆盖终态。"""
     from agent_server.main import app as _app
