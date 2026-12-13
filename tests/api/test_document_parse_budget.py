@@ -52,6 +52,17 @@ async def test_isolated_extract_returns_budgeted_text():
     assert len(text) == MAX_PARSE_CHARS
 
 
+def test_isolated_parser_does_not_depend_on_caller_main_guard():
+    root = Path(__file__).resolve().parents[2]
+    source = (
+        root / "applications/agent_server/document_parse.py"
+    ).read_text(encoding="utf-8")
+    assert "create_subprocess_exec(" in source
+    assert "import multiprocessing" not in source
+    assert "_mp_ctx" not in source
+    assert 'get_context("spawn")' not in source
+
+
 def test_chat_file_resolver_uses_isolated_parser():
     from agent_server.api import query_router
 

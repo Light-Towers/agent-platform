@@ -155,20 +155,25 @@ log "rollout OK elapsed=$(elapsed)"
 # rollout status 返回后容器可能仍在切换；必须等到 Running 且 ready=true 再 exec，
 # 否则会偶发 "container not found" 误报（已在 2026-12-13 发布中实测）。
 POD=""
+REMOTE_REV=""
 for _i in $(seq 1 30); do
-  POD=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "root@${KUBECTL_HOST}" \
-    "kubectl -n agent-platform get pods -l app=agent-platform --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}'" 2>/dev/null || true)
-  if [ -n "$POD" ]; then
+  PODS=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "root@${KUBECTL_HOST}" \
+    "kubectl -n agent-platform get pods -l app=agent-platform --field-selector=status.phase=Running -o jsonpath='{.items[*].metadata.name}'" 2>/dev/null || true)
+  for candidate in $PODS; do
     READY=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "root@${KUBECTL_HOST}" \
-      "kubectl -n agent-platform get pod $POD -o jsonpath='{.status.containerStatuses[0].ready}'" 2>/dev/null || true)
-    [ "$READY" = "true" ] && break
-  fi
+      "kubectl -n agent-platform get pod $candidate -o jsonpath='{.status.containerStatuses[0].ready}'" 2>/dev/null || true)
+    [ "$READY" = "true" ] || continue
+    CANDIDATE_REV=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "root@${KUBECTL_HOST}" \
+      "kubectl -n agent-platform exec $candidate -- cat /srv/agent-platform/GIT_REV" 2>/dev/null || true)
+    if [ "$CANDIDATE_REV" = "$REV" ]; then
+      POD="$candidate"
+      REMOTE_REV="$CANDIDATE_REV"
+      break 2
+    fi
+  done
   sleep 5
 done
-[ -n "$POD" ] || die "没有 Running 的 agent-platform Pod"
-REMOTE_REV=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "root@${KUBECTL_HOST}" \
-  "kubectl -n agent-platform exec $POD -- cat /srv/agent-platform/GIT_REV")
-[ "$REMOTE_REV" = "$REV" ] || die "线上 GIT_REV=$REMOTE_REV != $REV"
+[ -n "$POD" ] || die "没有 Running/ready 且 GIT_REV=$REV 的 agent-platform Pod"
 cat > /tmp/deploy-once-health.py <<'PY'
 import urllib.request
 

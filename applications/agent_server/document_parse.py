@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import io
-import multiprocessing
-from concurrent.futures import ThreadPoolExecutor
+import json
+import sys
 
 from agent_core.logging import get_logger
 
@@ -24,8 +24,26 @@ DEFAULT_PARSE_TIMEOUT_SECONDS = 10.0
 MAX_PARSE_CONCURRENCY = 2
 
 _parse_slots = asyncio.Semaphore(MAX_PARSE_CONCURRENCY)
-_process_wait_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="doc-parse-wait")
-_mp_ctx = multiprocessing.get_context("spawn")
+
+# 子进程自举代码：只 import 解析模块、从 stdin 读字节、向 stdout 写 JSON。
+# 不用 multiprocessing.spawn，避免依赖调用方主模块的 __main__ 保护。
+_CHILD_PROGRAM = r"""
+import json
+import sys
+
+from agent_server.document_parse import DocumentParseError, _budgeted_extract
+
+filename = sys.argv[1]
+max_chars = int(sys.argv[2])
+raw = sys.stdin.buffer.read()
+try:
+    result = {"ok": True, "text": _budgeted_extract(filename, raw, max_chars), "code": "OK"}
+except DocumentParseError as exc:
+    result = {"ok": False, "text": "", "code": exc.code}
+except BaseException:
+    result = {"ok": False, "text": "", "code": "PARSE_FAILED"}
+sys.stdout.write(json.dumps(result, ensure_ascii=False))
+"""
 
 
 class DocumentParseError(ValueError):
@@ -96,17 +114,6 @@ def _budgeted_extract(filename: str, raw: bytes, max_chars: int = MAX_PARSE_CHAR
     raise DocumentParseError(f"不支持的文件类型: {suffix or '未知'}", "FILE_TYPE_UNSUPPORTED")
 
 
-def _worker(conn, filename: str, raw: bytes, max_chars: int) -> None:
-    try:
-        conn.send((True, _budgeted_extract(filename, raw, max_chars), "", "OK"))
-    except DocumentParseError as exc:
-        conn.send((False, "", "", exc.code))
-    except BaseException:  # noqa: BLE001 — 子进程错误必须回传父进程，原文不回显
-        conn.send((False, "", "", "PARSE_FAILED"))
-    finally:
-        conn.close()
-
-
 async def parse_document_isolated(
     filename: str,
     raw: bytes,
@@ -114,34 +121,24 @@ async def parse_document_isolated(
     timeout: float = DEFAULT_PARSE_TIMEOUT_SECONDS,
     max_chars: int = MAX_PARSE_CHARS,
 ) -> str:
-    """在独立进程里解析文档；失败/超时抛 DocumentParseError。"""
+    """在独立 Python 子进程里解析文档；失败/超时抛 DocumentParseError。"""
     async with _parse_slots:
-        recv_conn, send_conn = _mp_ctx.Pipe(duplex=False)
-        process = _mp_ctx.Process(
-            target=_worker, args=(send_conn, filename, raw, max_chars), daemon=True
+        process = await asyncio.create_subprocess_exec(
+            sys.executable, "-c", _CHILD_PROGRAM, filename, str(max_chars),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,  # 原始异常只留子进程，不回显
         )
-        process.start()
-        send_conn.close()
         try:
-            result = await asyncio.wait_for(
-                asyncio.get_running_loop().run_in_executor(_process_wait_pool, recv_conn.recv),
-                timeout=timeout,
-            )
+            stdout, _ = await asyncio.wait_for(process.communicate(raw), timeout=timeout)
         except asyncio.TimeoutError as exc:
+            process.kill()
+            await process.communicate()
             raise DocumentParseError(f"文档解析超时（>{timeout:.0f}s）", "PARSE_TIMEOUT") from exc
-        except EOFError as exc:
+        try:
+            payload = json.loads(stdout.decode("utf-8", "replace"))
+        except Exception as exc:
             raise DocumentParseError("文档解析进程异常退出", "PARSE_PROCESS_EXITED") from exc
-        finally:
-            loop = asyncio.get_running_loop()
-            if process.is_alive():
-                process.terminate()
-            await loop.run_in_executor(_process_wait_pool, lambda: process.join(timeout=2))
-            if process.is_alive():
-                await loop.run_in_executor(_process_wait_pool, process.kill)
-                await loop.run_in_executor(_process_wait_pool, process.join)
-            process.close()
-            recv_conn.close()
-        ok, text, _error, code = result
-        if not ok:
-            raise DocumentParseError("文档解析失败", code or "PARSE_FAILED")
-        return text
+        if not payload.get("ok"):
+            raise DocumentParseError("文档解析失败", str(payload.get("code") or "PARSE_FAILED"))
+        return str(payload.get("text") or "")
