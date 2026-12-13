@@ -56,12 +56,18 @@ async def get_file(
     return bytes(row[0]), row[1], row[2]
 
 
-async def delete_expired() -> int:
-    """清理超过 TTL 的文档附件，返回删除条数。图片侧同形状（chat_images.delete_expired）。"""
+async def _delete_expired_with_conn(conn) -> int:
+    cutoff = datetime.now(UTC) - timedelta(days=get_settings().chat_file_ttl_days)
+    cur = await conn.execute("DELETE FROM chat_files WHERE created_at < %s", (cutoff,))
+    return cur.rowcount
+
+
+async def delete_expired(connection=None) -> int:
+    """清理超过 TTL 的文档附件；可复用外部连接，以便与 TTL 分布式锁同一事务。"""
+    if connection is not None:
+        return await _delete_expired_with_conn(connection)
     pool = get_pool()
     if pool is None:
         return 0
-    cutoff = datetime.now(UTC) - timedelta(days=get_settings().chat_file_ttl_days)
     async with pool.connection() as conn:
-        cur = await conn.execute("DELETE FROM chat_files WHERE created_at < %s", (cutoff,))
-        return cur.rowcount
+        return await _delete_expired_with_conn(conn)

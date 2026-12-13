@@ -254,6 +254,30 @@ async def test_document_upload_reads_bounded(upload_settings):
 
 
 @pytest.mark.asyncio
+async def test_chat_files_ttl_delete_with_shared_connection(monkeypatch, upload_settings):
+    class _Cursor:
+        rowcount = 3
+
+        async def fetchone(self):
+            return None
+
+    class _Conn:
+        def __init__(self):
+            self.sql = ""
+
+        async def execute(self, sql, params=None):
+            self.sql = sql
+            return _Cursor()
+
+    monkeypatch.setattr(chat_files, "get_settings", lambda: upload_settings)
+    deleted = await chat_files.delete_expired(connection=_Conn())
+    conn = _Conn()
+    deleted = await chat_files.delete_expired(connection=conn)
+    assert deleted == 3
+    assert "DELETE FROM chat_files" in conn.sql
+
+
+@pytest.mark.asyncio
 async def test_chat_files_ttl_delete(monkeypatch, upload_settings):
     class _Cursor:
         rowcount = 3

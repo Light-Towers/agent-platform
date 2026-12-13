@@ -306,11 +306,20 @@ async function submit(): Promise<void> {
     ...pendingFiles.value.map((f) => ({ kind: 'file', ref: f.ref, name: f.name, mime: f.mime })),
   ]
   await askCurrent()
-  // 发完即清输入框；失败保留原文，否则「重试本轮」无内容可重发。
-  // 本轮 user 气泡已有 currentQuestion 快照，清输入框不会抹掉屏上问题。
-  if (displayTerminal.value === 'completed') question.value = ''
-  for (const url of imagePreview.value) URL.revokeObjectURL(url)
-  imagePreview.value = []
+  // 成功：输入框与待发附件一次性清空。
+  // 失败：恢复问题与附件快照，保证「重试本轮」不是只重发文字。
+  if (displayTerminal.value === 'completed') {
+    question.value = ''
+    for (const url of imagePreview.value) URL.revokeObjectURL(url)
+    imagePreview.value = []
+  } else {
+    pendingImages.value = currentAttachments.value
+      .filter((a) => a.kind === 'image')
+      .map((a) => a.ref)
+    pendingFiles.value = currentAttachments.value
+      .filter((a) => a.kind === 'file')
+      .map((a) => ({ ref: a.ref, name: a.name ?? '', mime: a.mime ?? '' }))
+  }
   imageUploadError.value = ''
   fileUploadError.value = ''
   await loadHistory()

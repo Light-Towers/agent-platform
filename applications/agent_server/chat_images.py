@@ -65,12 +65,18 @@ async def get_image(
     return bytes(row[0]), _LEGACY_CONTENT_TYPES.get(content_type.lower(), content_type)
 
 
-async def delete_expired() -> int:
-    """清理超过 TTL 的图片，返回删除条数（可由 lifespan 定时任务调用）。"""
+async def _delete_expired_with_conn(conn) -> int:
+    cutoff = datetime.now(UTC) - timedelta(days=get_settings().chat_image_ttl_days)
+    cur = await conn.execute("DELETE FROM chat_images WHERE created_at < %s", (cutoff,))
+    return cur.rowcount  # psycopg3：删除条数在 cursor.rowcount（无 asyncpg 的 fetchval）
+
+
+async def delete_expired(connection=None) -> int:
+    """清理超过 TTL 的图片；可复用外部连接，以便与 TTL 分布式锁同一事务。"""
+    if connection is not None:
+        return await _delete_expired_with_conn(connection)
     pool = get_pool()
     if pool is None:
         return 0
-    cutoff = datetime.now(UTC) - timedelta(days=get_settings().chat_image_ttl_days)
     async with pool.connection() as conn:
-        cur = await conn.execute("DELETE FROM chat_images WHERE created_at < %s", (cutoff,))
-        return cur.rowcount  # psycopg3：删除条数在 cursor.rowcount（无 asyncpg 的 fetchval）
+        return await _delete_expired_with_conn(conn)

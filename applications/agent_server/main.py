@@ -266,20 +266,35 @@ def _build_admission_controller(pool, settings):
 
 
 async def _chat_upload_gc_loop(stop: asyncio.Event) -> None:
-    """会话图片/文档 TTL 清理：启动即跑一次，此后每天一次；退出时立即收。"""
+    """会话图片/文档 TTL 清理：启动即跑一次，此后每天一次；退出时立即收。
+
+    多副本用 PostgreSQL advisory xact lock 保证同一轮只有一个副本执行清理。
+    """
     from agent_server import chat_files, chat_images
 
+    lock_key = 0x636861745F75706C6F  # "chat_up..."
     while not stop.is_set():
-        for name, cleaner in (
-            ("chat_images", chat_images.delete_expired),
-            ("chat_files", chat_files.delete_expired),
-        ):
-            try:
-                deleted = await cleaner()
-                if deleted:
-                    logger.info("chat upload TTL cleanup: %s deleted=%d", name, deleted)
-            except Exception:  # noqa: BLE001 — 清理失败不阻断服务，日志留痕
-                logger.warning("chat upload TTL cleanup failed: %s", name, exc_info=True)
+        try:
+            pool = get_pool()
+            if pool is None:
+                raise RuntimeError("chat upload TTL cleanup: database pool unavailable")
+            async with pool.connection() as conn:
+                cur = await conn.execute(
+                    "SELECT pg_try_advisory_xact_lock(%s)", (lock_key,)
+                )
+                row = await cur.fetchone()
+                if not (row and row[0]):
+                    logger.debug("chat upload TTL cleanup skipped by another replica")
+                else:
+                    for name, cleaner in (
+                        ("chat_images", chat_images.delete_expired),
+                        ("chat_files", chat_files.delete_expired),
+                    ):
+                        deleted = await cleaner(connection=conn)
+                        if deleted:
+                            logger.info("chat upload TTL cleanup: %s deleted=%d", name, deleted)
+        except Exception:  # noqa: BLE001 — 清理失败不阻断服务，日志留痕
+            logger.warning("chat upload TTL cleanup failed", exc_info=True)
         try:
             await asyncio.wait_for(stop.wait(), timeout=86400)
         except TimeoutError:
