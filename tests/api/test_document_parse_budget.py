@@ -59,6 +59,12 @@ def test_child_program_sets_os_resource_limits():
     assert "RLIMIT_CPU" in _CHILD_PROGRAM
     assert "RLIMIT_AS" in _CHILD_PROGRAM
     assert "RLIMIT_FSIZE" in _CHILD_PROGRAM
+    assert '"limits": limits' in _CHILD_PROGRAM
+    assert "logger.warning" in Path(
+        __file__
+    ).resolve().parents[2].joinpath(
+        "applications/agent_server/document_parse.py"
+    ).read_text(encoding="utf-8")
 
 
 @pytest.mark.asyncio

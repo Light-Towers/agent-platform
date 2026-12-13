@@ -33,24 +33,33 @@ import sys
 
 from agent_server.document_parse import DocumentParseError, _budgeted_extract
 
-# OS 级兜底：解析子进程不是安全沙箱，但至少限制 CPU/内存/写文件大小。
+# OS 级兜底：每项限制单独设置并回报结果，不允许静默吞掉失败。
+limits = {}
 try:
     import resource
-    resource.setrlimit(resource.RLIMIT_CPU, (5, 6))
-    resource.setrlimit(resource.RLIMIT_AS, (768 * 1024 * 1024, 768 * 1024 * 1024))
-    resource.setrlimit(resource.RLIMIT_FSIZE, (1024 * 1024, 1024 * 1024))
+    for _name, _rid, _soft, _hard in (
+        ("cpu", resource.RLIMIT_CPU, 5, 6),
+        ("memory", resource.RLIMIT_AS, 768 * 1024 * 1024, 768 * 1024 * 1024),
+        ("file_size", resource.RLIMIT_FSIZE, 1024 * 1024, 1024 * 1024),
+    ):
+        try:
+            resource.setrlimit(_rid, (_soft, _hard))
+            limits[_name] = True
+        except Exception:
+            limits[_name] = False
 except Exception:
-    pass
+    limits = {"cpu": False, "memory": False, "file_size": False}
 
+base = {"limits": limits}
 filename = sys.argv[1]
 max_chars = int(sys.argv[2])
 raw = sys.stdin.buffer.read()
 try:
-    result = {"ok": True, "text": _budgeted_extract(filename, raw, max_chars), "code": "OK"}
+    result = {**base, "ok": True, "text": _budgeted_extract(filename, raw, max_chars), "code": "OK"}
 except DocumentParseError as exc:
-    result = {"ok": False, "text": "", "code": exc.code}
+    result = {**base, "ok": False, "text": "", "code": exc.code}
 except BaseException:
-    result = {"ok": False, "text": "", "code": "PARSE_FAILED"}
+    result = {**base, "ok": False, "text": "", "code": "PARSE_FAILED"}
 sys.stdout.write(json.dumps(result, ensure_ascii=False))
 """
 
@@ -158,6 +167,10 @@ async def parse_document_isolated(
             payload = json.loads(stdout.decode("utf-8", "replace"))
         except Exception as exc:
             raise DocumentParseError("文档解析进程异常退出", "PARSE_PROCESS_EXITED") from exc
+        limits = payload.get("limits") or {}
+        failed_limits = [name for name, ok in limits.items() if ok is not True]
+        if failed_limits:
+            logger.warning("document parse OS limits not applied: %s", failed_limits)
         if not payload.get("ok"):
             raise DocumentParseError("文档解析失败", str(payload.get("code") or "PARSE_FAILED"))
         return str(payload.get("text") or "")

@@ -36,6 +36,46 @@ from agent_server.schemas import Priority, QueryRequest
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
+_FAILED_STREAM_ERROR = "流异常终止（客户端中断或未到达终态）"
+
+
+async def _guarded_task_stream(
+    body,
+    *,
+    begin,
+    finish,
+    is_finished,
+    failure_frame=None,
+):
+    """统一 SSE 任务生命周期：begin 一次；任何退出路径都必须落终态。
+
+    CancelledError / GeneratorExit 不进 except Exception，由 finally 兜底；
+    Exception 先落 failed 再发固定错误帧（不回显异常原文）。
+    """
+    await begin()
+    try:
+        async for chunk in body:
+            yield chunk
+    except Exception:
+        logger.exception("task stream failed")
+        if not is_finished():
+            try:
+                await finish("failed", error=_FAILED_STREAM_ERROR)
+            except Exception:  # noqa: BLE001 — 终态写入失败不能再阻断清理
+                logger.warning("task failed terminal write failed", exc_info=True)
+        if failure_frame is not None:
+            try:
+                yield await failure_frame()
+            except Exception:  # noqa: BLE001 — 错误帧失败不能覆盖原始退出
+                logger.warning("task failure frame write failed", exc_info=True)
+        return
+    finally:
+        if not is_finished():
+            try:
+                await finish("failed", error=_FAILED_STREAM_ERROR)
+            except Exception:  # noqa: BLE001 — 清理失败只记日志
+                logger.warning("task terminal write failed", exc_info=True)
+
 
 @router.post("/query")
 async def query(
@@ -248,6 +288,22 @@ async def query(
         _task_seq += 1
         return payload
 
+    async def _failure_frame() -> dict:
+        """旁路流失败时的统一错误帧：固定码，不回显异常原文。"""
+        return _sse(await _emit(stream_error_frame(
+            "INTERNAL_ERROR", "任务流异常终止", get_request_id() or request_id
+        )))
+
+    def _guard_stream(body):
+        """所有 SSE 流共用的生命周期外壳。"""
+        return _guarded_task_stream(
+            body,
+            begin=_task_begin,
+            finish=_task_finish,
+            is_finished=lambda: _task_finished,
+            failure_frame=_failure_frame,
+        )
+
     if settings.guard_enabled:
         from agent_core.guardrails.input_guard import guard_input
         _guard = guard_input(_raw_query)
@@ -262,13 +318,12 @@ async def query(
                     logger.warning("scheduler cancel on guard-block failed", exc_info=True)
 
             async def _blocked_stream():
-                await _task_begin()
                 yield _sse(await _emit({"type": "answer", "text": "抱歉，您的输入包含不安全的内容，请重新描述。"}))
                 await _task_finish("completed")
                 yield _sse(await _emit({"type": "done", "thread_id": thread_id, "tokens_used": request_usage["pre"] + request_usage["main"]}))
 
             return StreamingResponse(
-                _blocked_stream(),
+                _guard_stream(_blocked_stream()),
                 media_type="text/event-stream",
                 headers={"X-Trace-Id": request_id},
             )
@@ -378,7 +433,6 @@ async def query(
                 logger.warning("scheduler cancel on cache-hit failed", exc_info=True)
 
         async def _cached_stream():
-            await _task_begin()
             yield _sse(await _emit({"type": "cache_hit", "text": cached}))
             # 缓存命中同样形成一轮对话历史；轻量 ref 只保存服务端可验证的附件元数据。
             cached_attachments = await _validated_attachment_metadata(
@@ -391,7 +445,7 @@ async def query(
         # R10：cache_hit 旁路同样落 span 属性（请求级 span 由中间件创建，此处补业务语义）
         record_request_attributes({"cache_hit": True})
         return StreamingResponse(
-            _cached_stream(),
+            _guard_stream(_cached_stream()),
             media_type="text/event-stream",
             headers={"X-Trace-Id": request_id},
         )
@@ -403,8 +457,6 @@ async def query(
         # 赋值即被视为局部变量，导致 queued 分支未触发时读取未初始化局部变量
         # → UnboundLocalError F823）。
         nonlocal decision, images, files_list, validated_attachments
-        # 任务开始落库：任何帧（含 admission 排队帧）发出前先置 running。
-        await _task_begin()
         # images / img_sig 在 query() 作用域已解析（闭包可读），供 PlannerContext 与缓存键共用。
         # Phase 2: admission 排队阻塞等待（路径一：queued 时真正等待补位唤醒）
         if (
@@ -750,7 +802,7 @@ async def query(
             )
 
     return StreamingResponse(
-        _stream(),
+        _guard_stream(_stream()),
         media_type="text/event-stream",
         headers={"X-Trace-Id": request_id},
     )
@@ -801,7 +853,8 @@ async def _resolve_files(
         if got is None:
             continue
         content, content_type, db_name = got
-        name = name or db_name or ref.rsplit("/", 1)[-1]
+        # 请求体只提供 ref；解析器选择必须来自服务端存储的可信文件名。
+        name = db_name or ref.rsplit("/", 1)[-1]
         try:
             text = await parse_document_isolated(
                 name, content, max_chars=_FILE_MAX_PER_FILE_CHARS

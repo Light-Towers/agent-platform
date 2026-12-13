@@ -132,11 +132,16 @@ async def test_external_image_url_rejected(monkeypatch):
         return b"x", "image/png"
 
     monkeypatch.setattr(qr._chat_images, "get_image", _get_image)
+    issues: list[str] = []
     assert await qr._resolve_images(
         {"images": ["http://127.0.0.1:8000/admin", "https://evil.example/a.png"]},
-        "default", "s1",
+        "default", "s1", None, issues,
     ) == []
     assert fetched == []
+    assert issues == [
+        "external-image: EXTERNAL_URL_REJECTED",
+        "external-image: EXTERNAL_URL_REJECTED",
+    ]
 
 
 async def test_document_resolution_returns_validated_only(monkeypatch):
@@ -149,14 +154,14 @@ async def test_document_resolution_returns_validated_only(monkeypatch):
         return None
 
     async def _parse(name, content, *, max_chars=30000):
-        assert name == "a.txt"
+        assert name == "a.txt"  # 请求体的 evil.pdf 不得改变服务端可信文件名
         return content.decode("utf-8")
 
     monkeypatch.setattr(qr._chat_files, "get_file", _get_file)
     monkeypatch.setattr(qr, "parse_document_isolated", _parse)
     monkeypatch.setattr(qr, "get_settings", lambda: type("S", (), {"guard_enabled": False})())
     files, validated = await qr._resolve_files(
-        {"files": [ref, other]}, "default", "s1"
+        {"files": [{"ref": ref, "name": "evil.pdf"}, other]}, "default", "s1"
     )
     assert files == [{"name": "a.txt", "text": "hello"}]
     assert validated == [{"kind": "file", "ref": ref, "name": "a.txt", "mime": "text/plain"}]
