@@ -359,6 +359,13 @@ console.log('§G 消费面：快照契约、依据列表、class 与图标映射
   check('G3b-2d done 帧展示请求级 token 合计（含早段与执行）',
     g3done.timeline[0].text.includes('本次请求合计 42 tokens'), g3done.timeline[0].text)
 
+  const g3attach = applyFrame(initialState(), 'status', JSON.stringify({
+    type: 'status', phase: 'attachment', skipped: 1, reasons: ['a.pdf: PARSE_TIMEOUT'],
+  }))
+  check('G3b-2e 附件解析失败在过程里可见，不静默吞掉',
+    g3attach.timeline[0].text.includes('附件解析：跳过 1 项') &&
+    g3attach.timeline[0].text.includes('解析超时'), g3attach.timeline[0].text)
+
   // G3b-3 失败重试必须恢复附件：只保留文字会让带图/带文档提问重试时静默丢附件。
   const chatViewSource = readFileSync(new URL('../src/components/ChatView.vue', import.meta.url), 'utf8')
   check('G3b-3a 失败分支恢复 pendingImages / pendingFiles',

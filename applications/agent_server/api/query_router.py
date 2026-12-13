@@ -25,6 +25,7 @@ from agent_server.api import sessions_service as _sessions
 from agent_server.api import task_observability as _task_obs
 from agent_server.api.auth import require_feature, resolve_thread_id, verify_api_key
 from agent_server.config import get_settings
+from agent_server.document_parse import DocumentParseError, parse_document_isolated
 from agent_server.evidence_sink import bind_sink, reset_sink
 from agent_server.memory import thread_persist as _thread_persist
 from agent_server.rag.embed import embed_query
@@ -63,15 +64,15 @@ async def query(
     session_thread = await _sessions.resolve_session_thread(
         pool, req.session_id, org_id=tenant, user_id=user_id,
     )
-    # 会话传图（plan-image-qa-fullstack）：在 query() 作用域解析，供缓存键（本函数）与
-    # _stream() 的 PlannerContext 共用。有图时缓存键加图片签名、强制 deterministic。
+    # 附件只做轻量引用签名用于缓存键；真正的 DB 读取/文件解析延后到准入之后。
     # 只有归属校验通过的 session 才能使用 chat-images/chat-files ref（跨会话引用直接跳过）。
     attachment_session = req.session_id if session_thread is not None else ""
-    images = await _resolve_images(req.context, tenant, attachment_session) if settings.image_qa_enabled else []
-    img_sig = _image_signature(images)
-    # 对话文档上传：抽取文本注入 prompt，并把已解析文件指纹并入缓存键，避免同文不同文件串味。
-    files_list = await _resolve_files(req.context, tenant, attachment_session)
-    fls_sig = _file_signature(files_list)
+    images: list[str] = []
+    files_list: list[dict[str, str]] = []
+    validated_attachments: list[dict[str, str]] = []
+    attachment_issues: list[str] = []
+    img_sig = _image_ref_signature(req.context, tenant, attachment_session)
+    fls_sig = _file_ref_signature(req.context, tenant, attachment_session)
     graph = request.app.state.graph
     planner = getattr(request.app.state, "planner", None)
     planner_runtime = getattr(request.app.state, "planner_runtime", None)
@@ -376,7 +377,7 @@ async def query(
         # decision 定义在 query() 作用域，闭包内需写回它（否则闭包内存在
         # 赋值即被视为局部变量，导致 queued 分支未触发时读取未初始化局部变量
         # → UnboundLocalError F823）。
-        nonlocal decision
+        nonlocal decision, images, files_list, validated_attachments
         # 任务开始落库：任何帧（含 admission 排队帧）发出前先置 running。
         await _task_begin()
         # images / img_sig 在 query() 作用域已解析（闭包可读），供 PlannerContext 与缓存键共用。
@@ -417,6 +418,25 @@ async def query(
         if coord_decision is not None and coord_decision.decision_type == "queue":
             yield _sse(await _emit({"type": "coordination", "decision": "queue"}))
             await coordinator.wait_for_turn(thread_id, request_id)
+
+        # 所有准入/并发闸门通过后，缓存未命中才读取并解析附件；
+        # 独立进程 + 页数/文本预算 + 硬超时，失败文件逐个跳过。
+        if not cached:
+            images = await _resolve_images(
+                req.context, tenant, attachment_session, validated_attachments
+            ) if settings.image_qa_enabled else []
+            parsed_files, parsed_file_attachments = await _resolve_files(
+                req.context, tenant, attachment_session, attachment_issues
+            )
+            files_list = parsed_files
+            validated_attachments.extend(parsed_file_attachments)
+            if attachment_issues:
+                yield _sse(await _emit({
+                    "type": "status",
+                    "phase": "attachment",
+                    "skipped": len(attachment_issues),
+                    "reasons": attachment_issues[:8],
+                }))
 
         # 观测（S2）：手写 request span 已退役——请求级 span 由 TracingMiddleware
         # 创建/结束（含入站 traceparent 父链 R6），业务属性已在 handler 早段
@@ -583,39 +603,9 @@ async def query(
             if final_answer and checkpointer is not None:
                 # P0-5：评测态下会话历史写入一律拒绝（Fail Closed）。
                 guard_effect(SESSION_WRITE)
-                # 本轮附带的图片（opaque chat-images refs）记进历史，供历史气泡回显。
-                # data:/http: 是瞬时输入，不在 PG / 外链可靠承载，不写进历史附件。
-                _attachments: list[dict[str, Any]] = []
-                _req_ctx = req.context if isinstance(req.context, dict) else {}
-                _imgs = _req_ctx.get("images")
-                if isinstance(_imgs, list):
-                    for _item in _imgs:
-                        if isinstance(_item, str) and _item.startswith("chat-images/"):
-                            _attachments.append({
-                                "kind": "image",
-                                "ref": _item,
-                                "name": _item.rsplit("/", 1)[-1],
-                                "mime": "",
-                            })
-                _flist = _req_ctx.get("files")
-                if isinstance(_flist, list):
-                    for _f in _flist:
-                        _fref = ""
-                        _fname = ""
-                        _fmime = ""
-                        if isinstance(_f, str):
-                            _fref = _f
-                        elif isinstance(_f, dict):
-                            _fref = str(_f.get("ref") or _f.get("file_ref") or "")
-                            _fname = str(_f.get("name") or "")
-                            _fmime = str(_f.get("mime") or "")
-                        if isinstance(_fref, str) and _fref.startswith("chat-files/"):
-                            _attachments.append({
-                                "kind": "file",
-                                "ref": _fref,
-                                "name": _fname or _fref.rsplit("/", 1)[-1],
-                                "mime": _fmime,
-                            })
+                # 只保存经过服务端解析阶段的附件：租户 + session + DB 记录均验证过。
+                # data:/http: 与未通过校验的 ref 都不写历史，避免历史回显与模型实际输入不一致。
+                _attachments: list[dict[str, Any]] = [dict(a) for a in validated_attachments]
                 await _thread_persist.append_thread(
                     checkpointer,
                     thread_id,
@@ -730,23 +720,30 @@ async def query(
 
 
 _FILE_MAX_PER_FILE_CHARS = 30_000  # 单个附件抽取文本上限（防 token 膨胀）
+_FILE_TOTAL_MAX_CHARS = 60_000    # 单轮所有附件合计上限
 _FILE_MAX_FILES = 4
 
 
 async def _resolve_files(
-    context: dict, tenant: str, session_id: str = ""
-) -> list[dict[str, str]]:
-    """从 QueryRequest.context.files 取文档 ref，抽文本返回 [{name, text}]。
+    context: dict,
+    tenant: str,
+    session_id: str = "",
+    issues: list[str] | None = None,
+) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    """从 QueryRequest.context.files 取文档 ref，返回 (可用文本, 已验证附件元数据)。
 
     - ref 前缀 `chat-files/`；opaque ref 必须属于 `tenant/session_id`；
     - `session_id` 为空时不接受任何会话附件（防跨会话引用）；
+    - 解析在独立进程、硬超时、页数/文本预算内执行；
     - 解析失败的单个文件静默跳过，不阻塞整轮；
-    - 抽取文本过 guard_input（PII 脱敏 + 注入检测）；
-    - 每文件 `_FILE_MAX_PER_FILE_CHARS` 截断，最多 `_FILE_MAX_FILES` 个。"""
+    - 历史附件只使用这里返回的 validated 列表，不再从原始请求自行拼装。
+    """
     raw = context.get("files") if isinstance(context, dict) else None
     if not isinstance(raw, list):
-        return []
+        return [], []
     out: list[dict[str, str]] = []
+    validated: list[dict[str, str]] = []
+    total_chars = 0
     for item in raw[:_FILE_MAX_FILES]:
         ref = ""
         name = ""
@@ -766,12 +763,20 @@ async def _resolve_files(
             continue
         if got is None:
             continue
-        content, _content_type, db_name = got
+        content, content_type, db_name = got
         name = name or db_name or ref.rsplit("/", 1)[-1]
         try:
-            from agent_server.api.import_router import extract_text
-            text = extract_text(name, content)
-        except Exception:  # noqa: BLE001 — 单个文件解析失败不阻塞整轮
+            text = await parse_document_isolated(
+                name, content, max_chars=_FILE_MAX_PER_FILE_CHARS
+            )
+        except DocumentParseError as exc:
+            if issues is not None:
+                issues.append(f"{name}: {exc.code}")
+            logger.warning("chat file extract failed: ref=%s name=%s", ref, name, exc_info=True)
+            continue
+        except Exception:  # noqa: BLE001 — 非预期异常只给固定码，原文进日志
+            if issues is not None:
+                issues.append(f"{name}: PARSE_FAILED")
             logger.warning("chat file extract failed: ref=%s name=%s", ref, name, exc_info=True)
             continue
         text = (text or "").strip()
@@ -783,12 +788,23 @@ async def _resolve_files(
             text = _g["redacted_text"]
             if _g["blocked"]:
                 text = "[已拦截：文件内容包含疑似注入指令]"
-        out.append({"name": name, "text": text[:_FILE_MAX_PER_FILE_CHARS]})
-    return out
+        remaining = _FILE_TOTAL_MAX_CHARS - total_chars
+        if remaining <= 0:
+            if issues is not None:
+                issues.append(f"{name}: TOTAL_BUDGET_EXCEEDED")
+            break
+        budgeted = text[:min(_FILE_MAX_PER_FILE_CHARS, remaining)]
+        out.append({"name": name, "text": budgeted})
+        total_chars += len(budgeted)
+        validated.append({"kind": "file", "ref": ref, "name": name, "mime": content_type})
+    return out, validated
 
 
 async def _resolve_images(
-    context: dict, tenant: str, session_id: str = ""
+    context: dict,
+    tenant: str,
+    session_id: str = "",
+    validated: list[dict[str, str]] | None = None,
 ) -> list[str]:
     """从 QueryRequest.context.images 取图片 ref，按租户+会话取字节转 data URI。
 
@@ -825,7 +841,59 @@ async def _resolve_images(
         content, content_type = fetched
         b64 = base64.b64encode(content).decode("ascii")
         out.append(f"data:{content_type};base64,{b64}")
+        if validated is not None:
+            validated.append({
+                "kind": "image",
+                "ref": item,
+                "name": item.rsplit("/", 1)[-1],
+                "mime": content_type,
+            })
     return out
+
+
+def _ref_signature(items: list[str]) -> str:
+    """轻量引用签名：不读取 DB、不解压文件，只用于准入前缓存键。"""
+    if not items:
+        return ""
+    joined = "|".join(sorted(items))
+    return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:16]
+
+
+def _image_ref_signature(context: dict, tenant: str, session_id: str) -> str:
+    """图片 ref 轻量签名；只接受同一 tenant/session 的 chat-images ref 与 data/http 瞬时图片。"""
+    raw = context.get("images") if isinstance(context, dict) else None
+    if not isinstance(raw, list):
+        return ""
+    items: list[str] = []
+    for item in raw[:4]:
+        if not isinstance(item, str) or not item:
+            continue
+        if item.startswith("data:image/") or (
+            item.startswith("http://") and not item.startswith("http://minio:")
+        ) or (
+            item.startswith("https://") and not item.startswith("https://minio:")
+        ):
+            items.append(hashlib.sha256(item.encode("utf-8")).hexdigest())
+            continue
+        if session_id and item.startswith(f"chat-images/{tenant}/{session_id}/"):
+            items.append(item)
+    return _ref_signature(items)
+
+
+def _file_ref_signature(context: dict, tenant: str, session_id: str) -> str:
+    """文档 ref 轻量签名；只接受同一 tenant/session 的 chat-files ref。"""
+    raw = context.get("files") if isinstance(context, dict) else None
+    if not isinstance(raw, list):
+        return ""
+    items: list[str] = []
+    for item in raw[:_FILE_MAX_FILES]:
+        ref = item if isinstance(item, str) else (
+            str(item.get("ref") or item.get("file_ref") or "")
+            if isinstance(item, dict) else ""
+        )
+        if session_id and ref.startswith(f"chat-files/{tenant}/{session_id}/"):
+            items.append(ref)
+    return _ref_signature(items)
 
 
 def _file_signature(files: list[dict[str, str]]) -> str:

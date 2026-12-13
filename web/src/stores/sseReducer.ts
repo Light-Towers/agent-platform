@@ -323,6 +323,24 @@ const EVENT_HANDLERS = {
       const intent = orNone(p, 'intent')
       const rewritten = p.rewrite_changed === true ? '已改写' : '未改写'
       text = `意图识别：${intent}；问题${rewritten}`
+    } else if (p.phase === 'attachment') {
+      const skipped = count(p, 'skipped')
+      const reasonLabels: Record<string, string> = {
+        PARSE_TIMEOUT: '解析超时',
+        PDF_PAGES_EXCEEDED: 'PDF 页数超限',
+        PDF_ENCRYPTED: '加密 PDF 不支持',
+        FILE_TYPE_UNSUPPORTED: '类型不支持',
+        TOTAL_BUDGET_EXCEEDED: '附件总量超限',
+        PARSE_FAILED: '解析失败',
+      }
+      const reasons = Array.isArray(p.reasons)
+        ? p.reasons.slice(0, 3).map((raw) => {
+          const value = typeof raw === 'string' ? raw : ''
+          const code = value.split(': ').pop() ?? ''
+          return value.replace(code, reasonLabels[code] ?? '解析失败')
+        }).join('；')
+        : ''
+      text = `附件解析：跳过 ${skipped} 项${reasons ? `（${reasons}）` : ''}`
     } else if ('tokens_used' in p || 'steps' in p) {
       const tokens = count(p, 'tokens_used')
       const steps = Array.isArray(p.steps) ? p.steps.length : 0

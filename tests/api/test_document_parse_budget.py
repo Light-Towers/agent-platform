@@ -1,0 +1,72 @@
+"""对话文档解析预算回归。"""
+
+from __future__ import annotations
+
+import inspect
+import io
+from pathlib import Path
+
+import pytest
+from agent_server.document_parse import (
+    MAX_PARSE_CHARS,
+    DocumentParseError,
+    _budgeted_extract,
+    parse_document_isolated,
+)
+
+
+def test_text_extract_budget():
+    raw = b"x" * (MAX_PARSE_CHARS + 100)
+    assert len(_budgeted_extract("a.txt", raw)) == MAX_PARSE_CHARS
+
+
+def test_pdf_extract_rejects_too_many_pages(monkeypatch):
+    from pypdf import PdfWriter
+
+    monkeypatch.setattr("agent_server.document_parse.MAX_PDF_PAGES", 2)
+    writer = PdfWriter()
+    for _ in range(3):
+        writer.add_blank_page(width=72, height=72)
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    with pytest.raises(DocumentParseError, match="页数超过"):
+        _budgeted_extract("a.pdf", buffer.getvalue())
+
+
+def test_pdf_extract_rejects_encrypted(monkeypatch):
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=72, height=72)
+    writer.encrypt("secret")
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    with pytest.raises(DocumentParseError, match="加密 PDF"):
+        _budgeted_extract("a.pdf", buffer.getvalue())
+
+
+@pytest.mark.asyncio
+async def test_isolated_extract_returns_budgeted_text():
+    raw = b"y" * (MAX_PARSE_CHARS + 50)
+    text = await parse_document_isolated("a.txt", raw)
+    assert len(text) == MAX_PARSE_CHARS
+
+
+def test_chat_file_resolver_uses_isolated_parser():
+    from agent_server.api import query_router
+
+    source = inspect.getsource(query_router._resolve_files)
+    assert "parse_document_isolated(" in source
+    assert "extract_text(" not in source
+
+
+def test_query_source_has_no_attachment_resolution_before_gates():
+    root = Path(__file__).resolve().parents[2]
+    source = (root / "applications/agent_server/api/query_router.py").read_text(encoding="utf-8")
+    parse_at = source.index("if not cached:", source.index("所有准入/并发闸门通过后"))
+    gates_at = source.index("cost_governance.check")
+    coordinator_at = source.index("coordinator.acquire")
+    scheduler_at = source.index("scheduler.try_start")
+    assert parse_at > gates_at, "附件解析不得早于成本/并发准入闸门"
+    assert parse_at > coordinator_at, "附件解析不得早于会话并发准入"
+    assert parse_at < scheduler_at, "附件解析应在流式任务开始前完成，供 PlannerContext 复用"
