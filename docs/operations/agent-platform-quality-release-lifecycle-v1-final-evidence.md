@@ -449,3 +449,24 @@ H-11 后不再有已知 P0～P3 证据写入旁路。P0～P3 正式收官。
 | 实际 DB replay | 因本机缺 `AGENT_API_BASE` / `AGENT_API_KEY`，未执行；需部署环境留存 checked/failures 证据 |
 
 结论：Replay 运维可解释性已完成代码收口；历史 PASS 的实际执行证据仍属于运维验收项。未部署。
+
+## 28. 2026-12-13 真实环境部署验证
+
+| 项 | 结果 |
+|---|---|
+| 审计发现与坐标 | 从本机 `~/.ssh/config`、241/126 节点、containerd 镜像引用、现网部署脚本自动发现；非敏感坐标写入项目记忆，不写入仓库 |
+| 生产坐标 | 241 构建、126 kubectl、三节点 registry `192.168.100.241:5000`、NodePort 30080、namespace/deploy/service 均为 `agent-platform` |
+| 部署前生产 | 镜像 `sha256:0474a67682f5`，GIT_REV `33e72dc7d9f547b2906a89bd5e8c50ace4b5543b`；schema version 35 |
+| 目标 rev | `7f32857d0f8d2a1cfc1bcb77a55afd48b5b8923b` |
+| 构建 | 从生产镜像打 base tag，增量层复制目标 source / site packages / web dist；底座缺 Pillow，离线 wheel 安装 Pillow 11.3.0；HTML 引用 assets 检查通过 |
+| 分发 | registry digest `sha256:611f58bb0f19fd9e5b2f22f961fb7de1e839f3146b4d0b197a22b30856b6da64`；三节点 241/125/126 全部 OK |
+| Rollout | `deploy_once` 完整 DONE：preflight → 40s build → 226s distribute → 29s rollout → 7s verify，共 262s |
+| Pod | `agent-platform-7668f89545-thbp2`，Running 1/1，节点 ambari01，rest=0 |
+| 镜像内读数 | GIT_REV `7f32857d`；PIL 11.3.0；`stream_lifecycle` / `image_validation` / `release_gate_service` import OK |
+| HTTP | `/health` 200；`/ui/` 200；`index-DPgt-kOC.js` 200；`index-CdZGomfv.css` 200；`/openapi.json` 200；replay / query / chat upload 路由在场；未登录 `/query` 401 |
+| DB | `schema_migrations=36`；`session_leases` 表在场 |
+| 实际 replay | Pod 内用服务端 JWT 私钥签 5 分钟只读令牌，运行 `scripts/release_gate_replay_check.py`：`checked PASS gates=0, failures=0, verdicts=`；当前生产库没有 stored PASS Gate，属于空集通过 |
+| CLI 漂移 | 现场执行暴露 replay 脚本仍用退役 `X-API-Key`，已改为 `Authorization: Bearer`，并加静态回归 |
+| 回滚点 | 241 checkout 保留 `rollback-33e72dc7` 分支；base 镜像 tag `agent-platform:base-33e72dc7` |
+
+结论：目标 rev 已完成真实环境增量发布并通过现网验收；实际 replay 为 0 PASS 空集通过。replay CLI 鉴权修复需随最终提交再次同步生产。

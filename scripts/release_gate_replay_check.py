@@ -2,8 +2,11 @@
 """只读校验所有 stored PASS Release Gate 是否能从证据链复算得到 PASS。
 
 用法：
-  AGENT_API_BASE=http://localhost:8000 AGENT_API_KEY=xxx \
+  AGENT_API_BASE=http://localhost:8000 AGENT_API_KEY=<JWT> \
     uv run python scripts/release_gate_replay_check.py
+
+`AGENT_API_KEY` 环境变量名保持兼容；值必须是当前唯一有效的登录 JWT，
+脚本按 `Authorization: Bearer <JWT>` 发送。
 
 退出码：0 全部一致；1 存在不一致 / 请求失败。
 """
@@ -25,7 +28,8 @@ async def _main() -> int:
         print("AGENT_API_BASE 和 AGENT_API_KEY 必填", file=sys.stderr)
         return 2
 
-    headers = {"X-API-Key": api_key}
+    # 静态 X-API-Key 入口已退役；本脚本用 Bearer JWT（AGENT_API_KEY 变量名仅为兼容保留）。
+    headers = {"Authorization": f"Bearer {api_key}"}
     failures: list[str] = []
     verdicts: Counter[str] = Counter()
     checked = 0
