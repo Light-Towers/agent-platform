@@ -308,6 +308,20 @@ async def renew_run_lease(
     return rowcount == 1
 
 
+async def assert_run_lease(
+    *, run_id: str, tenant_id: str, worker_id: str
+) -> bool:
+    """确认当前 Worker 仍持有有效租约；用于长任务执行期的 ownership 检查。"""
+    row = await _fetchone(
+        "SELECT 1 FROM evaluation_runs "
+        "WHERE id=%s AND tenant_id=%s AND worker_id=%s "
+        "  AND lease_until IS NOT NULL AND lease_until > now() "
+        "  AND NOT (run_status = ANY(%s)) LIMIT 1",
+        (run_id, tenant_id, worker_id, list(_TERMINAL_RUN_STATUSES)),
+    )
+    return row is not None
+
+
 async def release_run_lease(*, run_id: str, tenant_id: str, worker_id: str) -> None:
     await _execute(
         "UPDATE evaluation_runs SET worker_id='', lease_until=NULL, heartbeat_at=NULL "

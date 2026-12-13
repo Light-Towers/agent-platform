@@ -182,6 +182,13 @@ def test_decide_release_gate_takes_worst_of_run_gate_and_compare(monkeypatch):
     result = asyncio.run(service.decide_release_gate(gate_id="gate-1", tenant_id="default"))
     assert result["decision"] == "FAIL"
     assert "compare=PASS" in result["reasons"]
+    run_gate_queries = [
+        call for call in pool.calls
+        if "FROM evaluation_gate_results" in call[0] and "result_type='RUN_GATE'" in call[0]
+    ]
+    assert len(run_gate_queries) == 1
+    assert "ref-RUN_GATE" in run_gate_queries[0][1]
+    assert "ORDER BY" not in run_gate_queries[0][0]
 
 
 def test_baseline_required_without_compare_is_inconclusive(monkeypatch):

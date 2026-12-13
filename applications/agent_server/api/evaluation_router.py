@@ -10,6 +10,7 @@ P1：POST 真异步返回 202 + run_id；后台 asyncio.Task 持有引用并按 
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import uuid
 
@@ -29,6 +30,7 @@ from agent_server.evaluation.orchestrator import (
     UNSUPPORTED_EVALUATION_CAPABILITIES,
     EvaluationOrchestrator,
     RunSpec,
+    WorkerLeaseLost,
     snapshot,
 )
 from agent_server.evaluation.policy import load_policy
@@ -36,10 +38,12 @@ from agent_server.evaluation.scoring import load_golden
 from agent_server.schemas import EvaluationCompareRequest, EvaluationCreateRequest
 
 router = APIRouter(tags=["evaluation"])
+logger = logging.getLogger(__name__)
 
 _ALLOWED_PROFILES = frozenset({"router_quality_profile", "full_agent_profile"})
 _TASKS: dict[str, asyncio.Task] = {}
 _SEMAPHORE: asyncio.Semaphore | None = None
+_LEASE_HEARTBEAT_SECONDS = 60
 
 
 def _tenant() -> str:
@@ -62,12 +66,23 @@ def _provider() -> LangfuseProvider:
     )
 
 
-async def _renew_lease(*, run_id: str, tenant: str, worker_id: str) -> None:
+async def _renew_lease(
+    *, run_id: str, tenant: str, worker_id: str, lease_lost: asyncio.Event
+) -> None:
     while True:
-        await asyncio.sleep(60)
-        await service.renew_run_lease(
-            run_id=run_id, tenant_id=tenant, worker_id=worker_id
-        )
+        await asyncio.sleep(_LEASE_HEARTBEAT_SECONDS)
+        try:
+            renewed = await service.renew_run_lease(
+                run_id=run_id, tenant_id=tenant, worker_id=worker_id
+            )
+        except Exception:  # noqa: BLE001 —— 心跳异常等同失租，禁止旧 owner 继续写
+            lease_lost.set()
+            logger.error("evaluation lease lost run=%s worker=%s renew-error", run_id, worker_id, exc_info=True)
+            return
+        if not renewed:
+            lease_lost.set()
+            logger.error("evaluation lease lost run=%s worker=%s renew=false", run_id, worker_id)
+            return
 
 
 async def _execute_run(*, run_id: str, tenant: str, spec: RunSpec) -> None:
@@ -77,15 +92,30 @@ async def _execute_run(*, run_id: str, tenant: str, spec: RunSpec) -> None:
     ):
         _TASKS.pop(run_id, None)
         return
+    lease_lost = asyncio.Event()
+
+    async def _assert_owner() -> None:
+        if lease_lost.is_set() or not await service.assert_run_lease(
+            run_id=run_id, tenant_id=tenant, worker_id=worker_id
+        ):
+            lease_lost.set()
+            raise WorkerLeaseLost("评测 Worker 已失去执行权")
+
     heartbeat = asyncio.create_task(
-        _renew_lease(run_id=run_id, tenant=tenant, worker_id=worker_id)
+        _renew_lease(
+            run_id=run_id, tenant=tenant, worker_id=worker_id, lease_lost=lease_lost
+        )
     )
     try:
         async with _semaphore():
             orchestrator = EvaluationOrchestrator(
-                provider=_provider(), execution_adapter=AgentExecutionAdapter()
+                provider=_provider(), execution_adapter=AgentExecutionAdapter(),
+                ownership_guard=_assert_owner,
             )
             await orchestrator.run(items=load_golden(), spec=spec, create_record=False)
+    except WorkerLeaseLost:
+        # 旧 owner 失去执行权后不得写 ERROR / Gate；新 owner 或 reclaim 负责终态。
+        logger.warning("evaluation worker stopped after lease loss run=%s worker=%s", run_id, worker_id)
     except Exception as exc:  # noqa: BLE001 —— 后台任务必须落结构化 ERROR，不留悬挂 Run
         await service.update_run_status(run_id, "ERROR", tenant_id=tenant)
         await service.save_gate_result(

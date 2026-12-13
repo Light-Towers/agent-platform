@@ -438,14 +438,27 @@ async def decide_release_gate(*, gate_id: str, tenant_id: str, conn: Any = None)
     if str(candidate_run[2] or "") != str(gate["profile"] or ""):
         raise DataIntegrityError("候选 Run Profile 与 Release Gate 不一致")
 
+    run_gate_evidence = [
+        row for row in typed_rows if str(row.get("evidence_type") or "") == "RUN_GATE"
+    ]
+    if len(run_gate_evidence) != 1:
+        raise DataIntegrityError("Release Gate 必须绑定唯一 RUN_GATE 证据")
+    bound = run_gate_evidence[0]
+    if str(bound.get("evidence_table") or "") != "evaluation_gate_results":
+        raise DataIntegrityError("RUN_GATE 证据表不合法")
+    bound_id = str(bound.get("evidence_id") or "")
+    if not bound_id:
+        raise DataIntegrityError("RUN_GATE 证据缺少 evidence_id")
+
+    # 决策只消费 Gate 创建时绑定的那条记录，不再按 run_id 取最新；
+    # 该记录的 hash 已在上方按 evidence_id 复核，新增/变更 RUN_GATE 都不会被偷偷消费。
     run_gate = await _fetchone(
         "SELECT decision, result_detail FROM evaluation_gate_results "
-        "WHERE run_id=%s AND tenant_id=%s AND result_type='RUN_GATE' "
-        "ORDER BY created_at DESC LIMIT 1",
-        (gate["candidate_run_id"], tenant_id), conn=conn,
+        "WHERE id=%s AND run_id=%s AND tenant_id=%s AND result_type='RUN_GATE'",
+        (bound_id, gate["candidate_run_id"], tenant_id), conn=conn,
     )
     if run_gate is None:
-        raise DataIntegrityError("候选 Run 缺少自身 Gate 判决")
+        raise DataIntegrityError("绑定的 RUN_GATE 证据不存在或与 Candidate Run 不一致")
     if gate["profile"] == "full_agent_profile":
         detail = _load(run_gate[1], {}) or {}
         if detail.get("safety_status") != "PASS":

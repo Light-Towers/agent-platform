@@ -127,12 +127,12 @@ class SchedulerStore(abc.ABC):
     async def enqueue_bounded(self, req: ExecutionRequest, capacity: int) -> bool:
         """原子完成「检查容量 + 入队」；返回 False 表示已满。
 
-        默认实现仅为兼容第三方/测试替身；内置 InMemory / PG 后端各自用锁或事务覆盖。
+        刻意不提供 count→enqueue 的兼容 fallback：那会把第三方 Store 重新带回
+        check→act 竞态。新后端必须显式实现原子语义，否则 fail-closed。
         """
-        if await self.count_queued() >= capacity:
-            return False
-        await self.enqueue(req)
-        return True
+        raise NotImplementedError(
+            f"{type(self).__name__} 必须实现原子 enqueue_bounded（容量检查与入队不得分离）"
+        )
 
     @abc.abstractmethod
     async def dequeue(self, config: SchedulerConfig) -> ExecutionRequest | None:

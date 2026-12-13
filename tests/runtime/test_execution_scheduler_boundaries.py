@@ -13,6 +13,7 @@ from agent_runtime.execution_scheduler import (
     QueueFull,
     QueueStatus,
     SchedulerConfig,
+    SchedulerStore,
 )
 
 
@@ -32,6 +33,16 @@ async def test_submit_capacity_is_atomic_under_concurrency():
     )
     assert sum(isinstance(r, QueueFull) for r in results) == 8
     assert await scheduler.queue_depth() == 2
+
+
+@pytest.mark.asyncio
+async def test_enqueue_bounded_contract_fails_closed_for_custom_store():
+    class _UnsafeStore(InMemorySchedulerStore):
+        enqueue_bounded = SchedulerStore.enqueue_bounded
+
+    scheduler = ExecutionScheduler(_UnsafeStore())
+    with pytest.raises(NotImplementedError, match="原子 enqueue_bounded"):
+        await scheduler.submit(_req(9))
 
 
 @pytest.mark.asyncio

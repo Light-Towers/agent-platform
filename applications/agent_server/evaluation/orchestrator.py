@@ -20,7 +20,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Awaitable, Callable, Mapping
 
 from agent_server.api.evaluation_service import DataIntegrityError
 from agent_server.evaluation.execution import AgentExecutionAdapter, EvaluationContext
@@ -36,6 +36,11 @@ from agent_server.evaluation.policy import GatePolicy, load_policy
 from agent_server.evaluation.provider import EvaluationProvider
 
 PolicyLoader = Callable[[str | Path], tuple[GatePolicy, str]]
+OwnershipGuard = Callable[[], Awaitable[None]]
+
+
+class WorkerLeaseLost(RuntimeError):
+    """评测 Worker 失去执行权；后续 Case 与证据写入必须停止。"""
 
 EVALUATOR_VERSION = "route-exact-match.v1"
 EVALUATOR_CONFIG_VERSION = "gate-policy.v1"
@@ -216,6 +221,7 @@ class EvaluationOrchestrator:
         policy_loader: PolicyLoader = load_policy,
         service: Any | None = None,
         safety_evaluator: Callable[[], str] | None = None,
+        ownership_guard: OwnershipGuard | None = None,
     ) -> None:
         self._provider = provider
         self._execution = execution_adapter
@@ -223,6 +229,7 @@ class EvaluationOrchestrator:
         self._service = service
         # P0 不建完整 Safety Evaluator；未注入即明确 NOT_RUN，绝不默认 PASS。
         self._safety_evaluator = safety_evaluator
+        self._ownership_guard = ownership_guard
 
     def _svc(self):
         if self._service is not None:
@@ -230,6 +237,11 @@ class EvaluationOrchestrator:
         from agent_server.api import evaluation_service
 
         return evaluation_service
+
+    async def _assert_owner(self) -> None:
+        """每个 Case 与每次证据写入前确认执行权；失效即停止旧 Worker。"""
+        if self._ownership_guard is not None:
+            await self._ownership_guard()
 
     async def run(
         self,
@@ -292,6 +304,7 @@ class EvaluationOrchestrator:
 
         async def task(*, item, **kwargs):
             nonlocal aborted_status
+            await self._assert_owner()
             case_id = _case_id(item)
             expected_capability = str(item.get("expected_output", ""))
             if expected_capability in UNSUPPORTED_EVALUATION_CAPABILITIES:
@@ -313,6 +326,7 @@ class EvaluationOrchestrator:
                 )
                 return {"skipped": True, "error_code": "TOOL_FORBIDDEN"}
 
+            await self._assert_owner()
             if await svc.is_cancel_requested(run_id=spec.run_id, tenant_id=spec.tenant_id):
                 aborted_status = "CANCELLED"
                 cases.append(
@@ -405,6 +419,7 @@ class EvaluationOrchestrator:
             metadata=_scrub({"evaluation_run_id": spec.run_id, "tenant_id": spec.tenant_id}),
             max_concurrency=1,
         )
+        await self._assert_owner()
         await svc.update_run_external_ids(
             spec.run_id,
             experiment_id=experiment.experiment_id,
@@ -454,6 +469,7 @@ class EvaluationOrchestrator:
 
         case_ids: dict[str, str] = {}
         for case in cases:
+            await self._assert_owner()
             created = await svc.create_case(
                 run_id=spec.run_id,
                 tenant_id=spec.tenant_id,
@@ -476,6 +492,7 @@ class EvaluationOrchestrator:
         for case in cases:
             if case["case_status"] == "skipped" or case["error_code"] in {"CANCELLED", "TIMEOUT"}:
                 continue
+            await self._assert_owner()
             expected = _expected(items, case["case_id"])
             value = (
                 1.0
@@ -517,6 +534,7 @@ class EvaluationOrchestrator:
             if successful
             else 0.0
         )
+        await self._assert_owner()
         metric_failure: str | None = None
         try:
             await svc.create_run_metric(
@@ -561,6 +579,7 @@ class EvaluationOrchestrator:
             external_scores = []
         linked_case_ids: set[str] = set()
         for external_score in external_scores:
+            await self._assert_owner()
             external_case_id = str(external_score.metadata.get("evaluation_case_id", ""))
             internal_case_id = case_ids.get(external_case_id)
             if internal_case_id is None:
@@ -599,6 +618,7 @@ class EvaluationOrchestrator:
             evidence_status = EVIDENCE_PARTIAL
         else:
             evidence_status = EVIDENCE_COMPLETE
+        await self._assert_owner()
         await svc.update_evidence_status(
             run_id=spec.run_id, status=evidence_status, tenant_id=spec.tenant_id
         )
@@ -665,6 +685,7 @@ class EvaluationOrchestrator:
             paired_candidate=paired_candidate or None,
             paired_baseline=paired_baseline or None,
         )
+        await self._assert_owner()
         await svc.save_gate_result(
             run_id=spec.run_id,
             tenant_id=spec.tenant_id,
@@ -685,6 +706,7 @@ class EvaluationOrchestrator:
                 "paired_sample_count": len(paired_candidate),
             },
         )
+        await self._assert_owner()
         await svc.update_run_status(
             spec.run_id,
             execution_status,

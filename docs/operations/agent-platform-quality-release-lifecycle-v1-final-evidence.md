@@ -391,3 +391,18 @@ H-11 后不再有已知 P0～P3 证据写入旁路。P0～P3 正式收官。
 | 测试 | 根套件 `1446 passed / 41 skipped`；agent-runtime `944 passed / 2 skipped`；agent-server `338 passed`；启发式评测 15/15；前后端静态门禁全绿 |
 
 结论：明确缺陷、并发容量与分布式执行权三项均已收口；分布式 fence 基于唯一 owner 的应用层检查，不等价于存储层 generation fencing。未部署。
+
+## 24. 2026-12-13 评测执行权与发布证据完整性
+
+| 项 | 结果 |
+|---|---|
+| 前置方案 | `docs/plans/plan-evaluation-release-evidence-integrity-2026-12-13.md` |
+| Worker 失租 | heartbeat 返回值/异常均设置 `lease_lost`；Orchestrator 在 Case、Score、Metric、Score link、Evidence、Gate、Run 终态写入前调用 ownership guard |
+| 旧 Worker 写入 | 失租后 `WorkerLeaseLost` 在 Router 层单独收敛：不写 ERROR / Gate；由新 owner / reclaim 负责终态 |
+| 真 PG 测试 | `tests/ha/test_evaluation_worker_lease_takeover_real_pg.py` 覆盖 A 过期 → B 接管 → A fence 拒绝；HA workflow 自动触发路径已加入 coordinator / execution_scheduler |
+| Release Gate | `decide_release_gate()` 只消费 `release_gate_evidence` 中绑定的唯一 RUN_GATE `evidence_id`，并带 `run_id/tenant/result_type` 精确定位；不再按 run_id 取最新 |
+| 证据漂移 | 绑定记录的 hash 在决策前复核；新增后续 RUN_GATE 不会被偷换进既有 Gate |
+| Store 契约 | `SchedulerStore.enqueue_bounded()` 默认 fail-closed，第三方 Store 必须显式实现原子容量语义 |
+| 测试 | 专项 42 passed；根套件 / 包级 / 前端 / 静态门禁在提交前全绿 |
+
+结论：两个 P1（Worker 失租继续执行、Gate 决策与证据引用不一致）已修复；严格 generation-counter fencing 与 manual-only callback / 非防篡改 audit 仍为已知边界。未部署。
