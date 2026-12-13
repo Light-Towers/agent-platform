@@ -34,9 +34,9 @@ def test_all_query_streams_use_lifecycle_guard():
     root = Path(__file__).resolve().parents[2]
     source = (root / "applications/agent_server/api/query_router.py").read_text(encoding="utf-8")
     for marker in (
-        "_guard_stream(_blocked_stream())",
-        "_guard_stream(_cached_stream())",
-        "_guard_stream(_stream())",
+        "_lifecycle_stream(_guard_stream(_blocked_stream()))",
+        "_lifecycle_stream(_guard_stream(_cached_stream()))",
+        "_lifecycle_stream(_guard_stream(_stream_with_usage()))",
     ):
         assert marker in source, marker
 

@@ -341,3 +341,23 @@ H-11 后不再有已知 P0～P3 证据写入旁路。P0～P3 正式收官。
 | 生产验证 | Pod Ready；GIT_REV 回读 `33e72dc7`；`create_subprocess=1`、`no_multiprocessing_import=0`；线上独立解析探针返回 `isolated parse ok`；`/ui/` 200；JS/CSS 200；`/health` 200；migration 35 |
 
 结论：附件解析已具备准入后移、独立进程、硬超时、页数/文本预算和统一验证附件来源；生产链路已验证可用。
+
+## 21. 2026-12-13 Query Lifecycle 状态闭环
+
+| 项 | 结果 |
+|---|---|
+| 前置顺序 | Cost Governance / Admission 先于 Scheduler 入队；预算或准入拒绝不再留下 QUEUED 记录 |
+| QueueFull | `ExecutionScheduler.submit()` 的 `QueueFull` 单独映射 503 `SCHEDULER_QUEUE_FULL` + `Retry-After`，不再降级为“绕过调度器” |
+| Scheduler 故障 | 非 `QueueFull` 的入队异常 fail-closed 为 503 `SCHEDULER_UNAVAILABLE`，不伪装成未启用 Scheduler |
+| Admission 等待 | `wait_for_admit()` 返回拒绝后再进入 Scheduler `try_start()`；拒绝/取消都撤销 QUEUED 并释放 lease |
+| try_start 失败 | 在流内发固定错误帧与 done，释放 Coordinator / Admission / Scheduler，不留 RUNNING 槽 |
+| 终态一致 | 正常完成→`COMPLETED/SUCCEEDED/current=completed`；取消→`CANCELLED/current=cancelled`；失败→`FAILED/current=failed` |
+| 任务状态 | `task_runs.status` 新增 `cancelled`；cancelled 只由生命周期保护器在取消路径写入 |
+| 意图/改写 | `compute_intent_rewrite()` 与配置开关解耦；四组开关组合均有测试，关闭意图/开启改写不再 `UnboundLocalError` |
+| 分布式协调 | 新增 psycopg3 兼容 `PsycopgSessionLeaseBackend` + migration v36 `session_leases(tenant_id, session_id)`；`distributed + queue` 因缺跨进程唤醒直接启动 fail-fast |
+| 资源前置 | 文档解析子进程先设置 RLIMIT，再导入解析模块；DOCX 校验改为按需导入，避免重依赖在限制前加载 |
+| 图片解码 | 上传与内联 Data URI 共用 `to_thread` + `Semaphore(2)` 的有界异步校验入口，避免阻塞事件循环与无界并发内存峰值 |
+| 总预算 | 单轮附件解析共享 30 秒 deadline，超时后未完成文件进入 attachment 状态帧 |
+| 测试 | ruff / 架构 / 公开镜像 / 迁移 / 前端门禁全绿；启发式评测 15/15；根套件 `1434 passed / 41 skipped`；agent-runtime `944 passed / 2 skipped`；agent-server `338 passed` |
+
+结论：Query 生命周期已从“多分支手写清理”收敛为统一包装；本轮只提交代码与证据，尚未部署。

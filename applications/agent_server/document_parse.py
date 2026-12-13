@@ -15,8 +15,6 @@ import sys
 
 from agent_core.logging import get_logger
 
-from agent_server.api.import_router import validate_docx_bytes
-
 logger = get_logger(__name__)
 
 MAX_PDF_PAGES = 200
@@ -32,9 +30,7 @@ _CHILD_PROGRAM = r"""
 import json
 import sys
 
-from agent_server.document_parse import DocumentParseError, _budgeted_extract
-
-# OS 级兜底：每项限制单独设置并回报结果，不允许静默吞掉失败。
+# 必须先设 OS 限制，再导入任何解析/应用模块，让导入阶段也处在预算内。
 limits = {}
 try:
     import resource
@@ -52,6 +48,8 @@ try:
             limits[_name] = False
 except Exception:
     limits = {"cpu": False, "memory": False, "file_size": False}
+
+from agent_server.document_parse import DocumentParseError, _budgeted_extract
 
 base = {"limits": limits}
 filename = sys.argv[1]
@@ -84,6 +82,7 @@ def _budgeted_extract(filename: str, raw: bytes, max_chars: int = MAX_PARSE_CHAR
         # DOCX 的 ZIP 结构、解压规模、python-docx 打开/遍历都归入固定码；
         # 异常原文只留服务端日志，不进 SSE。
         try:
+            from agent_server.api.import_router import validate_docx_bytes
             validate_docx_bytes(raw)
             from docx import Document
 

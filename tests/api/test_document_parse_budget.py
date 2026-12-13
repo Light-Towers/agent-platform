@@ -134,6 +134,9 @@ async def test_parse_concurrency_capped(monkeypatch):
 def test_child_program_sets_os_resource_limits():
     from agent_server.document_parse import _CHILD_PROGRAM
 
+    limits_at = _CHILD_PROGRAM.index("resource.setrlimit")
+    import_at = _CHILD_PROGRAM.index("from agent_server.document_parse import")
+    assert limits_at < import_at, "资源限制必须先于解析模块导入生效"
     assert "RLIMIT_CPU" in _CHILD_PROGRAM
     assert "RLIMIT_AS" in _CHILD_PROGRAM
     assert "RLIMIT_FSIZE" in _CHILD_PROGRAM
@@ -288,4 +291,4 @@ def test_query_source_has_no_attachment_resolution_before_gates():
     scheduler_at = source.index("scheduler.try_start")
     assert parse_at > gates_at, "附件解析不得早于成本/并发准入闸门"
     assert parse_at > coordinator_at, "附件解析不得早于会话并发准入"
-    assert parse_at < scheduler_at, "附件解析应在流式任务开始前完成，供 PlannerContext 复用"
+    assert parse_at > scheduler_at, "附件解析必须在 scheduler 槽位认领后，避免占槽等待解析"

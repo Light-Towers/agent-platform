@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import re
 
 from agent_core.guardrails.errors import AppError
@@ -22,7 +21,7 @@ from agent_server.api import sessions_service as _sessions
 from agent_server.api.auth import require_feature, verify_api_key
 from agent_server.api.import_router import validate_docx_bytes
 from agent_server.config import get_settings
-from agent_server.image_validation import validate_image_bytes
+from agent_server.image_validation import validate_image_bytes_async
 
 router = APIRouter()
 logger = get_logger(__name__)
@@ -147,7 +146,7 @@ async def upload_chat_image(
     actual_ext = _image_ext_from_content(content)
     if actual_ext is None or actual_ext != declared_ext:
         raise AppError(415, "IMAGE_CONTENT_MISMATCH", "图片内容与声明类型不一致")
-    validated_image = await asyncio.to_thread(validate_image_bytes, content, actual_ext)
+    validated_image = await validate_image_bytes_async(content, actual_ext)
     actual_ext = validated_image.ext
     canonical_type = _IMAGE_EXT_TO_MIME[actual_ext]
 

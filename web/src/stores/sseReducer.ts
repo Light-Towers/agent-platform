@@ -338,6 +338,7 @@ const EVENT_HANDLERS = {
         PARSE_PROCESS_EXITED: '解析进程异常退出',
         EXTERNAL_URL_REJECTED: '外部 URL 已拒绝',
         RESOURCE_LIMIT_FAILED: '解析资源限制未生效',
+        ATTACHMENT_TOTAL_TIMEOUT: '附件总耗时超限',
       }
       const reasons = Array.isArray(p.reasons)
         ? p.reasons.slice(0, 3).map((raw) => {

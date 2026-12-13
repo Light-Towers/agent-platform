@@ -37,8 +37,9 @@ logger = logging.getLogger(__name__)
 # preview 统一截断口径（question_preview / answer_preview / error）。
 PREVIEW_LIMIT = 200
 
-# 终态白名单：finish_task 只接受这三个值（running 由 begin_task 写，不接受外部指定）。
-TERMINAL_STATUSES = frozenset({"completed", "failed", "rejected"})
+# 终态白名单：rejected 仍是准入拒绝专用；cancelled 用于客户端断开/请求取消。
+# running 由 begin_task 写，不接受外部指定。
+TERMINAL_STATUSES = frozenset({"completed", "failed", "rejected", "cancelled"})
 
 
 def _dump(value: Any) -> str:

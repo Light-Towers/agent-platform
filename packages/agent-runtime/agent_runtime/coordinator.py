@@ -123,6 +123,61 @@ class PgAdvisoryLeaseBackend:
         await self._local.release(session_id, owner)
 
 
+class PsycopgSessionLeaseBackend:
+    """psycopg3 连接池兼容的 session lease 后端（v36 ``session_leases`` 表）。
+
+    与 ``PgAdvisoryLeaseBackend`` 的 asyncpg 风格 ``pool.acquire()/$1`` 不同，本类使用
+    项目实际连接池 API ``pool.connection()/%s``；只负责分布式单飞授权，不负责跨进程
+    queue 唤醒（该组合在应用启动期 fail-fast）。
+    """
+
+    def __init__(self, pool: Any, *, ttl: float = 300.0) -> None:
+        self._pool = pool
+        self._ttl = ttl
+        self._local = InMemoryLeaseBackend()
+
+    @staticmethod
+    def _tenant() -> str:
+        from agent_runtime.workspace_registry import server_tenant_id
+
+        return server_tenant_id("default") or "default"
+
+    async def try_acquire(self, session_id: str, owner: str, ttl: float) -> bool:
+        tenant_id = self._tenant()
+        try:
+            async with self._pool.connection() as conn:
+                cur = await conn.execute(
+                    "INSERT INTO session_leases(tenant_id, session_id, owner, expires_at) "
+                    "VALUES (%s, %s, %s, now() + (%s || ' seconds')::interval) "
+                    "ON CONFLICT (tenant_id, session_id) DO UPDATE "
+                    "SET owner = %s, expires_at = now() + (%s || ' seconds')::interval "
+                    "WHERE session_leases.expires_at < now() "
+                    "RETURNING owner",
+                    (tenant_id, session_id, owner, str(ttl), owner, str(ttl)),
+                )
+                row = await cur.fetchone()
+                ok = bool(row and row[0] == owner)
+        except Exception:
+            logger.warning("PG session lease 获取失败 session=%s，降级拒绝", session_id, exc_info=True)
+            return False
+        if ok:
+            await self._local.try_acquire(session_id, owner, ttl)
+        return ok
+
+    async def release(self, session_id: str, owner: str) -> None:
+        tenant_id = self._tenant()
+        try:
+            async with self._pool.connection() as conn:
+                await conn.execute(
+                    "DELETE FROM session_leases "
+                    "WHERE tenant_id = %s AND session_id = %s AND owner = %s",
+                    (tenant_id, session_id, owner),
+                )
+        except Exception:
+            logger.warning("PG session lease 释放失败 session=%s", session_id, exc_info=True)
+        await self._local.release(session_id, owner)
+
+
 class SessionCoordinator:
     """Per-session 互斥 + queue/reject 二策略。
 

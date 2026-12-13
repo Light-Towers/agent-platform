@@ -1,5 +1,6 @@
 """查询路由（SSE 流式）：/query。"""
 
+import asyncio
 import base64
 import hashlib
 import logging
@@ -11,6 +12,7 @@ from agent_core.runtime.lease import AsyncLease
 from agent_core.tracing import get_request_id, record_request_attributes, user_query_hash
 from agent_runtime.cache import get_cache
 from agent_runtime.db import get_pool
+from agent_runtime.execution_scheduler import QueueFull
 from agent_runtime.planner.execution_policy import SESSION_WRITE, guard_effect
 from agent_runtime.planner.protocol import PlannerContext
 from agent_runtime.schemas import ADMISSION_ADMITTED, ADMISSION_QUEUED, ADMISSION_REJECTED
@@ -27,7 +29,7 @@ from agent_server.api.auth import require_feature, resolve_thread_id, verify_api
 from agent_server.config import get_settings
 from agent_server.document_parse import DocumentParseError, parse_document_isolated
 from agent_server.evidence_sink import bind_sink, reset_sink
-from agent_server.image_validation import is_image_data_uri_shape, validate_image_data_uri
+from agent_server.image_validation import is_image_data_uri_shape, validate_image_data_uri_async
 from agent_server.memory import thread_persist as _thread_persist
 from agent_server.rag.embed import embed_query
 from agent_server.rich_answer_adapter import to_rich_answer
@@ -46,6 +48,7 @@ async def _guarded_task_stream(
     finish,
     is_finished,
     failure_frame=None,
+    cancel_status: str = "failed",
 ):
     """统一 SSE 任务生命周期：begin 一次；任何退出路径都必须落终态。
 
@@ -56,6 +59,13 @@ async def _guarded_task_stream(
         await begin()
         async for chunk in body:
             yield chunk
+    except asyncio.CancelledError:
+        if not is_finished():
+            try:
+                await finish(cancel_status, error=_FAILED_STREAM_ERROR)
+            except Exception:  # noqa: BLE001 — 终态写入失败不能再阻断清理
+                logger.warning("task cancelled terminal write failed", exc_info=True)
+        raise
     except Exception:
         logger.exception("task stream failed")
         if not is_finished():
@@ -75,6 +85,55 @@ async def _guarded_task_stream(
                 await finish("failed", error=_FAILED_STREAM_ERROR)
             except Exception:  # noqa: BLE001 — 清理失败只记日志
                 logger.warning("task terminal write failed", exc_info=True)
+
+
+async def compute_intent_rewrite(
+    *,
+    raw_query: str,
+    settings,
+    planner_runtime,
+    request_usage: dict[str, int],
+    checkpointer,
+    thread_id: str,
+    classify_intent_fn=None,
+    rewrite_fn=None,
+) -> tuple[str, str, list | None]:
+    """意图/改写独立开关的可测试实现。
+
+    模型代理与开关解耦：INTENT_ENABLED=false / REWRITE_ENABLED=true 时仍可改写。
+    失败各自降级，不让一个开关的失败拖垮另一个。
+    """
+    intent_str = ""
+    rewritten_query = ""
+    early_messages: list | None = None
+    early_model = (
+        _UsageRecordingModel(planner_runtime.llm, request_usage)
+        if planner_runtime is not None else None
+    )
+    if settings.intent_enabled and planner_runtime is not None:
+        try:
+            classify = classify_intent_fn
+            if classify is None:
+                from agent_core.intent import classify_intent as classify
+            intent = await classify(raw_query, model=early_model)
+            if intent.embedding_real:
+                intent_str = intent.primary.value
+        except Exception:
+            logger.warning("意图识别失败，降级无意图", exc_info=True)
+    if settings.rewrite_enabled and planner_runtime is not None:
+        try:
+            rewrite = rewrite_fn
+            if rewrite is None:
+                from agent_server.intent_rewrite import rewrite_query_for_query as rewrite
+            early_messages = (
+                await _thread_persist.read_thread_messages(checkpointer, thread_id)
+                if checkpointer is not None else []
+            )
+            rewritten = await rewrite(raw_query, early_messages, early_model)
+            rewritten_query = rewritten.rewritten_query
+        except Exception:
+            logger.warning("Query 改写失败，降级原文", exc_info=True)
+    return intent_str, rewritten_query, early_messages
 
 
 def _server_identities(req, tenant: str) -> tuple[str, str, str]:
@@ -179,9 +238,37 @@ async def query(
         }
     )
 
-    # V3 Phase 2: ExecutionScheduler 入队（opt-in，未启用时跳过）
-    # Admission 回答"允不允许"，Scheduler 叠加回答"什么时候执行"——两者不互斥
+    # 统一生命周期租约（幂等）：从第一个可泄漏资源申请起注册清理回调。
+    lease = AsyncLease()
     scheduler_enqueued = False
+    scheduler_started = False
+
+    # V3 Phase 4: Cost Governance check（先于 Scheduler 入队，拒绝时无队列记录）
+    if cost_governance is not None:
+        from agent_runtime.cost_governance import BudgetDimension, BudgetExceeded
+
+        try:
+            await cost_governance.check(tenant, BudgetDimension.REQUESTS, estimated_amount=1)
+        except BudgetExceeded:
+            raise AppError(429, "BUDGET_EXCEEDED", "请求额度已耗尽，请稍后重试")
+
+    # Phase 2: durable admission 前置（同样先于 Scheduler 入队）
+    decision = None
+    admission_controller = getattr(request.app.state, "admission_controller", None)
+    if admission_controller is not None and settings.admission_effective_enabled:
+        decision = await admission_controller.enqueue(
+            request_id, thread_id, resource_user_id, priority
+        )
+        lease.on_release(lambda: admission_controller.mark_completed(request_id))
+        if decision.status == ADMISSION_REJECTED:
+            await lease.release()
+            rejected = decision.reason or "ADMISSION_REJECTED"
+            if rejected == "RATE_LIMITED":
+                raise AppError(429, "RATE_LIMITED", "请求过于频繁，请稍后重试")
+            raise AppError(503, rejected, "服务暂不可用，请稍后重试")
+
+    # V3 Phase 2: ExecutionScheduler 入队（opt-in）。QueueFull 是 backpressure，
+    # 必须明确 503；Scheduler 存储故障也不能伪装成"没装调度器"继续放行。
     if scheduler is not None:
         from agent_runtime.execution_scheduler import ExecutionPriority, ExecutionRequest
 
@@ -190,8 +277,6 @@ async def query(
             sched_priority = ExecutionPriority.HIGH
         elif priority == "low":
             sched_priority = ExecutionPriority.LOW
-        # P0-1（方案 B）：submit 入队（backpressure）；真正的并发门控在下方返回流之前
-        # 经 try_start 认领专属槽位完成（超并发 → 503）。
         try:
             await scheduler.submit(ExecutionRequest(
                 execution_id=request_id,
@@ -201,59 +286,36 @@ async def query(
                 priority=sched_priority,
             ))
             scheduler_enqueued = True
+            # 入队成功即登记撤销；所有提前退出都通过 lease.release() 收敛。
+            lease.on_release(lambda: scheduler.cancel(request_id))
+        except QueueFull:
+            await lease.release()
+            raise AppError(
+                503, "SCHEDULER_QUEUE_FULL", "调度队列已满，请稍后重试",
+                headers={"Retry-After": "5"},
+            )
         except Exception:
-            logger.warning("scheduler submit failed, continuing without queue", exc_info=True)
-            scheduler = None
-
-    # V3 Phase 4: Cost Governance check（opt-in，超限返回 429）
-    if cost_governance is not None:
-        from agent_runtime.cost_governance import BudgetDimension, BudgetExceeded
-
-        _tenant = tenant
-        try:
-            await cost_governance.check(_tenant, BudgetDimension.REQUESTS, estimated_amount=1)
-        except BudgetExceeded:
-            raise AppError(429, "BUDGET_EXCEEDED", "请求额度已耗尽，请稍后重试")
-
-    # Phase 2: durable admission 前置
-    decision = None
-    admission_controller = getattr(request.app.state, "admission_controller", None)
-    if admission_controller is not None and settings.admission_effective_enabled:
-        decision = await admission_controller.enqueue(
-            request_id, thread_id, resource_user_id, priority
-        )
-        if decision.status == ADMISSION_REJECTED:
-            rejected = decision.reason or "ADMISSION_REJECTED"
-            if rejected == "RATE_LIMITED":
-                raise AppError(429, "RATE_LIMITED", "请求过于频繁，请稍后重试")
-            raise AppError(503, rejected, "服务暂不可用，请稍后重试")
+            await lease.release()
+            logger.warning("scheduler submit failed", exc_info=True)
+            raise AppError(
+                503, "SCHEDULER_UNAVAILABLE", "调度服务暂不可用，请稍后重试",
+                headers={"Retry-After": "5"},
+            )
 
     # Phase 2: 会话并发协调前置
     coordinator = getattr(request.app.state, "coordinator", None)
     coord_decision = None
-
-    # 统一生命周期租约（幂等）。覆盖所有退出路径：coordinator reject、cache hit、
-    # 正常完成、graph 异常、客户端断开、排队后拒绝。无论哪条路径都必须经过它，
-    # 否则 coordinator 槽位 / admission 容量会泄漏（审计 P0: #一 #二）。
-    # AsyncLease 结构性保证幂等：release() 只执行一次，单个回调异常不影响其余
-    # （异常隔离），替代手写 try/finally + bool 守卫。
-    lease = AsyncLease()
     if coordinator is not None and settings.coordination_enabled:
-        # release 处理已 active 的请求；cancel 确保本请求若仍在队列中
-        # （排队中、尚未 active）也被清出，避免死请求被 promote 卡死会话
-        # （审计 P1 #四：coordinator queue cancellation）。
         lease.on_release(lambda: coordinator.release(thread_id, request_id))
         if hasattr(coordinator, "cancel"):
             lease.on_release(lambda: coordinator.cancel(thread_id, request_id))
-    if admission_controller is not None and settings.admission_effective_enabled:
-        lease.on_release(lambda: admission_controller.mark_completed(request_id))
-
-    if coordinator is not None and settings.coordination_enabled:
-        coord_decision = await coordinator.acquire(thread_id, request_id)
+        try:
+            coord_decision = await coordinator.acquire(thread_id, request_id)
+        except Exception:
+            # acquire 自身异常（如 PG lease 后端故障）也必须释放已登记的容量。
+            await lease.release()
+            raise
         if coord_decision.decision_type == "reject":
-            # 统一清理：coordinator.acquire 已占用 active/queued 槽位，reject 必须
-            # 释放，否则该 session 的 coordination 容量永久少 1（P0: leak on reject）。
-            # admission 已在前面 enqueue 并可能 admitted，同样要 mark_completed。
             await lease.release()
             raise AppError(409, "CONCURRENCY_REJECTED", "当前会话已有请求在执行，请稍后重试")
 
@@ -276,6 +338,9 @@ async def query(
     # 日志带 request_id 可排查）。内存模式（pool=None）service 层直接 no-op。
     _task_seq = 0
     _task_finished = False
+    stream_completed = False
+    stream_cancelled = False
+    stream_rejected = False
 
     async def _task_begin() -> None:
         """任务开始：落 running 行（question_preview 截 200 字）。"""
@@ -321,28 +386,65 @@ async def query(
             finish=_task_finish,
             is_finished=lambda: _task_finished,
             failure_frame=_failure_frame,
+            cancel_status="cancelled",
         )
+
+    async def _lifecycle_stream(body):
+        """统一资源生命周期：覆盖所有 SSE 流从开始到取消/异常的退出路径。"""
+        try:
+            async for chunk in body:
+                yield chunk
+        except asyncio.CancelledError:
+            nonlocal stream_cancelled
+            stream_cancelled = True
+            raise
+        finally:
+            if scheduler is not None:
+                from agent_runtime.execution_scheduler import QueueStatus
+
+                target = (
+                    QueueStatus.COMPLETED if stream_completed
+                    else QueueStatus.CANCELLED if (stream_cancelled or stream_rejected)
+                    else QueueStatus.FAILED
+                )
+                try:
+                    if scheduler_started:
+                        await scheduler.complete(request_id, target)
+                    elif scheduler_enqueued:
+                        await scheduler.cancel(request_id)
+                except Exception:
+                    logger.warning("scheduler terminal cleanup failed", exc_info=True)
+            if status_store is not None:
+                from agent_runtime.execution_status import ExecutionStatus, ExecutionStatusRecord
+
+                target_status = (
+                    ExecutionStatus.SUCCEEDED if stream_completed
+                    else ExecutionStatus.CANCELLED if (stream_cancelled or stream_rejected)
+                    else ExecutionStatus.FAILED
+                )
+                try:
+                    await status_store.save(ExecutionStatusRecord(
+                        execution_id=request_id, status=target_status
+                    ))
+                except Exception:
+                    logger.warning("status save terminal failed", exc_info=True)
+            await lease.release()
 
     if settings.guard_enabled:
         from agent_core.guardrails.input_guard import guard_input
         _guard = guard_input(_raw_query)
         _raw_query = _guard["redacted_text"]
         if _guard["blocked"]:
-            # 注入拦截：不进任何 LLM/缓存；按 blocked 形状返回（与 planner guard blocked 同源）
-            await lease.release()
-            if scheduler is not None and scheduler_enqueued:
-                try:
-                    await scheduler.cancel(request_id)
-                except Exception:
-                    logger.warning("scheduler cancel on guard-block failed", exc_info=True)
-
+            # 注入拦截：不进任何 LLM/缓存；统一生命周期包装负责资源收敛。
             async def _blocked_stream():
+                nonlocal stream_completed
                 yield _sse(await _emit({"type": "answer", "text": "抱歉，您的输入包含不安全的内容，请重新描述。"}))
                 await _task_finish("completed")
+                stream_completed = True
                 yield _sse(await _emit({"type": "done", "thread_id": thread_id, "tokens_used": request_usage["pre"] + request_usage["main"]}))
 
             return StreamingResponse(
-                _guard_stream(_blocked_stream()),
+                _lifecycle_stream(_guard_stream(_blocked_stream())),
                 media_type="text/event-stream",
                 headers={"X-Trace-Id": request_id},
             )
@@ -358,23 +460,14 @@ async def query(
         record_request_attributes({
             "intent_wiring_computed": bool(settings.intent_enabled or settings.rewrite_enabled),
         })
-        if settings.intent_enabled and planner_runtime is not None:
-            try:
-                from agent_core.intent import classify_intent
-                _early_model = _UsageRecordingModel(planner_runtime.llm, request_usage)
-                _intent = await classify_intent(_raw_query, model=_early_model)
-                if _intent.embedding_real:
-                    intent_str = _intent.primary.value
-            except Exception:
-                logger.warning("意图识别失败，降级无意图", exc_info=True)
-        if settings.rewrite_enabled and planner_runtime is not None:
-            try:
-                from agent_server.intent_rewrite import rewrite_query_for_query
-                _early_messages = await _thread_persist.read_thread_messages(checkpointer, thread_id) if checkpointer else []
-                _rw = await rewrite_query_for_query(_raw_query, _early_messages, _early_model)
-                rewritten_query = _rw.rewritten_query
-            except Exception:
-                logger.warning("Query 改写失败，降级原文", exc_info=True)
+        intent_str, rewritten_query, _early_messages = await compute_intent_rewrite(
+            raw_query=_raw_query,
+            settings=settings,
+            planner_runtime=planner_runtime,
+            request_usage=request_usage,
+            checkpointer=checkpointer,
+            thread_id=thread_id,
+        )
         _cache_query = rewritten_query or _raw_query
 
     # 语义缓存：命中直接返回。命中是正常路径，但 coordinator.acquire 已占用槽位、
@@ -442,16 +535,9 @@ async def query(
         )
 
     if cached:
-        await lease.release()
-        # P0-1（方案 B）：cache-hit 从未经 try_start 认领，但 submit 已留下 QUEUED 行——
-        # 若不撤销会永久虚增 queue_depth、误导 backpressure（记错账）。撤销自己那行。
-        if scheduler is not None and scheduler_enqueued:
-            try:
-                await scheduler.cancel(request_id)
-            except Exception:
-                logger.warning("scheduler cancel on cache-hit failed", exc_info=True)
-
+        # cache-hit 的成功标志只在流真正完成后设置，避免 begin 阶段取消被记为 SUCCEEDED。
         async def _cached_stream():
+            nonlocal stream_completed
             yield _sse(await _emit({"type": "cache_hit", "text": cached}))
             # 缓存命中同样形成一轮对话历史；附件元数据是附属展示能力，任何故障降级为空。
             try:
@@ -463,12 +549,13 @@ async def query(
                 cached_attachments = []
             await _persist_completed_turn(cached, attachments=cached_attachments)
             await _task_finish("completed", answer_preview=cached)
+            stream_completed = True
             yield _sse(await _emit({"type": "done", "thread_id": thread_id, "tokens_used": request_usage["pre"] + request_usage["main"]}))
 
         # R10：cache_hit 旁路同样落 span 属性（请求级 span 由中间件创建，此处补业务语义）
         record_request_attributes({"cache_hit": True})
         return StreamingResponse(
-            _guard_stream(_cached_stream()),
+            _lifecycle_stream(_guard_stream(_cached_stream())),
             media_type="text/event-stream",
             headers={"X-Trace-Id": request_id},
         )
@@ -480,6 +567,7 @@ async def query(
         # 赋值即被视为局部变量，导致 queued 分支未触发时读取未初始化局部变量
         # → UnboundLocalError F823）。
         nonlocal decision, images, files_list, validated_attachments
+        nonlocal scheduler_started, stream_completed, stream_rejected
         # images / img_sig 在 query() 作用域已解析（闭包可读），供 PlannerContext 与缓存键共用。
         # Phase 2: admission 排队阻塞等待（路径一：queued 时真正等待补位唤醒）
         if (
@@ -501,6 +589,7 @@ async def query(
                 "reason": decision.reason,
             }))
             # 任务终态：准入拒绝（没有执行就没有回答，error 字段存拒绝原因）。
+            stream_rejected = True
             await _task_finish("rejected", error=str(decision.reason or "ADMISSION_REJECTED"))
             # 统一清理：_states[rid] 拗留 ADMISSION_REJECTED 且 DB 行仍是 ADMISSION_QUEUED →
             # count(ADMISSION_ADMITTED+ADMISSION_QUEUED) 永久含该记录，容量泄漏，直到进程重启
@@ -519,17 +608,37 @@ async def query(
             yield _sse(await _emit({"type": "coordination", "decision": "queue"}))
             await coordinator.wait_for_turn(thread_id, request_id)
 
+        # 所有准入/并发闸门都通过后，才认领 Scheduler 执行槽位；
+        # 避免 admission 排队期间已经占着 RUNNING 槽位（审计 1.3/1.5）。
+        if scheduler is not None and scheduler_enqueued:
+            if await scheduler.try_start(request_id) is None:
+                await _task_finish("failed", error="SCHEDULER_SLOTS_EXHAUSTED")
+                yield _sse(await _emit(
+                    stream_error_frame(
+                        "SCHEDULER_SLOTS_EXHAUSTED", "服务繁忙，请稍后重试",
+                        get_request_id() or request_id,
+                    )
+                ))
+                yield _sse(await _emit({"type": "done", "thread_id": thread_id, "answer": ""}))
+                return
+            scheduler_started = True
+
         # 所有准入/并发闸门通过后，缓存未命中才读取并解析附件；
         # 独立进程 + 页数/文本预算 + 硬超时，失败文件逐个跳过。
         if not cached:
-            images = await _resolve_images(
-                req.context, tenant, attachment_session, validated_attachments, attachment_issues
-            ) if settings.image_qa_enabled else []
-            parsed_files, parsed_file_attachments = await _resolve_files(
-                req.context, tenant, attachment_session, attachment_issues
-            )
-            files_list = parsed_files
-            validated_attachments.extend(parsed_file_attachments)
+            try:
+                async with asyncio.timeout(_ATTACHMENT_TOTAL_TIMEOUT_SECONDS):
+                    images = await _resolve_images(
+                        req.context, tenant, attachment_session, validated_attachments, attachment_issues
+                    ) if settings.image_qa_enabled else []
+                    parsed_files, parsed_file_attachments = await _resolve_files(
+                        req.context, tenant, attachment_session, attachment_issues
+                    )
+                    files_list = parsed_files
+                    validated_attachments.extend(parsed_file_attachments)
+            except TimeoutError:
+                # 单轮总预算耗尽：已经完成的附件仍可用，未完成的明确记为跳过。
+                attachment_issues.append("attachments: ATTACHMENT_TOTAL_TIMEOUT")
             attachment_requested = (
                 len(req.context.get("images") or []) if isinstance(req.context, dict) else 0
             ) + (
@@ -739,6 +848,7 @@ async def query(
                 )
             # 任务终态：正常完成（答案预览截 200 字落 task_runs，供任务列表回显）。
             await _task_finish("completed", answer_preview=final_answer)
+            stream_completed = True
             yield _sse(await _emit({"type": "done", "thread_id": thread_id, "answer": final_answer,
                            "tokens_used": request_usage["pre"] + request_usage["main"]}))
         except Exception as exc:
@@ -760,72 +870,35 @@ async def query(
             yield _sse(await _emit({"type": "done", "thread_id": thread_id, "answer": "",
                            "tokens_used": request_usage["pre"] + request_usage["main"]}))
         finally:
-            # 兜底终态：generator 被客户端断开/取消（GeneratorExit/CancelledError 不进
-            # except Exception）时，任务必须落 failed 而不是永远停在 running。
-            # 与 status_store 的 finally 写终态同一取舍：尽力而为 + WARNING，不阻断清理链。
+            # 任务级兜底与证据池复位；资源/scheduler/status 的终态由外层
+            # _lifecycle_stream 统一收敛，早退分支不会再绕过清理。
             if not _task_finished:
                 await _task_finish("failed", error="流异常终止（客户端中断或未到达终态）")
             reset_sink(sink_token)
-            # V3 Phase 2: Scheduler complete + ExecutionStatus → SUCCEEDED/FAILED
-            # P0-1（方案 B）：complete 现带终态 status（COMPLETED/FAILED），槽位真实释放。
-            if scheduler is not None and scheduler_enqueued:
-                from agent_runtime.execution_scheduler import QueueStatus
 
-                try:
-                    await scheduler.complete(
-                        request_id,
-                        QueueStatus.FAILED if _stream_failed else QueueStatus.COMPLETED,
-                    )
-                except Exception:
-                    logger.warning("scheduler complete failed", exc_info=True)
-            if status_store is not None:
-                from agent_runtime.execution_status import ExecutionStatus, ExecutionStatusRecord
+    # 成本记账属于请求级副作用，与 scheduler/status 终态无关，保留在流结束副作用层。
+    async def _record_usage():
+        if cost_governance is None:
+            return
+        from agent_runtime.cost_governance import BudgetDimension
 
-                try:
-                    await status_store.save(ExecutionStatusRecord(
-                        execution_id=request_id,
-                        status=ExecutionStatus.FAILED if _stream_failed else ExecutionStatus.SUCCEEDED,
-                    ))
-                except Exception:
-                    logger.warning("status save terminal failed", exc_info=True)
-            # V3 Phase 4: Cost Governance record（opt-in）
-            if cost_governance is not None:
-                from agent_runtime.cost_governance import BudgetDimension
+        try:
+            await cost_governance.record(tenant, BudgetDimension.REQUESTS, 1)
+            tokens_used = request_usage["pre"] + request_usage["main"]
+            if tokens_used > 0:
+                await cost_governance.record(tenant, BudgetDimension.TOKENS, tokens_used)
+        except Exception:
+            logger.warning("cost governance record failed", exc_info=True)
 
-                _tenant = tenant
-                try:
-                    await cost_governance.record(_tenant, BudgetDimension.REQUESTS, 1)
-                    # 不用 last_trajectory：deterministic planner 不走 execute_plan，该字段恒空。
-                    # 请求级 usage 由 LLM 回调单点聚合，覆盖早段意图/改写与主执行。
-                    tokens_used = request_usage["pre"] + request_usage["main"]
-                    if tokens_used > 0:
-                        await cost_governance.record(_tenant, BudgetDimension.TOKENS, tokens_used)
-                except Exception:
-                    logger.warning("cost governance record failed", exc_info=True)
-            # Phase 2: 统一生命周期清理（幂等，覆盖 graph 异常 / 客户端断开 /
-            # 正常完成）。reject 与 cache-hit 路径已在 _stream 外提前调用过，
-            # 此处再调用安全无副作用（AsyncLease 幂等）。
-            await lease.release()
-
-    # V3 P0-1（方案 B）：真执行门控——认领本请求专属槽位（原子 QUEUED→RUNNING）。
-    # 放在返回流之前：此时 admission/coordinator 的 reject 与 cache-hit 早退均已发生，
-    # 认领成功唯一的出口是进入 _stream()，其 finally 必落终态释放，无槽位泄漏。
-    if scheduler is not None and scheduler_enqueued:
-        if await scheduler.try_start(request_id) is None:
-            # 超并发：撤销刚入队的 QUEUED 行并拒绝（不占用槽位）。
-            try:
-                await scheduler.cancel(request_id)
-            except Exception:
-                logger.warning("scheduler cancel on gating reject failed", exc_info=True)
-            raise AppError(
-                503,
-                "SCHEDULER_SLOTS_EXHAUSTED",
-                "服务繁忙，请稍后重试",
-                headers={"Retry-After": "5"},
-            )
+    async def _stream_with_usage():
+        try:
+            async for chunk in _stream():
+                yield chunk
+        finally:
+            await _record_usage()
 
     return StreamingResponse(
-        _guard_stream(_stream()),
+        _lifecycle_stream(_guard_stream(_stream_with_usage())),
         media_type="text/event-stream",
         headers={"X-Trace-Id": request_id},
     )
@@ -834,6 +907,7 @@ async def query(
 _FILE_MAX_PER_FILE_CHARS = 30_000  # 单个附件抽取文本上限（防 token 膨胀）
 _FILE_TOTAL_MAX_CHARS = 60_000    # 单轮所有附件合计上限
 _FILE_MAX_FILES = 4
+_ATTACHMENT_TOTAL_TIMEOUT_SECONDS = 30.0  # 单轮附件解析总 deadline（不是每文件重新计时）
 
 
 async def _resolve_files(
@@ -980,7 +1054,7 @@ async def _resolve_images(
             continue
         if _is_allowed_image_data_uri(item):
             try:
-                validate_image_data_uri(item)
+                await validate_image_data_uri_async(item)
             except AppError as exc:
                 if issues is not None:
                     issues.append(f"inline-image: {exc.code}")

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import re
@@ -18,6 +19,8 @@ MAX_IMAGE_PIXELS = 20_000_000
 MAX_IMAGE_DIMENSION = 8192
 MAX_IMAGE_FRAMES = 200
 MAX_IMAGE_DATA_URI_CHARS = 8 * 1024 * 1024
+MAX_IMAGE_DECODE_CONCURRENCY = 2
+_image_decode_slots = asyncio.Semaphore(MAX_IMAGE_DECODE_CONCURRENCY)
 
 _IMAGE_DATA_URI_RE = re.compile(
     r"^data:image/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]*={0,2}$",
@@ -117,3 +120,17 @@ def validate_image_data_uri(value: str) -> ValidatedImage:
     except (ValueError, base64.binascii.Error) as exc:
         raise _decode_error("图片 Base64 编码不合法") from exc
     return validate_image_bytes(raw, expected_ext=ext)
+
+
+async def validate_image_bytes_async(content: bytes, expected_ext: str | None = None) -> ValidatedImage:
+    """线程池 + 并发上限执行图片解码，避免阻塞事件循环和并发内存峰值。"""
+    async with _image_decode_slots:
+        return await asyncio.to_thread(validate_image_bytes, content, expected_ext)
+
+
+async def validate_image_data_uri_async(value: str) -> ValidatedImage:
+    """Data URI 的异步校验入口（先做零成本形状判断，再进有界线程池）。"""
+    if not is_image_data_uri_shape(value):
+        raise _decode_error("图片 Data URI 格式不合法")
+    async with _image_decode_slots:
+        return await asyncio.to_thread(validate_image_data_uri, value)

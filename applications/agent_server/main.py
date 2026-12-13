@@ -23,7 +23,7 @@ from agent_runtime.admission import AdmissionQueue, RateLimiter
 from agent_runtime.admission_gateway import PgAdmissionController
 from agent_runtime.cache import close_cache, get_cache
 from agent_runtime.capabilities.workflow import discover_workflows
-from agent_runtime.coordinator import SessionCoordinator
+from agent_runtime.coordinator import PsycopgSessionLeaseBackend, SessionCoordinator
 from agent_runtime.db import close_pool, get_pool, init_pool
 from agent_runtime.mcp_client import MCPClientManager
 from agent_runtime.planner.durability_pg import (
@@ -301,6 +301,26 @@ async def _chat_upload_gc_loop(stop: asyncio.Event) -> None:
             continue
 
 
+def _build_session_coordinator(pool, settings):
+    """构建 SessionCoordinator；分布式模式只接受可证明安全的策略。"""
+    if not settings.coordination_enabled:
+        return None
+    if settings.runtime_mode == "distributed" and settings.coordination_policy == "queue":
+        raise RuntimeError(
+            "runtime_mode=distributed 不支持 coordination_policy=queue："
+            "跨进程 queue 唤醒需要 durable execution，当前会静默失去唤醒。"
+            "请改为 coordination_policy=reject，或改用 single_node/local。"
+        )
+    lease_backend = PsycopgSessionLeaseBackend(pool) if (
+        settings.runtime_mode == "distributed" and pool is not None
+    ) else None
+    return SessionCoordinator(
+        policy=settings.coordination_policy,
+        enabled=True,
+        lease_backend=lease_backend,
+    )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
@@ -410,13 +430,7 @@ async def lifespan(app: FastAPI):
     await app.state.semantic_cache.startup()
 
     # Phase 2: 会话并发协调
-    if settings.coordination_enabled:
-        app.state.coordinator = SessionCoordinator(
-            policy=settings.coordination_policy,
-            enabled=True,
-        )
-    else:
-        app.state.coordinator = None
+    app.state.coordinator = _build_session_coordinator(pool, settings)
 
     # Phase 2: admission 控制器（按 runtime_mode 选择实现）
     admission_controller = _build_admission_controller(pool, settings)

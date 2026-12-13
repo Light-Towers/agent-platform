@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 
@@ -53,6 +54,31 @@ def test_gif_frame_budget(monkeypatch):
     with pytest.raises(AppError) as exc:
         image_validation.validate_image_bytes(_image_bytes("GIF", frames=3), "gif")
     assert exc.value.code == "IMAGE_FRAMES_EXCEEDED"
+
+
+@pytest.mark.asyncio
+async def test_async_image_decode_bounded(monkeypatch):
+    from agent_server import image_validation
+
+    active = 0
+    peak = 0
+
+    def _validate(_content, _ext=None):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        import time
+
+        time.sleep(0.02)
+        active -= 1
+        return object()
+
+    monkeypatch.setattr(image_validation, "validate_image_bytes", _validate)
+    monkeypatch.setattr(image_validation, "_image_decode_slots", asyncio.Semaphore(2))
+    await asyncio.gather(*(
+        image_validation.validate_image_bytes_async(b"x", "png") for _ in range(6)
+    ))
+    assert peak <= 2
 
 
 def test_data_uri_strict_base64_and_real_decode():
