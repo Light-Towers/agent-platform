@@ -15,6 +15,8 @@ from agent_runtime.db import get_pool
 from agent_server.config import get_settings
 
 _ALLOWED_TYPES = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif"}
+# 历史上传曾把 jpg 直接拼成 image/jpg；读取时归一化为标准 MIME，避免旧附件仍返回非标类型。
+_LEGACY_CONTENT_TYPES = {"image/jpg": "image/jpeg"}
 
 
 def make_ref(tenant_id: str, session_id: str, ext: str) -> str:
@@ -59,7 +61,8 @@ async def get_image(
         row = await cur.fetchone()
     if row is None:
         return None
-    return bytes(row[0]), row[1]
+    content_type = str(row[1] or "")
+    return bytes(row[0]), _LEGACY_CONTENT_TYPES.get(content_type.lower(), content_type)
 
 
 async def delete_expired() -> int:
