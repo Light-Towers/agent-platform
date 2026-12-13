@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import os
 import sys
 
 from agent_core.logging import get_logger
@@ -37,13 +38,15 @@ from agent_server.document_parse import DocumentParseError, _budgeted_extract
 limits = {}
 try:
     import resource
-    for _name, _rid, _soft, _hard in (
-        ("cpu", resource.RLIMIT_CPU, 5, 6),
-        ("memory", resource.RLIMIT_AS, 768 * 1024 * 1024, 768 * 1024 * 1024),
-        ("file_size", resource.RLIMIT_FSIZE, 1024 * 1024, 1024 * 1024),
+    for _name, _rid, _budget in (
+        ("cpu", resource.RLIMIT_CPU, 5),
+        ("memory", resource.RLIMIT_AS, 768 * 1024 * 1024),
+        ("file_size", resource.RLIMIT_FSIZE, 1024 * 1024),
     ):
         try:
-            resource.setrlimit(_rid, (_soft, _hard))
+            _cur_soft, _cur_hard = resource.getrlimit(_rid)
+            _target = min(_budget, _cur_hard) if _cur_hard != resource.RLIM_INFINITY else _budget
+            resource.setrlimit(_rid, (_target, _cur_hard))
             limits[_name] = True
         except Exception:
             limits[_name] = False
@@ -171,6 +174,13 @@ async def parse_document_isolated(
         failed_limits = [name for name, ok in limits.items() if ok is not True]
         if failed_limits:
             logger.warning("document parse OS limits not applied: %s", failed_limits)
+        # POSIX 生产环境：CPU / 内存限制是硬要求，设置失败就不解析。
+        # 非 POSIX 本地开发机通常没有 resource.setrlimit，仅告警降级。
+        critical_failed = [n for n in ("cpu", "memory") if limits.get(n) is not True]
+        if os.name == "posix" and critical_failed:
+            raise DocumentParseError(
+                f"文档解析资源限制未生效: {critical_failed}", "RESOURCE_LIMIT_FAILED"
+            )
         if not payload.get("ok"):
             raise DocumentParseError("文档解析失败", str(payload.get("code") or "PARSE_FAILED"))
         return str(payload.get("text") or "")

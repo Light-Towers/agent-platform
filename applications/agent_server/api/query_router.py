@@ -77,6 +77,21 @@ async def _guarded_task_stream(
                 logger.warning("task terminal write failed", exc_info=True)
 
 
+def _server_identities(req, tenant: str) -> tuple[str, str, str]:
+    """返回 (asserted_user, resource_user, memory_user)。
+
+    - asserted_user：服务端断言的人；空串表示本跳没有可断言的人；
+    - resource_user：配额键，未断言时退到 tenant 的**稳定**桶；
+    - memory_user：私有记忆授权键，未断言时用不可匹配哨兵 fail-closed。
+    请求体 user_id 永不作为这三个值的来源。
+    """
+    asserted = asserted_user_id() or ""
+    resource = asserted or tenant
+    # 随机不可匹配哨兵：请求体无法影响；未断言身份时 private memory 必然 fail-closed。
+    memory = asserted or f"unasserted:{uuid.uuid4().hex}"
+    return asserted, resource, memory
+
+
 @router.post("/query")
 async def query(
     req: QueryRequest,
@@ -99,7 +114,9 @@ async def query(
             tenant,
         )
     pool = get_pool()
-    user_id = asserted_user_id() or ""
+    user_id, resource_user_id, memory_user_id = _server_identities(req, tenant)
+    if req.user_id and user_id and req.user_id != user_id:
+        logger.warning("body user_id 与服务端断言不一致，以服务端断言为准")
     # 多会话：session_id 若是服务端签发且归属匹配的会话 → 切到会话专属 thread_id；
     # 否则（无 session_id / 旧 id / 归属不符）保持 L39 的断言主体 thread_id 逐字不变（D-l 红线）。
     session_thread = await _sessions.resolve_session_thread(
@@ -180,7 +197,7 @@ async def query(
                 execution_id=request_id,
                 tenant_id=tenant,
                 session_id=thread_id,
-                user_id=req.user_id,
+                user_id=resource_user_id,
                 priority=sched_priority,
             ))
             scheduler_enqueued = True
@@ -203,7 +220,7 @@ async def query(
     admission_controller = getattr(request.app.state, "admission_controller", None)
     if admission_controller is not None and settings.admission_effective_enabled:
         decision = await admission_controller.enqueue(
-            request_id, thread_id, req.user_id, priority
+            request_id, thread_id, resource_user_id, priority
         )
         if decision.status == ADMISSION_REJECTED:
             rejected = decision.reason or "ADMISSION_REJECTED"
@@ -551,7 +568,7 @@ async def query(
                 # 兜底：Planner 未装配（理论不发生，lifespan 保证），走 graph 静态 DAG。
                 async for update in graph.astream(
                     {"messages": [("user", req.query)], "question": req.query,
-                     "user_id": req.user_id, "workspace_id": req.workspace_id,
+                     "user_id": user_id, "workspace_id": req.workspace_id,
                      "knowledge_id": req.knowledge_id,
                      "tenant_id": tenant,
                      "iterations": 0},
@@ -585,7 +602,7 @@ async def query(
                             query=req.query,
                             state=last_snapshot,
                             tenant_id=tenant,
-                            user_id=req.user_id,
+                            user_id=memory_user_id,
                         )
                     except Exception:
                         logger.warning("context governance failed, degrading", exc_info=True)
@@ -593,7 +610,7 @@ async def query(
                     question=req.query,
                     workspace_id=req.workspace_id,
                     knowledge_id=req.knowledge_id,
-                    user_id=req.user_id,
+                    user_id=user_id,
                     tenant_id=tenant,
                     # P2-5：早段改写已读过历史时复用（同一快照），只读一次；默认关时早段未读则在此读
                     messages=(_early_messages if _early_messages is not None

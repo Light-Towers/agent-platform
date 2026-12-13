@@ -112,6 +112,40 @@ def test_isolated_parser_does_not_depend_on_caller_main_guard():
     assert 'get_context("spawn")' not in source
 
 
+def test_resource_limit_failure_is_fail_closed_on_posix(monkeypatch):
+    import os
+
+    from agent_server import document_parse
+
+    if os.name != "posix":
+        pytest.skip("POSIX only: RLIMIT 策略仅在生产 POSIX 环境强制")
+
+    class _Process:
+        returncode = 0
+
+        async def communicate(self, raw=b""):
+            return (
+                b'{"ok":true,"text":"x","code":"OK","limits":{"cpu":true,"memory":false,"file_size":true}}',
+                b"",
+            )
+
+        def kill(self):
+            pass
+
+        async def wait(self):
+            return 0
+
+    async def _fake_exec(*args, **kwargs):
+        return _Process()
+
+    monkeypatch.setattr(document_parse.asyncio, "create_subprocess_exec", _fake_exec)
+    with pytest.raises(DocumentParseError) as exc:
+        import asyncio
+
+        asyncio.run(document_parse.parse_document_isolated("a.txt", b"x"))
+    assert exc.value.code == "RESOURCE_LIMIT_FAILED"
+
+
 def test_chat_file_resolver_uses_isolated_parser():
     from agent_server.api import query_router
 

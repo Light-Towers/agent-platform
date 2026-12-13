@@ -424,6 +424,33 @@ class TestContextGovernor:
         assert compiled.validated_count == 0
 
     @pytest.mark.asyncio
+    async def test_private_memory_requires_server_asserted_owner(self):
+        """请求体声称 user_id=B 时，只有服务端断言身份 A 能用于 private 授权。"""
+        memories = [
+            FakeMemory(
+                content="victim private secret",
+                metadata={
+                    "visibility": "private",
+                    "tenant_id": "t1",
+                    "user_id": "u-victim",
+                },
+            ),
+        ]
+        governor = self._make_governor(memories=memories)
+        compiled = await governor.compile(
+            query="secret",
+            user_message="show me secrets",
+            tenant_id="t1",
+            user_id="u-attacker",  # 服务端断言身份，不是请求体里的 u-victim
+        )
+        assert compiled.recalled_count == 1  # 检索层召回不代表授权通过
+        assert compiled.authorization_report.denied_count == 1
+        assert compiled.validated_count == 0
+        assert "victim private secret" not in "\n".join(
+            str(m.get("content", "")) for m in compiled.messages
+        )
+
+    @pytest.mark.asyncio
     async def test_stale_memory_downgraded_in_pipeline(self):
         now = time.time()
         memories = [
