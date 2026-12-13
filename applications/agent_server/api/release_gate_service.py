@@ -359,8 +359,12 @@ async def add_evidence(
     return _row(row, EVIDENCE_FIELDS) or {"id": values[0], "evidence_hash": digest}
 
 
-async def _validate_compare_binding(*, gate: dict[str, Any], tenant_id: str, conn: Any) -> None:
-    compare_id = str(gate.get("compare_result_id") or "")
+async def _validate_compare_binding(
+    *, gate: dict[str, Any], tenant_id: str, conn: Any,
+    compare_id: str | None = None,
+) -> None:
+    # 判决阶段必须传入 evidence-bound ID；缺省仅兼容旧调用，不用于 Gate 决策。
+    compare_id = str(compare_id if compare_id is not None else gate.get("compare_result_id") or "")
     if not compare_id:
         return
     compare_row = await _fetchone(
@@ -394,7 +398,27 @@ async def _validate_compare_binding(*, gate: dict[str, Any], tenant_id: str, con
         raise DataIntegrityError("Candidate 与 Baseline 的数据集/评分器/Profile 不一致")
 
 
-async def decide_release_gate(*, gate_id: str, tenant_id: str, conn: Any = None) -> dict[str, Any]:
+async def replay_release_gate_decision(
+    *, gate_id: str, tenant_id: str, conn: Any = None
+) -> dict[str, Any]:
+    """纯只读复算：从证据链重算判决，不写 gate，不调用外部部署。"""
+    computed = await _compute_release_gate_decision(
+        gate_id=gate_id, tenant_id=tenant_id, conn=conn
+    )
+    stored = str(computed["gate"].get("decision") or "")
+    return {
+        "gate_id": gate_id,
+        "tenant_id": tenant_id,
+        "stored_decision": stored,
+        "replay_decision": computed["decision"],
+        "replay_reasons": computed["reasons"],
+        "matches": stored == computed["decision"],
+    }
+
+
+async def _compute_release_gate_decision(
+    *, gate_id: str, tenant_id: str, conn: Any = None
+) -> dict[str, Any]:
     gate = await get_release_gate(gate_id=gate_id, tenant_id=tenant_id, conn=conn)
     if gate is None:
         raise DataIntegrityError("release gate 不存在")
@@ -464,7 +488,25 @@ async def decide_release_gate(*, gate_id: str, tenant_id: str, conn: Any = None)
         if detail.get("safety_status") != "PASS":
             raise DataIntegrityError("full_agent_profile 要求 Safety PASS")
 
-    await _validate_compare_binding(gate=gate, tenant_id=tenant_id, conn=conn)
+    compare_evidence = [
+        row for row in typed_rows if str(row.get("evidence_type") or "") == "COMPARE"
+    ]
+    bound_compare_id = ""
+    if gate.get("compare_result_id"):
+        if len(compare_evidence) != 1:
+            raise DataIntegrityError("Release Gate 必须绑定唯一 COMPARE 证据")
+        compare_bound = compare_evidence[0]
+        if str(compare_bound.get("evidence_table") or "") != "evaluation_gate_results":
+            raise DataIntegrityError("COMPARE 证据表不合法")
+        bound_compare_id = str(compare_bound.get("evidence_id") or "")
+        if not bound_compare_id:
+            raise DataIntegrityError("COMPARE 证据缺少 evidence_id")
+        if bound_compare_id != str(gate.get("compare_result_id") or ""):
+            raise DataIntegrityError("COMPARE 证据与 Gate 字段不一致")
+
+    await _validate_compare_binding(
+        gate=gate, tenant_id=tenant_id, conn=conn, compare_id=bound_compare_id
+    )
 
     policy, policy_hash = load_policy("eval/gate_policy.json")
     policy_evidence = next(
@@ -483,11 +525,10 @@ async def decide_release_gate(*, gate_id: str, tenant_id: str, conn: Any = None)
     reasons.extend(provenance_reasons)
     if provenance == "UNVERIFIED" and _DECISION_RANK["INCONCLUSIVE"] < _DECISION_RANK.get(decision, 0):
         decision = "INCONCLUSIVE"
-    compare_id = str(gate.get("compare_result_id") or "")
-    if compare_id:
+    if bound_compare_id:
         compare_row = await _fetchone(
             "SELECT decision FROM evaluation_gate_results WHERE id=%s AND tenant_id=%s AND result_type='COMPARE'",
-            (compare_id, tenant_id), conn=conn,
+            (bound_compare_id, tenant_id), conn=conn,
         )
         compare_decision = str(compare_row[0]) if compare_row else "ERROR"
         reasons.append("compare=" + compare_decision)
@@ -499,6 +540,16 @@ async def decide_release_gate(*, gate_id: str, tenant_id: str, conn: Any = None)
             reasons.append("baseline_required=true 但缺少 Compare 证据")
             decision = "INCONCLUSIVE"
 
+    return {"gate": gate, "decision": decision, "reasons": reasons}
+
+
+async def decide_release_gate(*, gate_id: str, tenant_id: str, conn: Any = None) -> dict[str, Any]:
+    """计算并写回判决；只读复算请使用 replay_release_gate_decision()。"""
+    computed = await _compute_release_gate_decision(
+        gate_id=gate_id, tenant_id=tenant_id, conn=conn
+    )
+    decision = computed["decision"]
+    reasons = computed["reasons"]
     await _execute(
         "UPDATE release_gates SET decision=%s, reasons=%s, decided_at=%s WHERE id=%s AND tenant_id=%s",
         (decision, _dump(reasons), datetime.now(timezone.utc), gate_id, tenant_id), conn=conn,

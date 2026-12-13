@@ -80,7 +80,7 @@ def _evidence_rows(source_hash, *, include_safety=False, include_compare=True):
         specs.append(("COMPARE", "evaluation_gate_results"))
     return [
         ("e-" + evidence_type, "default", "gate-1", evidence_type, table,
-         "ref-" + evidence_type,
+         "cmp-1" if evidence_type == "COMPARE" else "ref-" + evidence_type,
          service.canonical_hash({"policy_hash": POLICY_HASH}) if evidence_type == "POLICY" else source_hash,
          None)
         for evidence_type, table in specs
@@ -137,6 +137,63 @@ def _decide_responses(*, gate_decision="PASS", run_gate_decision="FAIL", compare
         _Cursor(rowcount=1),
         _Cursor(row=_gate_row("FAIL", reasons=["candidate RUN_GATE=PASS", "compare=PASS"])),
     ]
+
+
+def test_decide_rejects_compare_evidence_field_mismatch(monkeypatch):
+    source_row = _gate_row("PASS")
+    source_hash = service.canonical_hash(list(source_row))
+    rows = _evidence_rows(source_hash)
+    rows = [
+        (eid, tenant, gid, etype, etable, "cmp-2" if etype == "COMPARE" else evid,
+         ehash, created)
+        for eid, tenant, gid, etype, etable, evid, ehash, created in rows
+    ]
+    pool = _FakePool(
+        responses=[
+            _Cursor(row=_gate_row("PASS")),
+            _Cursor(rows=rows),
+            _Cursor(row=source_row),
+            _Cursor(row=source_row),
+            _Cursor(row=source_row),
+            _Cursor(row=source_row),
+            _Cursor(row=source_row),
+            _Cursor(row=("COMPLETED", "COMPLETE", "router_quality_profile")),
+            _Cursor(row=_gate_row("PASS")),
+        ]
+    )
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+    _trust_deployment(monkeypatch)
+    _trust_policy(monkeypatch)
+    with pytest.raises(service.DataIntegrityError, match="COMPARE 证据与 Gate 字段不一致"):
+        asyncio.run(service.decide_release_gate(gate_id="gate-1", tenant_id="default"))
+
+
+def test_replay_is_read_only_and_reports_mismatch(monkeypatch):
+    source_row = _gate_row("FAIL")
+    source_hash = service.canonical_hash(list(source_row))
+    pool = _FakePool(
+        responses=[
+            _Cursor(row=_gate_row("PASS", compare_result_id="")),
+            _Cursor(rows=_evidence_rows(source_hash, include_compare=False)),
+            _Cursor(row=source_row),
+            _Cursor(row=source_row),
+            _Cursor(row=source_row),
+            _Cursor(row=source_row),
+            _Cursor(row=("COMPLETED", "COMPLETE", "router_quality_profile")),
+            _Cursor(row=("FAIL", "{}")),
+        ]
+    )
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+    _trust_deployment(monkeypatch)
+    _trust_policy(monkeypatch)
+
+    result = asyncio.run(service.replay_release_gate_decision(
+        gate_id="gate-1", tenant_id="default"
+    ))
+    assert result["stored_decision"] == "PASS"
+    assert result["replay_decision"] == "FAIL"
+    assert result["matches"] is False
+    assert all("UPDATE" not in call[0] and "INSERT" not in call[0] for call in pool.calls)
 
 
 def test_canonical_hash_ignores_key_order_and_sensitive_fields():

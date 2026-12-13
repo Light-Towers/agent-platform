@@ -118,6 +118,22 @@ async def get_release_gate(
     return gate
 
 
+@router.get("/quality/release-gates/{gate_id}/replay")
+async def replay_release_gate(
+    gate_id: str,
+    _auth=Depends(verify_api_key),
+    _feature=Depends(require_feature("evaluation.view")),
+):
+    """只读复算 Gate 判决，不写回；用于 PASS 证据链复核。"""
+    _require_enabled()
+    try:
+        return await service.replay_release_gate_decision(
+            gate_id=gate_id, tenant_id=_tenant()
+        )
+    except service.DataIntegrityError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 @router.get("/quality/release-gates/{gate_id}/evidence")
 async def get_release_gate_evidence(
     gate_id: str,

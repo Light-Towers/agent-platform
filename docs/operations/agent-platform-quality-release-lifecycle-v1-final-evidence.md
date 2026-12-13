@@ -406,3 +406,16 @@ H-11 后不再有已知 P0～P3 证据写入旁路。P0～P3 正式收官。
 | 测试 | 专项 42 passed；根套件 / 包级 / 前端 / 静态门禁在提交前全绿 |
 
 结论：两个 P1（Worker 失租继续执行、Gate 决策与证据引用不一致）已修复；严格 generation-counter fencing 与 manual-only callback / 非防篡改 audit 仍为已知边界。未部署。
+
+## 25. 2026-12-13 发布证据最终冻结收口
+
+| 项 | 结果 |
+|---|---|
+| 前置方案 | `docs/plans/plan-release-evidence-final-freeze-2026-12-13.md` |
+| COMPARE 绑定 | `decide_release_gate()` 消费 `release_gate_evidence` 中唯一的 COMPARE evidence_id；与 `gate.compare_result_id` 不一致即 fail-closed；COMPARE 校验和决策查询均使用绑定 ID |
+| 纯只读 replay | `_compute_release_gate_decision()` 只读计算，`decide_release_gate()` 仅负责写回；新增 `replay_release_gate_decision()` 返回 stored/replay/matches，不写 DB |
+| 复核入口 | 新增 `GET /quality/release-gates/{gate_id}/replay`；新增 `scripts/release_gate_replay_check.py` 批量校验所有 stored PASS |
+| 测试 | COMPARE 证据字段不一致拒绝、replay mismatch、replay 零 UPDATE/INSERT；Gate 专项 21 passed |
+| 全量验证 | 根套件 `1452 passed / 42 skipped`；runtime `944 passed / 2 skipped`；agent-server `338 passed`；启发式评测 15/15；前端与后端门禁全绿 |
+
+结论：最终审计提出的两个动作均已落地；P0～P3 的证据绑定与 PASS 可复现性具备冻结条件。严格 generation-counter fencing、Scorecard 口径文案、manual-only callback 与非防篡改 audit 仍按已声明边界管理。未部署。
