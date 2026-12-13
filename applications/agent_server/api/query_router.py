@@ -52,8 +52,8 @@ async def _guarded_task_stream(
     CancelledError / GeneratorExit 不进 except Exception，由 finally 兜底；
     Exception 先落 failed 再发固定错误帧（不回显异常原文）。
     """
-    await begin()
     try:
+        await begin()
         async for chunk in body:
             yield chunk
     except Exception:
@@ -268,15 +268,17 @@ async def query(
             question=_raw_query,
         )
 
-    async def _task_finish(status: str, answer_preview: str = "", error: str = "") -> None:
-        """任务终态（completed/failed/rejected）。重复调用安全（终态白名单 + 同值幂等）。"""
+    async def _task_finish(status: str, answer_preview: str = "", error: str = "") -> bool:
+        """任务终态：只有 DB 真正写入成功才置内存标志，避免假终态掩盖 running 残留。"""
         nonlocal _task_finished
-        _task_finished = True
-        await _task_obs.finish_task(
+        ok = await _task_obs.finish_task(
             pool, request_id=request_id, tenant_id=tenant,
             user_id=asserted_user_id() or "", status=status,
             answer_preview=answer_preview, error=error,
         )
+        if ok:
+            _task_finished = True
+        return ok
 
     async def _emit(payload: dict) -> dict:
         """一帧 = 一次旁路落库，原样返回 payload。所有 SSE yield 点必须经它。"""

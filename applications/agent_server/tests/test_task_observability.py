@@ -37,6 +37,7 @@ from agent_server.api.task_observability import (
 class _Cursor:
     def __init__(self, pool):
         self._pool = pool
+        self.rowcount = getattr(pool, "rowcount", 1)
 
     async def execute(self, sql, params=None):
         self._pool.history.append((" ".join(sql.split()), params))
@@ -161,6 +162,26 @@ async def test_finish_task_validates_status_and_scopes_ownership():
     assert params == ("failed", "partial", "模型超时", "r1", "t1", "u1")
 
 
+async def test_finish_task_reports_persistence_result():
+    assert await finish_task(
+        _Pool(), request_id="r", tenant_id="t", user_id="u", status="completed"
+    ) is True
+
+    no_row = _Pool()
+    no_row.rowcount = 0
+    assert await finish_task(
+        no_row, request_id="r", tenant_id="t", user_id="u", status="completed"
+    ) is False
+
+    class _BrokenPool(_Pool):
+        def connection(self):
+            raise RuntimeError("db down")
+
+    assert await finish_task(
+        _BrokenPool(), request_id="r", tenant_id="t", user_id="u", status="completed"
+    ) is False
+
+
 async def test_finish_task_truncates_error_text():
     pool = _Pool()
     await finish_task(
@@ -243,7 +264,7 @@ async def test_memory_mode_pool_none_is_noop():
     # None（写侧/单读）或 []（列表读）——不抛即达标
     assert results[0] is None
     assert results[1] is None
-    assert results[2] is None
+    assert results[2] is True  # pool=None 无持久化目标，视为终态完成
     assert results[3] == []
     assert results[4] is None
     assert results[5] == []
@@ -481,6 +502,7 @@ async def test_query_cache_hit_persists_frames_and_sets_trace_header(monkeypatch
 
     async def spy_finish(pool=None, **kwargs):
         calls["finish"].append(kwargs)
+        return True
 
     from agent_server.api import query_router as qr
 
@@ -549,6 +571,7 @@ async def test_query_error_stream_marks_task_failed(monkeypatch):
 
     async def spy_finish(pool=None, **kwargs):
         finishes.append(kwargs)
+        return True
 
     from agent_server.api import query_router as qr
 

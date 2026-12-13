@@ -173,7 +173,7 @@ H-11 后不再有已知 P0～P3 证据写入旁路。P0～P3 正式收官。
 
 | 项 | 恢复动作 |
 |---|---|
-| 文档树 502 | 处理 `ambari03` DiskPressure；清理悬空镜像 / 匿名卷；重新导入并 pin 知识库依赖镜像 |
+| 文档树 502 | 处理 `<internal-node>` DiskPressure；清理悬空镜像 / 匿名卷；重新导入并 pin 知识库依赖镜像 |
 | Postgres 数据损坏 | 损坏 `pgdata` 改名为 `pgdata.corrupt-20261211-124231` 保留；重建空库；agent-platform migration 自动重跑到 33 |
 | 登录不可用 | 空库后 `users=0`；确认 `SIGNUP_ENABLED=true` 且首个注册账号自动为 admin |
 | nl2sql 502 | 35 Job 重建 `nl2sql_meta` / `nl2sql_dw` 角色、库与样例数仓；36 Job 恢复 meta schema、元知识；补数据源注册 `dw` |
@@ -225,7 +225,7 @@ H-11 后不再有已知 P0～P3 证据写入旁路。P0～P3 正式收官。
 | 部署优化 | `distribute_registry_fast.sh` 并行分发；同 digest 跳过本机 import、每节点一次 SSH；生产分发覆盖 241/125/126 全部成功 |
 | 构建环境 | 241 上被误顶成 appuser 镜像的 `python:3.11-slim` 已恢复为干净 125MB 官方镜像；新镜像内 `pypdf` / `python-docx` 在位 |
 | 测试 | 确定性全量：`1369 passed / 40 skipped`；前端 6 项门禁全绿；API / 历史附件定向 16 passed |
-| 非回归失败 | 全量 pytest 中 5 个 `tests/skill_live_check` 因外部 `192.168.100.9` 超时失败，与本批代码无关 |
+| 非回归失败 | 全量 pytest 中 5 个 `tests/skill_live_check` 因外部 `<internal-ip>` 超时失败，与本批代码无关 |
 | 生产验证 | Pod Ready；`/health` 200；`/ui/` 200；OpenAPI 含 `/chat/upload-file` 与 `/chat/image/{ref:path}`；GIT_REV 回读 `b72c6be5` |
 
 部署结论：对话文件问答与历史附件回显已上线；生产服务与 migration 正常。

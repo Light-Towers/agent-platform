@@ -83,6 +83,42 @@ async def test_guarded_stream_exception_finishes_failed():
 
 
 @pytest.mark.asyncio
+async def test_guarded_stream_cancel_during_begin_finishes_failed():
+    state = _state()
+
+    async def begin():
+        state["begun"] += 1
+        await asyncio.Event().wait()  # 模拟 begin 已提交 running 行但未返回
+
+    async def finish(status, answer_preview="", error=""):
+        state["finished"].append((status, error))
+
+    def is_finished():
+        return bool(state["finished"])
+
+    stream = _guarded_task_stream(
+        _empty_body(),
+        begin=begin, finish=finish, is_finished=is_finished,
+    )
+    task = asyncio.create_task(_collect(stream))
+    await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert state["begun"] == 1
+    assert state["finished"][0][0] == "failed"
+
+
+async def _empty_body():
+    if False:
+        yield ""
+
+
+async def _collect(stream):
+    return [chunk async for chunk in stream]
+
+
+@pytest.mark.asyncio
 async def test_guarded_stream_client_close_finishes_failed():
     state = _state()
     begin, finish, is_finished, failure_frame = _callbacks(state)

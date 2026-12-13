@@ -25,9 +25,10 @@ SRC_DIR="${SRC_DIR:-/opt/agent-platform}"
 IMAGE="${IMAGE:-agent-platform:dev}"
 MODE="${MODE:-full}"
 APPLY="${APPLY:-0}"
-REGISTRY="${REGISTRY:-192.168.100.241:5000}"
-KUBECTL_HOST="${KUBECTL_HOST:-192.168.100.126}"
-WORKERS="${WORKERS:-192.168.100.241 192.168.100.125}"
+# 基建坐标必须由部署环境显式注入；公开镜像不携带任何内网默认值。
+REGISTRY="${REGISTRY:?REGISTRY 必填，形如 <registry-host>:5000}"
+KUBECTL_HOST="${KUBECTL_HOST:?KUBECTL_HOST 必填}"
+WORKERS="${WORKERS:?WORKERS 必填，空格分隔的可调度节点}"
 PARALLEL="${PARALLEL:-2}"
 MIN_FREE_KB="${MIN_FREE_KB:-15728640}"
 MAX_BASE_SIZE="${MAX_BASE_SIZE:-314572800}"
@@ -137,7 +138,7 @@ log "build OK elapsed=$(elapsed)"
 # ---------- distribute ----------
 [ -f "$DIST_SCRIPT" ] || die "缺分发脚本 $DIST_SCRIPT"
 log "distribute start workers=[$WORKERS] parallel=$PARALLEL elapsed=$(elapsed)"
-IMAGE="$IMAGE" WORKERS="$WORKERS" PARALLEL="$PARALLEL" bash "$DIST_SCRIPT"
+IMAGE="$IMAGE" REGISTRY="$REGISTRY" WORKERS="$WORKERS" PARALLEL="$PARALLEL" bash "$DIST_SCRIPT"
 log "distribute OK elapsed=$(elapsed)"
 
 if [ "$APPLY" != "1" ]; then

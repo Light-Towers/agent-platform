@@ -8,15 +8,16 @@
 #   4. WORKERS 可只传可调度节点，避免给 control-plane 等不会跑 Pod 的节点拉镜像。
 #
 # 用法：
-#   IMAGES="agent-platform:dev" bash scripts/deploy-recipe/distribute_registry_fast.sh \
-#     192.168.100.241 192.168.100.125
+#   REGISTRY=<registry-host>:5000 WORKERS="<node-a> <node-b>" \
+#     IMAGES="agent-platform:dev" bash scripts/deploy-recipe/distribute_registry_fast.sh
 set -euo pipefail
 
 IMAGES="${IMAGE:-${IMAGES:-agent-platform:dev}}"
-WORKERS="${*:-192.168.100.241 192.168.100.125}"
+WORKERS="${WORKERS:-$*}"
+[ -n "$WORKERS" ] || { echo "FAIL: WORKERS 必填（或把节点作为参数传入）" >&2; exit 2; }
 WORKER_USER="${WORKER_USER:-root}"
 CTR_SOCK="${CTR_SOCK:-/run/containerd-k8s/containerd.sock}"
-REGISTRY="${REGISTRY:-192.168.100.241:5000}"
+REGISTRY="${REGISTRY:?REGISTRY 必填，形如 <registry-host>:5000}"
 PARALLEL="${PARALLEL:-3}"
 
 echo "=== registry 自检 ==="

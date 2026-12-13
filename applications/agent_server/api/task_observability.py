@@ -152,12 +152,16 @@ async def finish_task(
     status: str,
     answer_preview: str = "",
     error: str = "",
-) -> None:
-    """任务终态。status 必须在白名单内（写错即抛，防把状态机写花）。"""
-    if pool is None:
-        return
+) -> bool:
+    """任务终态。返回 True 仅表示终态确实落库；失败返回 False（不伪装成功）。
+
+    status 必须在白名单内（写错即抛，防把状态机写花）。
+    """
     if status not in TERMINAL_STATUSES:
         raise ValueError(f"finish_task: 非法终态 {status!r}（允许 {sorted(TERMINAL_STATUSES)}）")
+    if pool is None:
+        # 内存模式没有 task_runs 记录可残留，写侧 no-op 视为完成，避免包装器反复重试。
+        return True
     sql = (
         "UPDATE task_runs SET status = %s, answer_preview = %s, error = %s, "
         "finished_at = now(), updated_at = now() "
@@ -166,12 +170,20 @@ async def finish_task(
     values = (status, _preview(answer_preview), _preview(error), request_id, tenant_id, user_id)
     try:
         async with pool.connection() as conn:
-            await conn.execute(sql, values)
+            cur = await conn.execute(sql, values)
+            if cur.rowcount <= 0:
+                logger.warning(
+                    "task observability finish_task matched no row: request_id=%s status=%s",
+                    request_id, status,
+                )
+                return False
+            return True
     except Exception:
         logger.warning(
             "task observability finish_task failed: request_id=%s status=%s",
             request_id, status, exc_info=True,
         )
+        return False
 
 
 _TASK_RUN_KEYS = (
