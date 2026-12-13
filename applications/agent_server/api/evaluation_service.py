@@ -709,6 +709,38 @@ async def list_run_metrics(*, run_id: str, tenant_id: str) -> list[dict[str, Any
     return [_row(row, _METRIC_FIELDS) or {} for row in rows]
 
 
+async def record_worker_error_result(
+    *,
+    run_id: str,
+    tenant_id: str,
+    worker_id: str,
+    result_detail: dict[str, Any],
+) -> bool:
+    """旧 owner 失权后禁止写 ERROR / Gate；两个写入在同一事务内完成。"""
+    async with _pool().connection() as conn:
+        async with conn.transaction():
+            cursor = await conn.execute(
+                "UPDATE evaluation_runs SET run_status='ERROR', "
+                "completed_at=COALESCE(now(), completed_at) "
+                "WHERE id=%s AND tenant_id=%s AND worker_id=%s "
+                "  AND lease_until IS NOT NULL AND lease_until > now() "
+                "  AND NOT (run_status = ANY(%s))",
+                (run_id, tenant_id, worker_id, list(_TERMINAL_RUN_STATUSES)),
+            )
+            if int(cursor.rowcount or 0) != 1:
+                return False
+            await conn.execute(
+                "INSERT INTO evaluation_gate_results "
+                "(id, tenant_id, run_id, policy_version, decision, result_detail, result_type, created_at) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+                (
+                    new_id(), tenant_id, run_id, "", "ERROR", _dump(result_detail),
+                    RUN_GATE, datetime.now(timezone.utc),
+                ),
+            )
+            return True
+
+
 async def save_gate_result(**fields: Any) -> dict[str, Any]:
     values = (
         fields.get("id") or new_id(),

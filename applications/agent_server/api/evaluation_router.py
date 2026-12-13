@@ -117,12 +117,11 @@ async def _execute_run(*, run_id: str, tenant: str, spec: RunSpec) -> None:
         # 旧 owner 失去执行权后不得写 ERROR / Gate；新 owner 或 reclaim 负责终态。
         logger.warning("evaluation worker stopped after lease loss run=%s worker=%s", run_id, worker_id)
     except Exception as exc:  # noqa: BLE001 —— 后台任务必须落结构化 ERROR，不留悬挂 Run
-        await service.update_run_status(run_id, "ERROR", tenant_id=tenant)
-        await service.save_gate_result(
+        # 错误收敛也受 lease 约束；失权 worker 不得改 Run 状态或写 Gate。
+        recorded = await service.record_worker_error_result(
             run_id=run_id,
             tenant_id=tenant,
-            policy_version="",
-            decision="ERROR",
+            worker_id=worker_id,
             result_detail={
                 "reasons": [
                     mask_exception_for_client(
@@ -131,6 +130,11 @@ async def _execute_run(*, run_id: str, tenant: str, spec: RunSpec) -> None:
                 ]
             },
         )
+        if not recorded:
+            logger.warning(
+                "evaluation error result ignored after lease loss run=%s worker=%s",
+                run_id, worker_id,
+            )
     finally:
         heartbeat.cancel()
         try:

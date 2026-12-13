@@ -93,6 +93,8 @@ Compare 结果必须同时满足：
 - 按 image_digest / service_config_version 过滤候选部署来源。
 - 唯一键包含 `window_start` 与 `window_end`。
 - 环境来自 scorecard scope，不凭空声称 Run 属于某环境。
+- `route_accuracy_mean` 统计上述有效部署样本（包含 Gate FAIL / INCONCLUSIVE）的 metric 均值；不是“仅 PASS 版本均值”。
+- `pass_count` 单独统计上述样本中 Gate PASS 数量；`metric_sample_count` 可小于 `run_count`（LEFT JOIN 后缺失 metric 不进入均值）。
 
 ## 7. Environment Compare
 

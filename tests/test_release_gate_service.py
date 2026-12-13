@@ -193,6 +193,7 @@ def test_replay_is_read_only_and_reports_mismatch(monkeypatch):
     assert result["stored_decision"] == "PASS"
     assert result["replay_decision"] == "FAIL"
     assert result["matches"] is False
+    assert result["verdict"] == "DECISION_MISMATCH"
     assert all("UPDATE" not in call[0] and "INSERT" not in call[0] for call in pool.calls)
 
 

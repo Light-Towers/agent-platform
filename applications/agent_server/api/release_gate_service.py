@@ -406,13 +406,21 @@ async def replay_release_gate_decision(
         gate_id=gate_id, tenant_id=tenant_id, conn=conn
     )
     stored = str(computed["gate"].get("decision") or "")
+    matches = stored == computed["decision"]
+    if matches:
+        verdict = "MATCH"
+    elif computed["decision"] == "INCONCLUSIVE":
+        verdict = "EVIDENCE_INVALID"
+    else:
+        verdict = "DECISION_MISMATCH"
     return {
         "gate_id": gate_id,
         "tenant_id": tenant_id,
         "stored_decision": stored,
         "replay_decision": computed["decision"],
         "replay_reasons": computed["reasons"],
-        "matches": stored == computed["decision"],
+        "matches": matches,
+        "verdict": verdict,
     }
 
 

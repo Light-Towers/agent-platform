@@ -52,7 +52,8 @@ async def _main() -> int:
                 result = replay.json()
                 if not result.get("matches"):
                     failures.append(
-                        f"{gate_id}: stored={result.get('stored_decision')} "
+                        f"{gate_id}: verdict={result.get('verdict') or 'DECISION_MISMATCH'} "
+                        f"stored={result.get('stored_decision')} "
                         f"replay={result.get('replay_decision')}"
                     )
             offset += len(items)

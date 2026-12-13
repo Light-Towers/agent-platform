@@ -27,6 +27,46 @@ async def test_heartbeat_false_sets_lease_lost(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_execute_run_exception_uses_worker_bound_error_writer(monkeypatch):
+    calls: list[str] = []
+
+    async def _acquire(**_kwargs):
+        return True
+
+    async def _assert_owner(**_kwargs):
+        return True
+
+    async def _release(**_kwargs):
+        return None
+
+    async def _record(**_kwargs):
+        calls.append("worker_error")
+        return False
+
+    monkeypatch.setattr(router.service, "acquire_run_lease", _acquire)
+    monkeypatch.setattr(router.service, "assert_run_lease", _assert_owner)
+    monkeypatch.setattr(router.service, "release_run_lease", _release)
+    monkeypatch.setattr(router.service, "record_worker_error_result", _record)
+    monkeypatch.setattr(router, "_provider", lambda: object())
+    monkeypatch.setattr(router, "load_golden", lambda: [])
+
+    class _Orchestrator:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def run(self, **_kwargs):
+            raise RuntimeError("普通异常")
+
+    monkeypatch.setattr(router, "EvaluationOrchestrator", _Orchestrator)
+    spec = RunSpec(
+        run_id="r2", tenant_id="t", git_commit="abc", config_fingerprint="x",
+        dataset_path="eval/golden.jsonl", policy_path="eval/gate_policy.json",
+    )
+    await router._execute_run(run_id="r2", tenant="t", spec=spec)
+    assert calls == ["worker_error"]
+
+
+@pytest.mark.asyncio
 async def test_execute_run_does_not_write_error_after_lease_lost(monkeypatch):
     writes: list[str] = []
 

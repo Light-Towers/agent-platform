@@ -419,3 +419,18 @@ H-11 后不再有已知 P0～P3 证据写入旁路。P0～P3 正式收官。
 | 全量验证 | 根套件 `1452 passed / 42 skipped`；runtime `944 passed / 2 skipped`；agent-server `338 passed`；启发式评测 15/15；前端与后端门禁全绿 |
 
 结论：最终审计提出的两个动作均已落地；P0～P3 的证据绑定与 PASS 可复现性具备冻结条件。严格 generation-counter fencing、Scorecard 口径文案、manual-only callback 与非防篡改 audit 仍按已声明边界管理。未部署。
+
+## 26. 2026-12-13 异常收敛 fencing 与口径收口
+
+| 项 | 结果 |
+|---|---|
+| 前置方案 | `docs/plans/plan-evaluation-error-path-fencing-2026-12-13.md` |
+| 异常旁路 | `record_worker_error_result()` 在同一事务内校验 `worker_id + lease_until` 后写 ERROR 与 RUN_GATE；失权 worker 返回 False，不写任何证据 |
+| Router | 普通异常路径改走 worker-bound 入口；失权只记录 warning，不再用通用 `update_run_status/save_gate_result` 旁路 |
+| 真 PG 测试 | `tests/ha/test_evaluation_worker_lease_takeover_real_pg.py` 新增 A 失租 → B 接管 → A 普通异常收敛，断言 A 不能改 Run 或写 Gate |
+| HA 触发 | `.github/workflows/ha.yml` 加入 `evaluation_router.py` / `evaluation_service.py` 路径 |
+| Replay 分类 | `MATCH / DECISION_MISMATCH / EVIDENCE_INVALID`；`scripts/release_gate_replay_check.py` 输出 verdict |
+| Scorecard 口径 | UI 与 spec 明确 `route_accuracy_mean` 是有效部署样本均值（含 Gate 未通过），不是 PASS 版本均值；`metric_sample_count` 可小于 `run_count` |
+| 测试 | 专项 46 passed；根套件 `1453 passed / 43 skipped`；runtime `944 passed / 2 skipped`；agent-server `338 passed`；启发式评测 15/15；全门禁绿 |
+
+结论：Worker 异常收敛写入旁路已修复；严格 generation-counter fencing 仍作为已声明架构边界。未部署。

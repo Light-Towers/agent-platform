@@ -372,6 +372,9 @@ onMounted(() => { void refresh() })
     </ul>
 
     <h3>Scorecard</h3>
+    <p class="hint">
+      route_accuracy_mean 为有效部署样本均值（含 Gate 未通过的 Run）；pass_count 单独统计 Gate PASS 数量。
+    </p>
     <table class="ry-table">
       <thead>
         <tr><th>Scope</th><th>环境</th><th>Profile</th><th>快照</th><th>计算时间</th></tr>
