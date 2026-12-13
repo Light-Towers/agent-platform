@@ -113,6 +113,7 @@ Compare 结果必须同时满足：
 - `GET /quality/release-gates/{id}`
 - `GET /quality/release-gates/{id}/evidence`
 - `GET /quality/release-gates/{id}/approvals`
+- `GET /quality/release-gates/{id}/replay`：只读复算，verdict 为 `MATCH / DECISION_MISMATCH / EVIDENCE_INVALID / POLICY_VERSION_MISMATCH / REPLAY_ERROR`
 - `POST /quality/release-gates/{id}/approve`
 - `POST /quality/release-gates/{id}/accept-risk`
 - `POST /quality/scorecards`

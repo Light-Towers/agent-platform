@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+from collections import Counter
 
 import httpx
 
@@ -26,6 +27,7 @@ async def _main() -> int:
 
     headers = {"X-API-Key": api_key}
     failures: list[str] = []
+    verdicts: Counter[str] = Counter()
     checked = 0
     async with httpx.AsyncClient(base_url=base, headers=headers, timeout=30.0) as client:
         offset = 0
@@ -47,12 +49,16 @@ async def _main() -> int:
                 checked += 1
                 replay = await client.get(f"/quality/release-gates/{gate_id}/replay")
                 if replay.status_code != 200:
-                    failures.append(f"{gate_id}: replay HTTP {replay.status_code}")
+                    verdict = "REPLAY_ERROR"
+                    verdicts[verdict] += 1
+                    failures.append(f"{gate_id}: verdict={verdict} replay HTTP {replay.status_code}")
                     continue
                 result = replay.json()
+                verdict = str(result.get("verdict") or "REPLAY_ERROR")
+                verdicts[verdict] += 1
                 if not result.get("matches"):
                     failures.append(
-                        f"{gate_id}: verdict={result.get('verdict') or 'DECISION_MISMATCH'} "
+                        f"{gate_id}: verdict={verdict} "
                         f"stored={result.get('stored_decision')} "
                         f"replay={result.get('replay_decision')}"
                     )
@@ -61,6 +67,7 @@ async def _main() -> int:
                 break
 
     print(f"replay checked PASS gates={checked}, failures={len(failures)}")
+    print("verdicts=" + ", ".join(f"{key}={value}" for key, value in sorted(verdicts.items())))
     for failure in failures:
         print("  " + failure)
     return 1 if failures else 0

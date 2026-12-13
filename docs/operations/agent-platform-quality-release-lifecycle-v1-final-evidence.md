@@ -434,3 +434,18 @@ H-11 后不再有已知 P0～P3 证据写入旁路。P0～P3 正式收官。
 | 测试 | 专项 46 passed；根套件 `1453 passed / 43 skipped`；runtime `944 passed / 2 skipped`；agent-server `338 passed`；启发式评测 15/15；全门禁绿 |
 
 结论：Worker 异常收敛写入旁路已修复；严格 generation-counter fencing 仍作为已声明架构边界。未部署。
+
+## 27. 2026-12-13 Replay 分类完整性
+
+| 项 | 结果 |
+|---|---|
+| 前置方案 | `docs/plans/plan-release-replay-verdict-completeness-2026-12-13.md` |
+| verdict | 完整支持 `MATCH / DECISION_MISMATCH / EVIDENCE_INVALID / POLICY_VERSION_MISMATCH / REPLAY_ERROR` |
+| 策略漂移 | 历史 Gate policy hash 与当前策略不一致返回 `POLICY_VERSION_MISMATCH`，不再退化为泛化 HTTP 409 |
+| 未知复算错误 | 统一 `REPLAY_ERROR`，不回显异常原文 |
+| 批量脚本 | `scripts/release_gate_replay_check.py` 输出 checked / failures / verdict counts |
+| 文档 | Quality Governance spec 增加 replay 端点与分类；Scorecard 口径已明确 |
+| 测试 | Gate 专项 `23 passed`，含策略漂移与未知错误分类 |
+| 实际 DB replay | 因本机缺 `AGENT_API_BASE` / `AGENT_API_KEY`，未执行；需部署环境留存 checked/failures 证据 |
+
+结论：Replay 运维可解释性已完成代码收口；历史 PASS 的实际执行证据仍属于运维验收项。未部署。

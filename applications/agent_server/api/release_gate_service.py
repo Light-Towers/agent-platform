@@ -52,6 +52,10 @@ _DECISION_RANK = {"PASS": 3, "FAIL": 2, "INCONCLUSIVE": 1, "ERROR": 0, "PENDING"
 class DataIntegrityError(RuntimeError):
     """证据不完整、引用不存在或状态不合法。"""
 
+    def __init__(self, message: str, *, code: str = "EVIDENCE_INVALID") -> None:
+        super().__init__(message)
+        self.code = code
+
 
 def _new_id() -> str:
     return uuid.uuid4().hex
@@ -402,9 +406,31 @@ async def replay_release_gate_decision(
     *, gate_id: str, tenant_id: str, conn: Any = None
 ) -> dict[str, Any]:
     """纯只读复算：从证据链重算判决，不写 gate，不调用外部部署。"""
-    computed = await _compute_release_gate_decision(
-        gate_id=gate_id, tenant_id=tenant_id, conn=conn
-    )
+    try:
+        computed = await _compute_release_gate_decision(
+            gate_id=gate_id, tenant_id=tenant_id, conn=conn
+        )
+    except DataIntegrityError as exc:
+        return {
+            "gate_id": gate_id,
+            "tenant_id": tenant_id,
+            "stored_decision": "",
+            "replay_decision": "",
+            "replay_reasons": [],
+            "matches": False,
+            "verdict": str(getattr(exc, "code", "EVIDENCE_INVALID")),
+        }
+    except Exception:  # noqa: BLE001 — replay 必须将未知异常收敛为结构化分类
+        return {
+            "gate_id": gate_id,
+            "tenant_id": tenant_id,
+            "stored_decision": "",
+            "replay_decision": "",
+            "replay_reasons": [],
+            "matches": False,
+            "verdict": "REPLAY_ERROR",
+        }
+
     stored = str(computed["gate"].get("decision") or "")
     matches = stored == computed["decision"]
     if matches:
@@ -523,7 +549,10 @@ async def _compute_release_gate_decision(
     if policy_evidence is None or policy_evidence.get("evidence_hash") != canonical_hash(
         {"policy_hash": policy_hash}
     ):
-        raise DataIntegrityError("Release Gate 的 Policy Hash 与当前策略不一致")
+        raise DataIntegrityError(
+            "Release Gate 的 Policy Hash 与当前策略不一致",
+            code="POLICY_VERSION_MISMATCH",
+        )
     baseline_required = bool(policy.regression.enabled and policy.regression.baseline_required)
 
     decision = str(run_gate[0])

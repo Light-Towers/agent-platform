@@ -197,6 +197,52 @@ def test_replay_is_read_only_and_reports_mismatch(monkeypatch):
     assert all("UPDATE" not in call[0] and "INSERT" not in call[0] for call in pool.calls)
 
 
+def test_replay_policy_version_mismatch_verdict(monkeypatch):
+    source_row = _gate_row("FAIL")
+    source_hash = service.canonical_hash(list(source_row))
+    pool = _FakePool(
+        responses=[
+            _Cursor(row=_gate_row("PASS", compare_result_id="")),
+            _Cursor(rows=_evidence_rows(source_hash, include_compare=False)),
+            _Cursor(row=source_row),
+            _Cursor(row=source_row),
+            _Cursor(row=source_row),
+            _Cursor(row=source_row),
+            _Cursor(row=("COMPLETED", "COMPLETE", "router_quality_profile")),
+            _Cursor(row=("FAIL", "{}")),
+        ]
+    )
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+    _trust_deployment(monkeypatch)
+
+    def _wrong_policy(_path):
+        policy = SimpleNamespace(
+            regression=SimpleNamespace(enabled=True, baseline_required=False)
+        )
+        return policy, "different-policy-hash"
+
+    monkeypatch.setattr(service, "load_policy", _wrong_policy)
+    result = asyncio.run(service.replay_release_gate_decision(
+        gate_id="gate-1", tenant_id="default"
+    ))
+    assert result["verdict"] == "POLICY_VERSION_MISMATCH"
+    assert result["matches"] is False
+    assert all("UPDATE" not in call[0] and "INSERT" not in call[0] for call in pool.calls)
+
+
+def test_replay_unexpected_error_verdict(monkeypatch):
+    async def _boom(**_kwargs):
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(service, "_compute_release_gate_decision", _boom)
+    result = asyncio.run(service.replay_release_gate_decision(
+        gate_id="gate-1", tenant_id="default"
+    ))
+    assert result["verdict"] == "REPLAY_ERROR"
+    assert result["matches"] is False
+    assert "unexpected" not in str(result)
+
+
 def test_canonical_hash_ignores_key_order_and_sensitive_fields():
     left = service.canonical_hash({"b": 2, "a": 1, "api_key": "secret"})
     right = service.canonical_hash({"a": 1, "b": 2, "token": "other"})
