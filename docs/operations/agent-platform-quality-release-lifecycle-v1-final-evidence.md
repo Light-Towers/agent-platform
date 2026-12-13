@@ -291,3 +291,21 @@ H-11 后不再有已知 P0～P3 证据写入旁路。P0～P3 正式收官。
 | 生产验证 | Pod Ready；GIT_REV 回读 `d78ad84`；`/ui/` 200、JS/CSS 200；`/health` 200；线上 Planner 实测 `route=direct`、`reason=本轮附带 1 张图片，作为模型输入参与作答` |
 
 结论：输入框生命周期已收口；图片/文档作为模型输入的事实进入可观测性和历史过程卡，任务过程与回答内容不再互相矛盾。
+
+## 18. 2026-12-13 P1/P2 安全修复与历史清理
+
+| 项 | 结果 |
+|---|---|
+| 附件所有权 | 上传、读取、`/query` 使用附件均按 `tenant_id + session_id + user_id` 校验；跨会话/非本人 session 拒绝 |
+| DOCX 安全 | 上传校验与文本抽取共用 `validate_docx_bytes`：最多 1000 entry、单 entry 10MB、总解压 50MB、高压缩比拒绝 |
+| MIME 修正 | 新上传 JPEG 返回标准 `image/jpeg`；历史 `image/jpg` 读取时归一化 |
+| 请求体限制 | 新增 ASGI `RequestBodyLimitMiddleware`：Content-Length 与 chunked 流双重上限，超限 413 |
+| Token 观测 | `status` 区分 intent/usage；VL usage 接入 `ExecutionContext`；`done` 帧展示请求级 token 合计 |
+| Git 历史 | 误提交 `'tokens_used'` Blob 已从功能分支所有提交移除；远端 `github-legacy/feat/evaluation-integration-2026-12-04` 已 force-push；正式引用、reflog、对象库均无该 Blob |
+| 备份 | 重写前完整备份：`pre-history-rewrite-full.bundle`（本地临时文件，部署后清理） |
+| 测试 | ruff/架构门禁全绿；前端 6 项门禁全绿；确定性全量 `1387 passed / 40 skipped` |
+| 实际部署 rev | `4cdd33b188657933aa8b39a505094e3554f4625f` |
+| 发布耗时 | `357s`：build `37s`、distribute `235s`、rollout `73s`、verify `12s` |
+| 生产验证 | Pod Ready；GIT_REV 回读 `4cdd33b1`；`/health` 200；`/ui/` 200；JS/CSS 200；migration 35；安全标记全部在位 |
+
+结论：P1/P2 安全修复已上线；误提交数据已从功能分支历史移除。Git 历史重写后所有后续 commit hash 已变化，后续审计需以新 HEAD 为准。
