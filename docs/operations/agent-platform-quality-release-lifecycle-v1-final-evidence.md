@@ -324,3 +324,20 @@ H-11 后不再有已知 P0～P3 证据写入旁路。P0～P3 正式收官。
 | 发布脚本加固 | `deploy_once.sh` 验证阶段改为等待 Running + ready=true 的 Pod，并将 health 检查改为脚本文件，避免容器切换误报与引号歧义 |
 
 结论：TTL 多副本和失败重试附件已上线；发布脚本的验证时序也一并加固。
+
+## 20. 2026-12-13 附件解析准入后移与独立进程
+
+| 项 | 结果 |
+|---|---|
+| 解析时机 | 缓存键只做轻量 ref 签名；真正附件读取/解析移到 admission / coordinator / scheduler 等闸门之后，且缓存未命中时才执行 |
+| 资源隔离 | `document_parse.py` 用独立 Python 子进程 + `create_subprocess_exec`，不依赖调用方 `__main__`；stdin 传字节、stdout 回 JSON；超时 kill 并回收 |
+| 预算 | 单文件 30,000 字符、单轮合计 60,000 字符；PDF 最多 200 页；加密 PDF 拒绝；按页增量抽取，不先拼全文再截断 |
+| 可观测 | 解析失败发 `status(phase=attachment)`，前端把固定错误码翻为中文；异常原文不进 SSE，只进服务端日志 |
+| 历史一致性 | `/query` 历史附件只保存 `_resolve_images/_resolve_files` 返回的已验证附件；跨会话 ref、data/http 瞬时输入、解析失败文件不写历史 |
+| 发布修复 | `deploy_once.sh` 验证阶段改为选择 Running + ready + `GIT_REV == REV` 的目标 Pod，避免选中正在终止的旧 Pod |
+| 测试 | ruff/架构门禁全绿；前端 6 项门禁全绿；确定性全量 `1395 passed / 40 skipped` |
+| 实际部署 rev | `33e72dc7d9f547b2906a89bd5e8c50ace4b5543b` |
+| 发布耗时 | `313s`：build `42s`、distribute `236s`、rollout `25s`、verify `10s`；`deploy_once` 完整 DONE |
+| 生产验证 | Pod Ready；GIT_REV 回读 `33e72dc7`；`create_subprocess=1`、`no_multiprocessing_import=0`；线上独立解析探针返回 `isolated parse ok`；`/ui/` 200；JS/CSS 200；`/health` 200；migration 35 |
+
+结论：附件解析已具备准入后移、独立进程、硬超时、页数/文本预算和统一验证附件来源；生产链路已验证可用。
