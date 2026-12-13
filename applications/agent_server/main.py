@@ -311,13 +311,15 @@ def _build_session_coordinator(pool, settings):
             "跨进程 queue 唤醒需要 durable execution，当前会静默失去唤醒。"
             "请改为 coordination_policy=reject，或改用 single_node/local。"
         )
-    lease_backend = PsycopgSessionLeaseBackend(pool) if (
-        settings.runtime_mode == "distributed" and pool is not None
-    ) else None
+    distributed = settings.runtime_mode == "distributed"
+    lease_backend = PsycopgSessionLeaseBackend(pool) if (distributed and pool is not None) else None
     return SessionCoordinator(
         policy=settings.coordination_policy,
         enabled=True,
         lease_backend=lease_backend,
+        lease_ttl=getattr(settings, "coordination_lease_ttl_seconds", 300.0),
+        fail_closed=distributed,
+        lease_heartbeat_interval=getattr(settings, "coordination_lease_heartbeat_seconds", 60.0),
     )
 
 

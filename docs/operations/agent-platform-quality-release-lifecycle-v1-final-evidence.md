@@ -375,3 +375,19 @@ H-11 后不再有已知 P0～P3 证据写入旁路。P0～P3 正式收官。
 | 测试 | 根套件 `1436 passed / 41 skipped`；agent-runtime `944 passed / 2 skipped`；agent-server `338 passed`；前端 6 项门禁；P20/迁移/公开镜像门禁全绿 |
 
 结论：本轮补齐的是“机制层”而不是再打补丁；生命周期、终态与预算均从散点实现收敛到统一装配与强制门禁。未部署。
+
+## 23. 2026-12-13 Runtime 边界硬化
+
+| 项 | 结果 |
+|---|---|
+| 前置方案 | `docs/plans/plan-runtime-boundary-hardening-2026-12-13.md` |
+| 图片缺陷 | `validate_image_data_uri_async()` 在线程池前 pop 出 `concurrency`，不再把异步层参数透传给同步校验；显式 `concurrency=2` 与 `/query` 合法内联图片两条回归通过 |
+| Scheduler 容量 | `SchedulerStore.enqueue_bounded()` 原子完成检查+入队；InMemory 用 `asyncio.Lock`，PG 用事务 + advisory xact lock；并发压测验证不超容量 |
+| try_start 窗口 | `ExecutionScheduler.finalize()` 按后端真实状态收敛 QUEUED/RUNNING；不再依赖本地 `scheduler_started` 布尔 |
+| 协调器 fail-closed | `distributed` 模式异常抛 `COORDINATION_UNAVAILABLE`，映射 503；单节点保留可配置降级 |
+| Lease 续租 | `renew()` 进入 LeaseBackend 协议；Psycopg/PgAdvisory/InMemory 均实现；TTL/心跳周期进入配置 |
+| Fence | 使用唯一 `request_id` owner 作为 fence token（`fencing_token()`），过期/接管后旧 owner 的写缓存与历史写回被 `COORDINATION_LEASE_LOST` 阻断；这不是 generation counter fencing，不宣称下游存储级原子 fencing |
+| 边界检查 | 执行开始前、cache 写入前、历史写回前检查 fence；心跳失败标记 lease lost |
+| 测试 | 根套件 `1446 passed / 41 skipped`；agent-runtime `944 passed / 2 skipped`；agent-server `338 passed`；启发式评测 15/15；前后端静态门禁全绿 |
+
+结论：明确缺陷、并发容量与分布式执行权三项均已收口；分布式 fence 基于唯一 owner 的应用层检查，不等价于存储层 generation fencing。未部署。

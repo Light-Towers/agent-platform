@@ -238,6 +238,10 @@ class Settings(BaseLLMSettings):
     # distributed -> PG 必须（无 DATABASE_URL 启动即报错，fail fast）
     runtime_mode: str = "local"
 
+    # 分布式 session lease（仅 runtime_mode=distributed 使用）
+    coordination_lease_ttl_seconds: float = 300.0
+    coordination_lease_heartbeat_seconds: float = 60.0
+
     # V3 Phase 2: ExecutionScheduler（opt-in，默认关）
     # 启用后请求过 Queue → Dispatch → Execute，未启用时走原路径（Admission → Planner → Execute）
     scheduler_enabled: bool = False

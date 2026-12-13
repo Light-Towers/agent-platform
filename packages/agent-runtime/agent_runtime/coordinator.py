@@ -32,6 +32,14 @@ from agent_runtime.schemas import CoordinationDecision
 logger = logging.getLogger(__name__)
 
 
+class CoordinationUnavailable(RuntimeError):
+    """分布式协调器不可用；fail-closed 时禁止继续执行。"""
+
+
+class CoordinationLeaseLost(RuntimeError):
+    """Lease 已过期或被其他 owner 接管；旧 owner 必须停止副作用。"""
+
+
 @runtime_checkable
 class LeaseBackend(Protocol):
     """会话执行权（ownership）后端契约（P4-1）。
@@ -43,6 +51,14 @@ class LeaseBackend(Protocol):
     async def try_acquire(self, session_id: str, owner: str, ttl: float) -> bool: ...
 
     async def release(self, session_id: str, owner: str) -> None: ...
+
+    async def renew(self, session_id: str, owner: str, ttl: float) -> bool:
+        """续租；不支持的列程租约后端可返回 True（单进程语义）。"""
+        return True
+
+    async def fencing_token(self, session_id: str, owner: str) -> str | None:
+        """返回当前有效 owner 作为 fence token；owner 已失效/被接管返回 None。"""
+        return owner
 
 
 class InMemoryLeaseBackend:
@@ -63,6 +79,12 @@ class InMemoryLeaseBackend:
         async with self._lock:
             if self._active.get(session_id) == owner:
                 del self._active[session_id]
+
+    async def renew(self, session_id: str, owner: str, ttl: float) -> bool:
+        return True
+
+    async def fencing_token(self, session_id: str, owner: str) -> str | None:
+        return owner if self._active.get(session_id) == owner else None
 
 
 class PgAdvisoryLeaseBackend:
@@ -122,6 +144,31 @@ class PgAdvisoryLeaseBackend:
             logger.warning("PG lease 释放失败 session=%s", session_id, exc_info=True)
         await self._local.release(session_id, owner)
 
+    async def renew(self, session_id: str, owner: str, ttl: float) -> bool:
+        try:
+            async with self._pool.acquire() as conn:
+                result = await conn.execute(
+                    "UPDATE session_leases SET expires_at = now() + ($3 || ' seconds')::interval "
+                    "WHERE session_id = $1 AND owner = $2 AND expires_at > now()",
+                    session_id, owner, str(ttl),
+                )
+                return (getattr(result, "rowcount", 0) or 0) > 0
+        except Exception:
+            logger.warning("PG lease 续租失败 session=%s", session_id, exc_info=True)
+            return False
+
+    async def fencing_token(self, session_id: str, owner: str) -> str | None:
+        try:
+            async with self._pool.acquire() as conn:
+                current = await conn.fetchval(
+                    "SELECT owner FROM session_leases WHERE session_id = $1 AND expires_at > now()",
+                    session_id,
+                )
+                return current if current == owner else None
+        except Exception:
+            logger.warning("PG lease fence 失败 session=%s", session_id, exc_info=True)
+            return None
+
 
 class PsycopgSessionLeaseBackend:
     """psycopg3 连接池兼容的 session lease 后端（v36 ``session_leases`` 表）。
@@ -177,6 +224,35 @@ class PsycopgSessionLeaseBackend:
             logger.warning("PG session lease 释放失败 session=%s", session_id, exc_info=True)
         await self._local.release(session_id, owner)
 
+    async def renew(self, session_id: str, owner: str, ttl: float) -> bool:
+        tenant_id = self._tenant()
+        try:
+            async with self._pool.connection() as conn:
+                result = await conn.execute(
+                    "UPDATE session_leases SET expires_at = now() + (%s || ' seconds')::interval "
+                    "WHERE tenant_id = %s AND session_id = %s AND owner = %s AND expires_at > now()",
+                    (str(ttl), tenant_id, session_id, owner),
+                )
+                return (getattr(result, "rowcount", 0) or 0) > 0
+        except Exception:
+            logger.warning("PG session lease 续租失败 session=%s", session_id, exc_info=True)
+            return False
+
+    async def fencing_token(self, session_id: str, owner: str) -> str | None:
+        tenant_id = self._tenant()
+        try:
+            async with self._pool.connection() as conn:
+                cur = await conn.execute(
+                    "SELECT owner FROM session_leases "
+                    "WHERE tenant_id = %s AND session_id = %s AND expires_at > now()",
+                    (tenant_id, session_id),
+                )
+                row = await cur.fetchone()
+                return row[0] if row and row[0] == owner else None
+        except Exception:
+            logger.warning("PG session lease fence 失败 session=%s", session_id, exc_info=True)
+            return None
+
 
 class SessionCoordinator:
     """Per-session 互斥 + queue/reject 二策略。
@@ -191,12 +267,24 @@ class SessionCoordinator:
         enabled: bool = True,
         lease_backend: LeaseBackend | None = None,
         lease_ttl: float = 300.0,
+        *,
+        fail_closed: bool = False,
+        lease_heartbeat_interval: float | None = None,
     ) -> None:
         self._policy = policy
         self._enabled = enabled
         # P4-1：serialize 执行权后端。默认进程内快路径；多副本注入 PgAdvisoryLeaseBackend。
         self._lease: LeaseBackend = lease_backend or InMemoryLeaseBackend()
         self._lease_ttl = lease_ttl
+        self._fail_closed = fail_closed
+        # 心跳默认 TTL/3；单节点不启用（无跨进程 lease，避免无意义任务）。
+        self._heartbeat_interval = (
+            max(1.0, lease_ttl / 3.0) if fail_closed and lease_heartbeat_interval is None
+            else lease_heartbeat_interval
+        )
+        self._heartbeats: dict[str, asyncio.Task] = {}
+        self._lease_lost: set[str] = set()
+        self._fencing_tokens: dict[str, str] = {}
         self._active: dict[str, str] = {}  # session_id -> request_id（当前执行中，本地视图）
         self._queues: dict[str, asyncio.Queue] = {}
         self._conditions: dict[str, asyncio.Condition] = {}
@@ -226,6 +314,18 @@ class SessionCoordinator:
                     granted = await self._lease.try_acquire(session_id, request_id, self._lease_ttl)
                     if granted:
                         self._active[session_id] = request_id
+                        # 单节点不付 fence 查询成本；distributed 必须能读到可比对 token。
+                        token = (
+                            await self._lease.fencing_token(session_id, request_id)
+                            if self._fail_closed else request_id
+                        )
+                        if self._fail_closed and token is None:
+                            # 已拿到 lease 却读不到 fence token：不能把执行权视作有效。
+                            await self._lease.release(session_id, request_id)
+                            raise CoordinationUnavailable("租约已授予但 fence token 不可读")
+                        self._fencing_tokens[request_id] = token
+                        self._lease_lost.discard(request_id)
+                        self._start_heartbeat(session_id, request_id)
                         self._logger.info(
                             "coordination serialize session=%s request=%s",
                             session_id,
@@ -262,17 +362,71 @@ class SessionCoordinator:
                         wait_seconds=float(q.qsize()),
                     )
 
-        except Exception:
-            # 协调器内部错误：降级为无互斥并发执行
+        except Exception as exc:
+            if self._fail_closed:
+                self._logger.error(
+                    "COORDINATION_UNAVAILABLE session=%s request=%s fail-closed",
+                    session_id, request_id, exc_info=True,
+                )
+                raise CoordinationUnavailable("分布式协调器不可用") from exc
+            # 仅单节点保留可配置降级；绝不在 distributed 模式返回伪 serialize。
             self._logger.warning(
                 "COORDINATION_DEGRADED session=%s request=%s",
-                session_id,
-                request_id,
-                exc_info=True,
+                session_id, request_id, exc_info=True,
             )
             return CoordinationDecision(
                 decision_type="serialize", request_id=request_id
             )
+
+    def _start_heartbeat(self, session_id: str, request_id: str) -> None:
+        if not self._fail_closed or not self._heartbeat_interval:
+            return
+        task = asyncio.create_task(self._heartbeat_loop(session_id, request_id))
+        self._heartbeats[request_id] = task
+
+    async def _heartbeat_loop(self, session_id: str, request_id: str) -> None:
+        try:
+            while True:
+                await asyncio.sleep(self._heartbeat_interval)
+                renewed = await self._lease.renew(session_id, request_id, self._lease_ttl)
+                if not renewed:
+                    self._lease_lost.add(request_id)
+                    self._logger.error(
+                        "COORDINATION_LEASE_LOST session=%s request=%s renew=false",
+                        session_id, request_id,
+                    )
+                    return
+        except asyncio.CancelledError:
+            return
+        except Exception:
+            self._lease_lost.add(request_id)
+            self._logger.error(
+                "COORDINATION_LEASE_LOST session=%s request=%s renew-error",
+                session_id, request_id, exc_info=True,
+            )
+
+    async def assert_fence(self, session_id: str, request_id: str) -> None:
+        """关键副作用前确认仍持有 lease；失效则 fail-closed。"""
+        if not self._enabled or not self._fail_closed:
+            return
+        if request_id in self._lease_lost:
+            raise CoordinationLeaseLost("会话执行租约已失效")
+        token = await self._lease.fencing_token(session_id, request_id)
+        expected = self._fencing_tokens.get(request_id)
+        if token is None or expected is None or token != expected:
+            self._lease_lost.add(request_id)
+            self._logger.error(
+                "COORDINATION_LEASE_LOST session=%s request=%s fence-mismatch",
+                session_id, request_id,
+            )
+            raise CoordinationLeaseLost("会话执行租约已被接管")
+
+    def _stop_heartbeat(self, request_id: str) -> None:
+        task = self._heartbeats.pop(request_id, None)
+        if task is not None and not task.done():
+            task.cancel()
+        self._fencing_tokens.pop(request_id, None)
+        self._lease_lost.discard(request_id)
 
     async def cancel(self, session_id: str, request_id: str) -> None:
         """取消一个请求（客户端断开 / 超时）。幂等。
@@ -285,6 +439,7 @@ class SessionCoordinator:
         """
         if not self._enabled:
             return
+        self._stop_heartbeat(request_id)
         self._cancelled.add(request_id)
         q = self._queues.get(session_id)
         if q is not None and not q.empty():
@@ -359,6 +514,7 @@ class SessionCoordinator:
                 exc_info=True,
             )
         finally:
+            self._stop_heartbeat(request_id)
             # P4-1：释放分布式/本地 lease（未持有则 no-op）
             try:
                 await self._lease.release(session_id, request_id)

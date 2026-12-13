@@ -170,8 +170,14 @@ async def validate_image_bytes_async(
 
 
 async def validate_image_data_uri_async(value: str, **budgets) -> ValidatedImage:
-    """Data URI 的异步校验入口（先做零成本形状判断，再进有界线程池）。"""
+    """Data URI 的异步校验入口（先做零成本形状判断，再进有界线程池）。
+
+    `concurrency` 只属于异步包装层（Semaphore），不得透传给同步校验函数，
+    否则会变成 TypeError 并击穿图片校验的 AppError 降级边界。
+    """
     if not is_image_data_uri_shape(value, max_chars=budgets.get("max_chars") or MAX_IMAGE_DATA_URI_CHARS):
         raise _decode_error("图片 Data URI 格式不合法")
-    async with _slots_for(budgets.get("concurrency", MAX_IMAGE_DECODE_CONCURRENCY)):
-        return await asyncio.to_thread(validate_image_data_uri, value, **budgets)
+    sync_budgets = dict(budgets)
+    concurrency = sync_budgets.pop("concurrency", MAX_IMAGE_DECODE_CONCURRENCY)
+    async with _slots_for(concurrency):
+        return await asyncio.to_thread(validate_image_data_uri, value, **sync_budgets)

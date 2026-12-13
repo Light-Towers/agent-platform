@@ -81,6 +81,22 @@ async def test_async_image_decode_bounded(monkeypatch):
     assert peak <= 2
 
 
+@pytest.mark.asyncio
+async def test_async_data_uri_accepts_concurrency_budget():
+    real = "data:image/png;base64," + base64.b64encode(_image_bytes("PNG")).decode()
+    got = await image_validation.validate_image_data_uri_async(real, concurrency=2)
+    assert got.ext == "png"
+
+
+@pytest.mark.asyncio
+async def test_async_data_uri_rejects_bad_base64_with_app_error():
+    with pytest.raises(AppError) as exc:
+        await image_validation.validate_image_data_uri_async(
+            "data:image/png;base64,AAAA!", concurrency=2
+        )
+    assert exc.value.code == "IMAGE_DECODE_FAILED"
+
+
 def test_data_uri_strict_base64_and_real_decode():
     real = "data:image/png;base64," + base64.b64encode(_image_bytes("PNG")).decode()
     assert query_router._is_allowed_image_data_uri(real)

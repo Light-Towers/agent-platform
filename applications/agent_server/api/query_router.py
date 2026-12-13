@@ -11,6 +11,7 @@ from agent_core.guardrails.errors import AppError, mask_exception_for_client, st
 from agent_core.runtime.lease import AsyncLease
 from agent_core.tracing import get_request_id, record_request_attributes, user_query_hash
 from agent_runtime.cache import get_cache
+from agent_runtime.coordinator import CoordinationLeaseLost, CoordinationUnavailable
 from agent_runtime.db import get_pool
 from agent_runtime.execution_scheduler import QueueFull
 from agent_runtime.planner.execution_policy import SESSION_WRITE, guard_effect
@@ -263,6 +264,12 @@ async def query(
             lease.on_release(lambda: coordinator.cancel(thread_id, request_id))
         try:
             coord_decision = await coordinator.acquire(thread_id, request_id)
+        except CoordinationUnavailable:
+            await lease.release()
+            raise AppError(
+                503, "COORDINATION_UNAVAILABLE", "会话协调服务暂不可用，请稍后重试",
+                headers={"Retry-After": "5"},
+            )
         except Exception:
             # acquire 自身异常（如 PG lease 后端故障）也必须释放已登记的容量。
             await lease.release()
@@ -356,10 +363,14 @@ async def query(
                 else QueueStatus.FAILED
             )
             try:
-                if scheduler_started:
-                    await scheduler.complete(request_id, target)
-                elif scheduler_enqueued:
-                    await scheduler.cancel(request_id)
+                if scheduler_enqueued:
+                    if hasattr(scheduler, "finalize"):
+                        # 不依赖本地 scheduler_started：后端真实状态才是终态依据。
+                        await scheduler.finalize(request_id, target)
+                    elif scheduler_started:
+                        await scheduler.complete(request_id, target)
+                    else:
+                        await scheduler.cancel(request_id)
             except Exception:
                 logger.warning("scheduler terminal cleanup failed", exc_info=True)
         if status_store is not None:
@@ -469,6 +480,15 @@ async def query(
                     cached = str(cache_hit.value.get("answer") or "")
             except Exception:
                 logger.warning("L2 cache lookup failed; continue", exc_info=True)
+    async def _assert_coordination_fence() -> None:
+        """分布式执行权失效后不得继续写缓存/历史等副作用。"""
+        if coordinator is None or not hasattr(coordinator, "assert_fence"):
+            return
+        try:
+            await coordinator.assert_fence(thread_id, request_id)
+        except CoordinationLeaseLost:
+            raise AppError(503, "COORDINATION_LEASE_LOST", "会话执行租约已失效，请重试")
+
     async def _persist_completed_turn(
         answer: str,
         *,
@@ -478,6 +498,7 @@ async def query(
         """正常回答与缓存命中共用的历史落库出口；评测态仍 fail-closed。"""
         if not answer or checkpointer is None:
             return
+        await _assert_coordination_fence()
         guard_effect(SESSION_WRITE)
         await _thread_persist.append_thread(
             checkpointer,
@@ -576,6 +597,9 @@ async def query(
                 yield _sse(await _emit({"type": "done", "thread_id": thread_id, "answer": ""}))
                 return
             scheduler_started = True
+
+        # 分布式执行权在执行开始前再确认一次；心跳失效后不得继续调用 LLM。
+        await _assert_coordination_fence()
 
         # 所有准入/并发闸门通过后，缓存未命中才读取并解析附件；
         # 独立进程 + 页数/文本预算 + 硬超时，失败文件逐个跳过。
@@ -762,6 +786,7 @@ async def query(
                 final_answer, cache_backend.enabled, is_rag_route, had_evidence,
             )
             if should_cache:
+                await _assert_coordination_fence()
                 try:
                     await cache_backend.set(
                         tenant_id=tenant,
@@ -776,18 +801,10 @@ async def query(
             # Phase 3: 对话历史写回——Planner 协议中立（不持线程语义），由 app 层承担。
             # 与 graph 路径的 checkpoint 持久化行为等价，/history 与 revert 不回退。
             if final_answer and checkpointer is not None:
-                # P0-5：评测态下会话历史写入一律拒绝（Fail Closed）。
-                guard_effect(SESSION_WRITE)
-                # 只保存经过服务端解析阶段的附件：租户 + session + DB 记录均验证过。
-                # data:/http: 与未通过校验的 ref 都不写历史，避免历史回显与模型实际输入不一致。
-                _attachments: list[dict[str, Any]] = [dict(a) for a in validated_attachments]
-                await _thread_persist.append_thread(
-                    checkpointer,
-                    thread_id,
-                    req.query,
-                    final_answer,
-                    snapshot=round_snapshot,
-                    attachments=_attachments,
+                # 统一出口内含 fence + SESSION_WRITE 治理硬闸（评测态继续 fail-closed）。
+                await _persist_completed_turn(
+                    final_answer, snapshot=round_snapshot,
+                    attachments=validated_attachments,
                 )
             # 首轮标题生成：首轮问答落库后按内容生成短标题（best-effort，不阻断 done）。
             # 仅对服务端签发且归属匹配的会话生效（session_thread 非空）；

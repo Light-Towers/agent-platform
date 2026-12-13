@@ -2,12 +2,22 @@
 
 from __future__ import annotations
 
+import base64
+import io
 from types import SimpleNamespace
 
 import httpx
 import pytest
 from agent_runtime.execution_scheduler import QueueFull
+from agent_runtime.planner.protocol import StreamEvent
 from agent_server.api import query_router
+from PIL import Image
+
+
+def _inline_png_uri() -> str:
+    buffer = io.BytesIO()
+    Image.new("RGB", (2, 2), color=(1, 2, 3)).save(buffer, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
 class _Decision:
@@ -39,6 +49,12 @@ class _Scheduler:
 
     async def complete(self, rid, status):
         self.completed.append((rid, status))
+
+    async def finalize(self, rid, status):
+        if self.start_fails or rid not in self.started:
+            await self.cancel(rid)
+            return
+        await self.complete(rid, status)
 
     async def try_start(self, rid):
         self.started.append(rid)
@@ -127,10 +143,13 @@ def _install(app, *, scheduler=None, admission=None, coordinator=None, status_st
     app.state.cost_governance = _Cost()
 
 
-async def _post(app, *, query="hi"):
+async def _post(app, *, query="hi", context=None):
     transport = httpx.ASGITransport(app=app)
+    payload = {"query": query}
+    if context is not None:
+        payload["context"] = context
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        async with client.stream("POST", "/query", json={"query": query}) as resp:
+        async with client.stream("POST", "/query", json=payload) as resp:
             body = b""
             async for chunk in resp.aiter_bytes():
                 body += chunk
@@ -226,6 +245,40 @@ def test_scheduler_slot_claimed_after_admission_wait_in_source():
     wait_at = source.index("decision = await admission_controller.wait_for_admit")
     start_at = source.index("await scheduler.try_start(request_id)")
     assert start_at > wait_at, "scheduler 认领必须在 admission 等待之后"
+
+
+@pytest.mark.asyncio
+async def test_inline_image_reaches_planner_context(monkeypatch):
+    from agent_server.main import app
+
+    settings = _settings(monkeypatch)
+    settings.intent_enabled = False
+    settings.rewrite_enabled = False
+    settings.image_qa_force_deterministic = False
+
+    captured: dict = {}
+
+    class _Planner:
+        async def plan(self, ctx):
+            captured["images"] = list(ctx.images)
+            return SimpleNamespace()
+
+        async def execute(self, _plan, _runtime):
+            yield StreamEvent(type="answer", payload={"text": "看到了"})
+            yield StreamEvent(type="done", payload={"tokens_used": 1})
+
+    _install(app)
+    app.state.planner = _Planner()
+    app.state.planner_runtime = SimpleNamespace(llm=object())
+
+    resp, body = await _post(app, context={"images": [_inline_png_uri()]})
+    assert resp.status_code == 200
+    assert len(captured.get("images") or []) == 1
+    assert (captured["images"][0] or "").startswith("data:image/png;base64,")
+    assert b"IMAGE_DECODE_FAILED" not in body
+
+    app.state.planner = None
+    app.state.planner_runtime = None
 
 
 @pytest.mark.asyncio

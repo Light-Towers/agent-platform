@@ -124,6 +124,16 @@ class SchedulerStore(abc.ABC):
     async def enqueue(self, req: ExecutionRequest) -> None:
         """入队（新建）。"""
 
+    async def enqueue_bounded(self, req: ExecutionRequest, capacity: int) -> bool:
+        """原子完成「检查容量 + 入队」；返回 False 表示已满。
+
+        默认实现仅为兼容第三方/测试替身；内置 InMemory / PG 后端各自用锁或事务覆盖。
+        """
+        if await self.count_queued() >= capacity:
+            return False
+        await self.enqueue(req)
+        return True
+
     @abc.abstractmethod
     async def dequeue(self, config: SchedulerConfig) -> ExecutionRequest | None:
         """按 priority + fairness + FIFO 选下一个待调度执行，标记 DISPATCHED。
@@ -209,6 +219,15 @@ class InMemorySchedulerStore(SchedulerStore):
 
     def __init__(self) -> None:
         self._store: dict[str, ExecutionRequest] = {}
+        self._capacity_lock = asyncio.Lock()
+
+    async def enqueue_bounded(self, req: ExecutionRequest, capacity: int) -> bool:
+        async with self._capacity_lock:
+            queued = sum(1 for r in self._store.values() if r.status is QueueStatus.QUEUED)
+            if queued >= capacity:
+                return False
+            self._store[req.execution_id] = copy.deepcopy(req)
+            return True
 
     async def enqueue(self, req: ExecutionRequest) -> None:
         self._store[req.execution_id] = copy.deepcopy(req)
@@ -345,6 +364,29 @@ class PgSchedulerStore(SchedulerStore):
 
     def __init__(self, pool: Any) -> None:
         self._pool = pool
+
+    async def enqueue_bounded(self, req: ExecutionRequest, capacity: int) -> bool:
+        async with self._pool.connection() as conn, conn.transaction():
+            await conn.execute("SELECT pg_advisory_xact_lock(%s)", (_SLOT_LOCK_KEY,))
+            row = await conn.execute(
+                "SELECT count(*) FROM execution_queue WHERE status = %s",
+                (QueueStatus.QUEUED.value,),
+            )
+            count = await row.fetchone()
+            if (count[0] if count else 0) >= capacity:
+                return False
+            await conn.execute(
+                "INSERT INTO execution_queue "
+                "(execution_id, tenant_id, session_id, user_id, priority, "
+                " status, created_at, resource_hints, metadata) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                (
+                    req.execution_id, req.tenant_id, req.session_id, req.user_id,
+                    req.priority.value, QueueStatus.QUEUED.value, req.created_at,
+                    json.dumps(req.resource_hints), json.dumps(req.metadata),
+                ),
+            )
+            return True
 
     async def enqueue(self, req: ExecutionRequest) -> None:
         async with self._pool.connection() as conn:
@@ -614,13 +656,13 @@ class ExecutionScheduler:
         self._config = config or SchedulerConfig()
 
     async def submit(self, req: ExecutionRequest) -> None:
-        """入队（带 backpressure 检查）。队列满时抛 QueueFull。"""
-        depth = await self._store.count_queued()
-        if depth >= self._config.queue_capacity:
+        """入队（容量检查与入队原子化）。队列满时抛 QueueFull。"""
+        enqueued = await self._store.enqueue_bounded(req, self._config.queue_capacity)
+        if not enqueued:
+            depth = await self._store.count_queued()
             raise QueueFull(
                 f"调度队列已满（depth={depth} >= capacity={self._config.queue_capacity}）"
             )
-        await self._store.enqueue(req)
 
     async def dispatch_next(self) -> ExecutionRequest | None:
         """选下一个待调度执行并标记 DISPATCHED。无可用时返回 None。"""
@@ -641,6 +683,20 @@ class ExecutionScheduler:
     async def cancel(self, execution_id: str) -> bool:
         """取消排队中的执行。RUNNING 需走 control plane（V3-5B）。"""
         return await self._store.cancel(execution_id)
+
+    async def finalize(self, execution_id: str, status: QueueStatus) -> bool:
+        """按后端真实状态幂等收敛终态。
+
+        用于消除「后端已 RUNNING、应用内存 scheduler_started 尚未置位」的提交后窗口：
+        QUEUED 走 cancel；DISPATCHED/RUNNING 走 complete；终态不重复写。
+        """
+        current = await self._store.get(execution_id)
+        if current is None or current.status.is_terminal:
+            return False
+        if current.status is QueueStatus.QUEUED:
+            return await self._store.cancel(execution_id)
+        await self._store.mark_completed(execution_id, status)
+        return True
 
     async def requeue(self, execution_id: str) -> bool:
         """把执行放回队列（保留原 execution_id）。
