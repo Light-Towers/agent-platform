@@ -309,3 +309,18 @@ H-11 后不再有已知 P0～P3 证据写入旁路。P0～P3 正式收官。
 | 生产验证 | Pod Ready；GIT_REV 回读 `4cdd33b1`；`/health` 200；`/ui/` 200；JS/CSS 200；migration 35；安全标记全部在位 |
 
 结论：P1/P2 安全修复已上线；误提交数据已从功能分支历史移除。Git 历史重写后所有后续 commit hash 已变化，后续审计需以新 HEAD 为准。
+
+## 19. 2026-12-13 TTL 多副本与失败重试收口
+
+| 项 | 结果 |
+|---|---|
+| TTL 并发 | `chat_images/chat_files.delete_expired(connection=...)` 支持复用外部连接；lifespan 清理任务用 `pg_try_advisory_xact_lock` 保证多副本同一轮只有一个副本执行 |
+| 清理时序 | 抢锁失败不再 `continue` 跳过等待，避免忙循环；pool 不可用只记 warning，不阻断服务 |
+| 失败重试 | `ChatView.submit()` 失败时从 `currentAttachments` 恢复 `pendingImages/pendingFiles`；「重试本轮」不再只重发文字；成功才清空问题与附件 |
+| 门禁 | 新增前端静态断言 G3b-3；后端新增共享连接 TTL 清理测试；确定性全量 `1388 passed / 40 skipped` |
+| 实际部署 rev | `be7df66d111129965defd240978d21a93e679405` |
+| 发布耗时 | `317s` 到 rollout；脚本末尾验证遇到容器切换瞬间的 `container not found`，人工复核通过 |
+| 生产验证 | Pod Ready；GIT_REV 回读 `be7df66d`；`ttl_lock=1`；`/ui/` 200；JS/CSS 200；`/health` 200；migration 35 |
+| 发布脚本加固 | `deploy_once.sh` 验证阶段改为等待 Running + ready=true 的 Pod，并将 health 检查改为脚本文件，避免容器切换误报与引号歧义 |
+
+结论：TTL 多副本和失败重试附件已上线；发布脚本的验证时序也一并加固。

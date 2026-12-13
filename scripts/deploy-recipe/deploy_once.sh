@@ -152,13 +152,32 @@ ssh -o BatchMode=yes -o ConnectTimeout=10 "root@${KUBECTL_HOST}" \
 log "rollout OK elapsed=$(elapsed)"
 
 # ---------- verify ----------
-POD=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "root@${KUBECTL_HOST}" \
-  "kubectl -n agent-platform get pods -l app=agent-platform --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}'")
+# rollout status 返回后容器可能仍在切换；必须等到 Running 且 ready=true 再 exec，
+# 否则会偶发 "container not found" 误报（已在 2026-12-13 发布中实测）。
+POD=""
+for _i in $(seq 1 30); do
+  POD=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "root@${KUBECTL_HOST}" \
+    "kubectl -n agent-platform get pods -l app=agent-platform --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}'" 2>/dev/null || true)
+  if [ -n "$POD" ]; then
+    READY=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "root@${KUBECTL_HOST}" \
+      "kubectl -n agent-platform get pod $POD -o jsonpath='{.status.containerStatuses[0].ready}'" 2>/dev/null || true)
+    [ "$READY" = "true" ] && break
+  fi
+  sleep 5
+done
 [ -n "$POD" ] || die "没有 Running 的 agent-platform Pod"
 REMOTE_REV=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "root@${KUBECTL_HOST}" \
   "kubectl -n agent-platform exec $POD -- cat /srv/agent-platform/GIT_REV")
 [ "$REMOTE_REV" = "$REV" ] || die "线上 GIT_REV=$REMOTE_REV != $REV"
+cat > /tmp/deploy-once-health.py <<'PY'
+import urllib.request
+
+for path in ("/health", "/ui/"):
+    print(path, urllib.request.urlopen(f"http://127.0.0.1:8000{path}", timeout=10).status)
+PY
 ssh -o BatchMode=yes -o ConnectTimeout=10 "root@${KUBECTL_HOST}" \
-  "kubectl -n agent-platform exec $POD -- python -c \"import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=10).status); print(urllib.request.urlopen('http://127.0.0.1:8000/ui/', timeout=10).status)\""
+  "cat > /tmp/deploy-once-health.py" < /tmp/deploy-once-health.py
+ssh -o BatchMode=yes -o ConnectTimeout=10 "root@${KUBECTL_HOST}" \
+  "kubectl -n agent-platform cp /tmp/deploy-once-health.py $POD:/tmp/deploy-once-health.py && kubectl -n agent-platform exec $POD -- python /tmp/deploy-once-health.py"
 log "verify OK elapsed=$(elapsed)"
 log "DONE rev=$REV elapsed=$(elapsed)"
