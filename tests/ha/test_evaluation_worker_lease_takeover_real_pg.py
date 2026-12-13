@@ -9,12 +9,8 @@ from agent_server.api import evaluation_service as service
 
 
 @pytest.mark.asyncio
-async def test_evaluation_run_lease_takeover_fences_old_worker(pg_pool, pg_gate):
+async def test_evaluation_run_lease_takeover_fences_old_worker(pg_pool):
     """A 持租约 → 过期 → B 接管 → A 的 ownership 检查必须失败。"""
-    pg_gate(
-        fail_reason="CI 必须提供真实 PG 才能验证评测 Worker 租约接管",
-        skip_reason="本地无 PG；HA workflow 覆盖",
-    )
     run_id = "ha-eval-" + uuid.uuid4().hex[:12]
     tenant = "ha-eval-tenant"
     await service.create_run(
