@@ -568,3 +568,49 @@ async def test_v37_embedding_dimension_upgrade(scratch_pool):
         assert row is not None
         assert row[0] == "v37-dimension-marker"
         assert row[1] is None
+
+
+async def test_v38_repairs_already_stamped_512_columns(scratch_pool):
+    """v38：即使 v37 已被 stamp，仍能修复仍为 512 的列且不丢行。"""
+    from agent_runtime.db import ensure_schema
+    from agent_runtime.migrations.base import discover
+
+    await ensure_schema(scratch_pool)
+    table_names = (
+        "chunks", "memories", "semantic_cache",
+        "sql_ddl", "sql_docs", "sql_examples",
+    )
+    async with scratch_pool.connection() as conn:
+        for table in table_names:
+            await conn.execute(
+                f"ALTER TABLE public.{table} ALTER COLUMN embedding TYPE vector(512) USING NULL::vector"
+            )
+        await conn.execute(
+            "INSERT INTO memories (tenant_id, content, embedding) VALUES (%s,%s,%s::vector)",
+            ("migration-test", "v38-dimension-marker", [0.0] * 512),
+        )
+
+    v38 = next(m for m in discover() if m.version == 38)
+    sql = v38.read_up().replace("{{vector_dim}}", "1024")
+    async with scratch_pool.connection() as conn:
+        await conn.execute(sql)
+        await conn.execute(sql)
+
+        for table in table_names:
+            row = await (await conn.execute(
+                """
+                SELECT a.atttypmod
+                FROM pg_attribute a
+                JOIN pg_class c ON c.oid = a.attrelid
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname='public' AND c.relname=%s AND a.attname='embedding'
+                """,
+                (table,),
+            )).fetchone()
+            assert row is not None and row[0] == 1024, (table, row)
+
+        row = await (await conn.execute(
+            "SELECT content, embedding FROM memories WHERE content=%s",
+            ("v38-dimension-marker",),
+        )).fetchone()
+        assert row is not None and row[0] == "v38-dimension-marker" and row[1] is None

@@ -25,11 +25,15 @@ psycopg.errors.DataException: expected 512 dimensions, not 1024
 
 ## 策略
 
-- 新增 migration `037_embedding_dim_1024`：
-  - 用 `vector_dims(embedding) <> {{vector_dim}}` 识别旧列；
+- 新增 migration `037_embedding_dim_1024` 与 `038_embedding_dim_1024_repair`：
+  - 用 `pg_attribute.atttypmod <> {{vector_dim}}` 识别旧列；
   - 对每个目标表执行 `ALTER COLUMN embedding TYPE vector({{vector_dim}}) USING NULL::vector`；
   - 保留 `id/content/user_id/tenant_id/workspace_id/metadata` 等非向量列；
-  - 已有向量清空是必要代价：512 维向量无法数学等价于 1024 维向量，不能伪造补齐。
+  - 已有向量清空是必要代价：512 维向量无法数学等价于 1024 维向量，不能伪造补齐；
+  - v38 是生产实跑发现的必要补救：v37 在 `VECTOR_DIM=1024` 但迁移阶段 embedder 尚未同步时被渲染成 512，只 stamp 了版本未改列。
+- 根因修复：
+  - `init_pool()` 前预热 embedding 配置，把 app `VECTOR_DIM` 同步到内核 env；
+  - migration runner 显式优先读取部署级 `VECTOR_DIM`，非法值 fail-fast。
 - 不写一次性在线 re-embedding 脚本：各表数据来源/模型不同，统一重嵌会误伤；让自身写入路径按新维度重建更安全。
 - 生产执行前先只读统计各表行数与当前维度，留证。
 

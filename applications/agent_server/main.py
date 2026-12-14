@@ -338,6 +338,10 @@ async def lifespan(app: FastAPI):
     # DEPLOY_ENFORCE_IDENTITY=true → 拒绝启动（封死 auth.py 未配 key 即不校验旁路）。
     require_identity_startup_guard("agent_server")
 
+    # migration runner 在 init_pool() 内执行；必须先同步 app embedding 配置到内核 env，
+    # 否则 037/038 会从内核默认 512 维派生，和生产 VECTOR_DIM=1024 漂移。
+    embedding_backend, embedding_real = _warm_embedding_backend()
+
     await init_pool(
         database_url=settings.database_url,
         db_pool_max_size=settings.db_pool_max_size,
@@ -422,7 +426,8 @@ async def lifespan(app: FastAPI):
     # 放在 lifespan 而不是 /health 里现算，是因为集群存活/就绪探针的 timeoutSeconds 为 1、
     # liveness 连错 3 次即杀容器，而本地 embedder 的构造是同步加载模型——在探针路径里
     # 装模型等于自己造一次「探针连错三次 → 被 SIGKILL」。
-    app.state.embedding_backend, app.state.embedding_real = _warm_embedding_backend()
+    # lifespan 前置已预热并写入 env；这里复用同一次读数，避免重复构造 embedder。
+    app.state.embedding_backend, app.state.embedding_real = embedding_backend, embedding_real
 
     # 语义缓存（ADR-0013 C：唯一 Valkey 实现）：启动期解析 embedder 模型/维度、探测
     # Valkey、按需建 Search 索引。两类失败刻意分开：配置不一致（CACHE_BACKEND=pg /
