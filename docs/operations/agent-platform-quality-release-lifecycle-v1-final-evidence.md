@@ -491,3 +491,21 @@ H-11 后不再有已知 P0～P3 证据写入旁路。P0～P3 正式收官。
 | 既有 warning | Langfuse media upload 未配置 bucket、longterm typed 退化写失败均为 best-effort warning；不阻断问答且未计入通过项 |
 
 结论：标准生产 E2E smoke 通过；此前未做的“生产真实写入链路端到端验收”已补齐。未修改业务代码，未重新部署。
+
+## 30. 2026-12-14 Embedding 维度存量库彻底统一
+
+| 项 | 结果 |
+|---|---|
+| 问题 | 应用 `VECTOR_DIM=1024`、在线 embedding 输出 1024；存量 PG 6 张向量表仍为 512，长期记忆写入报 `expected 512 dimensions, not 1024` |
+| 首轮迁移 | v37 新增并上线，但启动时迁移 runner 在 embedding env 同步前取到内核默认 512，只 stamp v37 未改列；生产实跑暴露后继续修 |
+| 根因修复 | `init_pool()` 前先预热 embedding 配置；migration runner 显式优先读部署级 `VECTOR_DIM`，非法值 fail-fast |
+| 补救迁移 | v38 修正已 stamp 但仍为 512 的列；与 v37 一致保留所有行和非向量列，仅清空无法等价转换的旧向量 |
+| 存量风险 | 迁移前生产 6 张向量表均 0 行，因此无有效向量丢失 |
+| 测试 | 真 PG 验证 512→1024、行保留、embedding 置空、v37/v38 幂等；`VECTOR_DIM` 优先/非法 fail-fast 单测；根套件 `1458 passed / 45 skipped`；包级 `944 passed / 2 skipped`；agent-server `338 passed`；前端 lint/typecheck 通过 |
+| CI/HA | `d057048d` 对应 CI #49203335631 与 HA #49203335615 均 success |
+| 生产发布 | v37 首次部署 `266aed67`；根因修复与 v38 部署 `d057048d`；`deploy_once` DONE，三节点分发成功 |
+| 生产验收 | Pod Running 1/1；GIT_REV `d057048d`；schema_version 38；6 张表 embedding 全为 1024 |
+| 写入回读 | 唯一标记问题触发 `/query` 200，SSE 无 error；`memories` 从 0 行变 1 行；无 `expected 512 dimensions` 或 `typed 退化写入失败` 日志 |
+| 回滚边界 | base tag `agent-platform:base-266aed67` 与 `agent-platform:base-0e982a1e` 保留；v38 down 会回到 512 并清空向量，仅保留行 |
+
+结论：Embedding 1024 口径已从配置、迁移、启动顺序、存量库和实际写入回归五层收口；生产长期记忆写入已恢复。
