@@ -520,3 +520,51 @@ async def test_v11_upgrade_from_legacy_execution_shape(scratch_pool):
         assert (await row.fetchone())[0] == 1
 
         await conn.execute(sql)  # 幂等重跑（全部 IF NOT EXISTS）
+
+
+async def test_v37_embedding_dimension_upgrade(scratch_pool):
+    """v37：存量 512 维列统一到 1024；行保留、旧向量清空、重复执行幂等。"""
+    from agent_runtime.db import ensure_schema
+    from agent_runtime.migrations.base import discover
+
+    await ensure_schema(scratch_pool)
+    table_names = (
+        "chunks", "memories", "semantic_cache",
+        "sql_ddl", "sql_docs", "sql_examples",
+    )
+    async with scratch_pool.connection() as conn:
+        for table in table_names:
+            await conn.execute(
+                f"ALTER TABLE public.{table} ALTER COLUMN embedding TYPE vector(512) USING NULL::vector"
+            )
+        await conn.execute(
+            "INSERT INTO memories (tenant_id, content, embedding) VALUES (%s,%s,%s::vector)",
+            ("migration-test", "v37-dimension-marker", [0.0] * 512),
+        )
+
+    v37 = next(m for m in discover() if m.version == 37)
+    sql = v37.read_up().replace("{{vector_dim}}", "1024")
+    async with scratch_pool.connection() as conn:
+        await conn.execute(sql)
+        await conn.execute(sql)  # 幂等
+
+        for table in table_names:
+            row = await (await conn.execute(
+                """
+                SELECT a.atttypmod
+                FROM pg_attribute a
+                JOIN pg_class c ON c.oid = a.attrelid
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname='public' AND c.relname=%s AND a.attname='embedding'
+                """,
+                (table,),
+            )).fetchone()
+            assert row is not None and row[0] == 1024, (table, row)
+
+        row = await (await conn.execute(
+            "SELECT content, embedding FROM memories WHERE content=%s",
+            ("v37-dimension-marker",),
+        )).fetchone()
+        assert row is not None
+        assert row[0] == "v37-dimension-marker"
+        assert row[1] is None
