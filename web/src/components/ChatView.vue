@@ -13,6 +13,7 @@ import ChatStream from './ChatStream.vue'
 import { useConversationsStore } from '../stores/conversations.ts'
 import { useSessionStore } from '../stores/session.ts'
 import { listKnowledgeBases, type KbKnowledgeBase } from '../api/kb.ts'
+import { describeError } from '../api/errors.ts'
 import { confirmDestructive } from '../utils/confirm.ts'
 
 /** 会话删除二次确认（不可逆）：取消不删，确认才调 removeSession。 */
@@ -51,6 +52,24 @@ const fileUploadError = ref('')
 const submittedQuestion = ref('')
 const currentAttachments = ref<ChatAttachment[]>([])
 const imageUploadError = ref('')
+
+/**
+ * 服务端错误信封 → 上屏文案。复用 api/errors.ts 的唯一解析点，不在这里另造第二份码表；
+ * 只把稳定错误码拼到文案前，让 415 能直接区分类型/魔数/解码/预算问题。
+ */
+async function describeUploadError(resp: Response): Promise<string> {
+  let code = ''
+  try {
+    const body: unknown = await resp.clone().json()
+    if (body !== null && typeof body === 'object') {
+      const candidate = (body as Record<string, unknown>).code
+      if (typeof candidate === 'string' && candidate !== '') code = candidate
+    }
+  } catch { /* 非 JSON 信封交由 describeError 兜底 */ }
+  const text = await describeError(resp)
+  return code === '' ? text : `${code}：${text}`
+}
+
 const IMAGE_MIME_TO_EXT: Record<string, string> = {
   'image/png': '.png',
   'image/jpeg': '.jpg',
@@ -126,7 +145,7 @@ async function uploadImageFile(file: File): Promise<void> {
   try {
     const resp = await fetch('/chat/upload-image', { method: 'POST', headers, body: form })
     if (!resp.ok) {
-      imageUploadError.value = `上传失败（HTTP ${resp.status}）`
+      imageUploadError.value = await describeUploadError(resp)
       return
     }
     const data = await resp.json() as { image_ref?: string }
@@ -187,7 +206,7 @@ async function uploadChatFile(file: File): Promise<void> {
   try {
     const resp = await fetch('/chat/upload-file', { method: 'POST', headers, body: form })
     if (!resp.ok) {
-      fileUploadError.value = `上传失败（HTTP ${resp.status}）`
+      fileUploadError.value = await describeUploadError(resp)
       return
     }
     const data = await resp.json() as { file_ref?: string; name?: string; mime?: string }
