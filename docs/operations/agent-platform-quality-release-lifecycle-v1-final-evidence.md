@@ -470,3 +470,24 @@ H-11 后不再有已知 P0～P3 证据写入旁路。P0～P3 正式收官。
 | 回滚点 | 构建机 checkout 保留 `rollback-33e72dc7` 分支；base 镜像 tag `agent-platform:base-33e72dc7` |
 
 结论：目标 rev 已完成真实环境增量发布并通过现网验收；实际 replay 为 0 PASS 空集通过。replay CLI 鉴权修复需随最终提交再次同步生产。
+
+## 29. 2026-12-14 标准生产 E2E smoke
+
+| 项 | 结果 |
+|---|---|
+| 数据边界 | 独立 smoke 身份 `e2e-smoke-20261214`；会话标题、workspace、问题、文件名均带同标记；不复用真实用户身份或会话 |
+| 首轮 fixture 问题 | 8×8 PNG 低于 Qwen3 VL 最小 28 像素，图片两轮返回 INTERNAL_ERROR；判定为 smoke fixture 不合格，不是平台 bug；改为 64×64 后重跑 |
+| 硬判据 | 任何 SSE `error` 事件或 task 终态非 completed 均计失败；不只看 HTTP 200 / done |
+| 鉴权 | 未登录 `/query` 401；smoke JWT `/auth/me` 回读 user_id / role 正确 |
+| 会话 | 独立 session 创建 201；`GET /sessions` 可见 smoke 会话 |
+| 附件上传 | PNG 图片、txt、pdf 均上传 200 并返回 ref |
+| Query | 文本、图片 data URI、图片 ref、txt+pdf 附件、缓存命中五类 query 均 200；无 `error` 事件 |
+| 缓存 | 重复同一问题命中 `cache_hit` + `done`，耗时 0.33s |
+| 任务过程 | 5 个 query trace 全部有 task observability；task_status 全为 `completed` |
+| 历史 | `/history?session_id=...` 200，有对话记录回读 |
+| 治理端点 | release-gates / scorecards / trends / environments compare 均 200；stored gate 为空，replay 跳过 |
+| 汇总 | `SUMMARY {"marker":"e2e-smoke-20261214","failures":[],"checks":27}`，rc=0 |
+| 数据留存 | smoke 数据保留在独立身份下，带标记，可识别、不污染真实用户；`DELETE /sessions` 只删目录行且会破坏证据，因此未清理 |
+| 既有 warning | Langfuse media upload 未配置 bucket、longterm typed 退化写失败均为 best-effort warning；不阻断问答且未计入通过项 |
+
+结论：标准生产 E2E smoke 通过；此前未做的“生产真实写入链路端到端验收”已补齐。未修改业务代码，未重新部署。
