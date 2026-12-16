@@ -527,3 +527,18 @@ H-11 后不再有已知 P0～P3 证据写入旁路。P0～P3 正式收官。
 | 历史 warning | 日志中曾有旧 valkey 超时与 PG advisory lock 报错，均在故障时段；恢复后最近 1 小时未复现 |
 
 结论：底层 I/O 恢复后，生产控制面、业务入口、数据库 schema、1024 维向量与关键 API 均已恢复；本轮未修改代码、未重新部署，仅完成基础设施恢复验收。
+
+## 32. 2026-12-16 收尾：数学公式渲染、GC advisory lock 与 Pod 清理
+
+| 项 | 结果 |
+|---|---|
+| 数学公式渲染 | `d6f95e00` 上线：行内 `\(...\)` 与块级 `\[...\]` 结构化渲染，零 KaTeX / 零 v-html；生产 JS `index-B5GOUi6y.js`、CSS `index-BdLN_swo.css` 均 200 |
+| GC advisory lock 第一轮 | `ea8f7623` 将 SQL 改为 `%s::bigint`，消除 `numeric does not exist`，但暴露 lock key 越界 |
+| GC advisory lock 根因 | `lock_key=0x636861745F75706C6F` 为 9 字节，超过 PostgreSQL signed bigint；改为 8 字节 `0x636861745F75706C`（`"chat_upl"`） |
+| GC advisory lock 最终 | `775de150` 上线；生产源码确认 SQL 为 `pg_try_advisory_xact_lock(%s::bigint)`、key 合法；近 15 分钟日志无 `UndefinedFunction` / `NumericValueOutOfRange` / `chat upload TTL cleanup failed` |
+| 测试 | 新增 lock SQL 与 key 范围静态回归；根套件 `1460 passed / 45 skipped`；包级 `944 passed / 2 skipped`；agent-server `338 passed`；前端 lint/typecheck/Markdown/SSE/UI/token 门禁全绿 |
+| CI | `ea8f7623` CI #49746357867 success；`775de150` CI #49750924118 success |
+| 历史异常 Pod | 清理 8 个 Failed/Succeeded/Unknown Pod，均为 ReplicaSet 持有的旧副本；当前 `agent-platform` namespace 只剩 Running 副本 |
+| 当前生产 | revision `775de15029b57d678015c8abf7d8492ebdccfd3e`；三节点 Ready；agent-platform Running 1/1；`/health` 200、`/ui/` 200 |
+
+结论：本轮列出的可工程处理事项已收口。剩余为已知架构边界（strict generation fencing）、可观测性配置（Langfuse media bucket）和条件性验收（真实 stored PASS replay）。
