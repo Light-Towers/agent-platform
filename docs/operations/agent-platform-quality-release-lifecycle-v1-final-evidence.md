@@ -509,3 +509,21 @@ H-11 后不再有已知 P0～P3 证据写入旁路。P0～P3 正式收官。
 | 回滚边界 | base tag `agent-platform:base-266aed67` 与 `agent-platform:base-0e982a1e` 保留；v38 down 会回到 512 并清空向量，仅保留行 |
 
 结论：Embedding 1024 口径已从配置、迁移、启动顺序、存量库和实际写入回归五层收口；生产长期记忆写入已恢复。
+
+## 31. 2026-12-15/16 底层 I/O 故障与生产恢复
+
+| 项 | 结果 |
+|---|---|
+| 故障表现 | 生产 Kubernetes API 不可用、三节点 NodePort `/health` 000、agent-platform Pod Exited、etcd request timed out |
+| 直接现象 | containerd CRI 反复 `container is already in removing state` / `container name is reserved`，static pod 多次 Created/Exited；应用代码与部署 revision 未变 |
+| 根因证据 | 三台 VM 的 `jbd2/vda2-*` 同时 D 状态 / `wait_on_buffer`；`/proc/pressure/io` avg10 约 69%–89%，memory pressure 0；4KB fsync 5–9 秒或超时；etcd WAL fsync 1–8 秒；guest kernel 未见明确 I/O error，因此精确物理层需宿主机侧确认 |
+| 处置边界 | 未继续强删 containerd metadata、未 fsck 挂载盘、未改业务代码；问题判定为 VM 可见块设备写盘阻塞，最终物理根因需基础设施侧确认 |
+| I/O 恢复 | 2026-12-16 10:01 CST 三节点 D 状态清零；I/O pressure avg10 降到 0%–3%；4KB fsync 降到 1.6–122ms |
+| K8s 恢复 | 控制面 6443 恢复监听；etcd health true；三节点 Ready；agent-platform Pod Running 1/1 |
+| 业务入口 | 三节点 NodePort `/health` 均 200；Pod 内 `/health` 200、`/ui/` 200、当前 JS asset 200 |
+| revision | Pod 内 GIT_REV 仍为 `cb074019230e640c1af14e5842d66f8d92ff6f62` |
+| 数据 | schema_version 38；6 张 pgvector 表均为 1024 维 |
+| Smoke | 独立标记会话创建 201；唯一 `/query` 200；事件 `route/status/evidence/answer/done`；quality 四个端点均 200；最近 1 小时无新 ERROR |
+| 历史 warning | 日志中曾有旧 valkey 超时与 PG advisory lock 报错，均在故障时段；恢复后最近 1 小时未复现 |
+
+结论：底层 I/O 恢复后，生产控制面、业务入口、数据库 schema、1024 维向量与关键 API 均已恢复；本轮未修改代码、未重新部署，仅完成基础设施恢复验收。
