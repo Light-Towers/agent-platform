@@ -555,3 +555,18 @@ H-11 后不再有已知 P0～P3 证据写入旁路。P0～P3 正式收官。
 | 与生产关系 | `52bb5641` 仅证据文档，生产 runtime 为 `775de150`；两者后端代码一致，HA 覆盖当前后端契约 |
 
 结论：当前 HEAD 的 HA 证据已补齐。剩余事项均为非阻断边界项：strict generation fencing 需单独立项，Langfuse media bucket 需对象存储配置，真实 stored PASS replay 需等待生产产生 PASS Gate。
+
+## 34. 2026-12-16 Langfuse media bucket 配置修复
+
+| 项 | 结果 |
+|---|---|
+| 根因 | 生产 `lf-langfuse:4` / `lf-langfuse-worker:4` 使用已不匹配的 `LANGFUSE_MEDIA_UPLOAD_*`；Langfuse v4 官方口径为 `LANGFUSE_S3_MEDIA_UPLOAD_*` |
+| 第二层问题 | 原 media endpoint 为 Docker 内网 `lf-minio:9000`，SDK/浏览器无法解析预签名 URL；改为宿主可达 endpoint |
+| 模板修复 | `deploy/observability/docker-compose.langfuse.yml` 改 7 个变量为 `LANGFUSE_S3_MEDIA_UPLOAD_*`；`lf-minio` 发布宿主 `19000:9000`；endpoint 由 env 注入，仓库只保留占位符 |
+| 配置示例 | `langfuse.env.example` 增 `LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT=http://<实例 IP>:19000` |
+| 运行态 | 241 上同名 compose 与 env 文件已同步；只重建 `lf-minio`、`lf-langfuse`、`lf-langfuse-worker`，DB/ClickHouse/Valkey 未重建 |
+| 运行验证 | 旧 env 名消失；7 个 `LANGFUSE_S3_MEDIA_UPLOAD_*` 存在；MinIO S3 health 200；Langfuse UI 200 |
+| 功能验证 | SDK 5.3.0 用 `LangfuseMedia` 发带标记附件 trace 成功；MinIO `langfuse` bucket 出现 `media/` 前缀；无图片对照 trace 也正常 |
+| 回归 | 新增 `tests/test_langfuse_media_env_template.py` 锁定变量前缀、外部 endpoint 占位和 19000 端口；ruff / pytest / 架构 / 公开镜像门禁通过 |
+
+结论：Langfuse media bucket 已从“有 MinIO 但配置未识别”修到“带标记附件真实落入 `media/` 前缀”。本轮不改应用代码、不重建 agent-platform 镜像。
