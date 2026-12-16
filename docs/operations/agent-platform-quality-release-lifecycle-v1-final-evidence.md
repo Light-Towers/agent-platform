@@ -542,3 +542,16 @@ H-11 后不再有已知 P0～P3 证据写入旁路。P0～P3 正式收官。
 | 当前生产 | revision `775de15029b57d678015c8abf7d8492ebdccfd3e`；三节点 Ready；agent-platform Running 1/1；`/health` 200、`/ui/` 200 |
 
 结论：本轮列出的可工程处理事项已收口。剩余为已知架构边界（strict generation fencing）、可观测性配置（Langfuse media bucket）和条件性验收（真实 stored PASS replay）。
+
+## 33. 2026-12-16 当前 HEAD 的 HA 证据补齐
+
+| 项 | 结果 |
+|---|---|
+| 触发方式 | `workflow_dispatch` 手工触发 `agent-platform-ha`，绑定当前分支 HEAD `52bb5641879e8549af95bfb8063c27695dcb93ed` |
+| HA run | `49768270298`，success |
+| 真实 PostgreSQL | `tests/ha -m requires_pg` 通过 |
+| Federation DSN | `applications/agent_federation/tests/test_db_integration.py` 通过 |
+| 双进程接管 | `scripts/ha_real_kill_verify.py` real PG kill -9 接管通过 |
+| 与生产关系 | `52bb5641` 仅证据文档，生产 runtime 为 `775de150`；两者后端代码一致，HA 覆盖当前后端契约 |
+
+结论：当前 HEAD 的 HA 证据已补齐。剩余事项均为非阻断边界项：strict generation fencing 需单独立项，Langfuse media bucket 需对象存储配置，真实 stored PASS replay 需等待生产产生 PASS Gate。
