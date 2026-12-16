@@ -272,7 +272,7 @@ async def _chat_upload_gc_loop(stop: asyncio.Event) -> None:
     """
     from agent_server import chat_files, chat_images
 
-    lock_key = 0x636861745F75706C6F  # "chat_up..."
+    lock_key = 0x636861745F75706C  # "chat_upl"：8 字节，落在 PostgreSQL bigint 范围内
     while not stop.is_set():
         try:
             pool = get_pool()

@@ -20,13 +20,13 @@ LINE 1: SELECT pg_try_advisory_xact_lock($1)
 
 ## 方案
 
-最小修复：
+最小修复分两步：
 
 ```sql
 SELECT pg_try_advisory_xact_lock(%s::bigint)
 ```
 
-补静态回归，锁定 SQL 中显式 `::bigint`，避免再次回退到无类型绑定。
+并把 9 字节 lock key `0x636861745F75706C6F` 改为 8 字节 `0x636861745F75706C`（`"chat_upl"`），使其落在 PostgreSQL signed bigint 范围内。补静态回归，锁定 SQL 显式 `::bigint` 与 key 范围，避免再次出现类型错误或越界。
 
 ## 验收
 
