@@ -280,7 +280,7 @@ async def _chat_upload_gc_loop(stop: asyncio.Event) -> None:
                 raise RuntimeError("chat upload TTL cleanup: database pool unavailable")
             async with pool.connection() as conn:
                 cur = await conn.execute(
-                    "SELECT pg_try_advisory_xact_lock(%s)", (lock_key,)
+                    "SELECT pg_try_advisory_xact_lock(%s::bigint)", (lock_key,)
                 )
                 row = await cur.fetchone()
                 if not (row and row[0]):
