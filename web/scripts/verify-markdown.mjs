@@ -107,6 +107,21 @@ ok(latex.filter((b) => b.kind === 'code').length === 1, 'F11 $$…$$ 解析成�
 const xss3 = parseInline('<img src=x onerror=alert(1)> **粗**', true)
 ok(xss3.some((t) => t.kind === 'text' && t.text.includes('<img')), 'F12 extended 下 XSS 串仍按文本（无 v-html）')
 
+console.log('§I 数学公式轻量渲染（聊天气泡，不引 KaTeX）')
+const mathInline = parseInline('若 \\(x+y+2xy=18\\)，求 \\(x+y\\)。')
+ok(mathInline.filter((t) => t.kind === 'math').length === 2, 'I1 行内 \\(...\\) 解析为 math token')
+ok(!mathInline.some((t) => t.text.includes('\\(')), 'I2 行内定界符不原样上屏')
+ok(mathInline.find((t) => t.kind === 'math')?.text === 'x+y+2xy=18', 'I3 行内公式文本干净')
+const mathSrc = '推导：\n\\[\n(2x+1)(2y+1)=37\n\\]\n所以 \\(x+y=18\\)。'
+const mathBlocks = parseMarkdown(mathSrc)
+const mathBlock = mathBlocks.find((b) => b.kind === 'math')
+ok(!!mathBlock && mathBlock.lines.join('') === '(2x+1)(2y+1)=37', 'I4 块级 \\[…\\] 合并为一个 math block')
+ok(!mathBlocks.some((b) => b.kind === 'paragraph' && b.lines.some((l) => l.some((t) => t.text.includes('\\[')))), 'I5 块级定界符不原样上屏')
+const quad = parseInline('\\(2x+1,\\quad 2y+1=37\\)')
+ok(quad.some((t) => t.kind === 'math' && !t.text.includes('\\quad')), 'I6 \\quad 被归一为空格')
+const mathXss = parseInline('\\(<img src=x onerror=alert(1)>\\)')
+ok(mathXss.some((t) => t.kind === 'math' && t.text.includes('<img')), 'I7 公式串仍走文本插值，不当 HTML')
+
 console.log('§G 标题显示单一归一化（kbText.ts，治本）')
 ok(stripHeadingMarks('## 本章大纲') === '本章大纲', 'G1 剥 ## 标题标记')
 ok(stripHeadingMarks('# 第 3 讲') === '第 3 讲', 'G2 剥 # 标题标记')
