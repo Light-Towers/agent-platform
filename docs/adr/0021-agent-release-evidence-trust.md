@@ -1,8 +1,9 @@
 # ADR-0021: Agent Release 证据可信等级与 Dataset Coverage 权威来源
 
-- Status: **Proposed**（未批准；属于 v4.2 决策）
+- Status: **Proposed**（未批准；属于 v4.3 决策）
 - Date: 2026-12-17
-- Related: `docs/plans/plan-agent-release-assurance-2026-12-17.md`（v4.2）、ADR-0019/0020/0022、ADR-0018（评测基础设施）、P1/P2 Spec
+- Related: `docs/plans/plan-agent-release-assurance-2026-12-17.md`（v4.3）、ADR-0019/0020/0022、ADR-0018（评测基础设施）、P1/P2 Spec
+- v4.3 修订：Manifest 字段 PRESENT/NOT_APPLICABLE/UNKNOWN 三态；Dataset Case 集合级核验；Dataset Version ↔ Manifest Hash 不可变绑定。
 
 ## Context
 
@@ -31,7 +32,17 @@
 
 归 **BehaviorManifest**（非 ArtifactIdentity）：Prompt Version、Model / Parameters、RAG 配置 / 知识库快照、Skill Version、Tool 配置及权限。
 
-不变量：**BehaviorManifest 不完整（PARTIAL / UNVERIFIABLE）时，可以执行探索性评测，但不能把结果当作完整行为身份下的正式发布证据。** 必须记录实际生效值（非期望值），密钥不参与 hash，不可观测配置显式标记；`manifest_status ∈ COMPLETE / PARTIAL / UNVERIFIABLE`。当前 `_SETTINGS_WHITELIST`（`orchestrator.py:53-62`）仅 7 项，不是完整行为身份。
+不变量：**BehaviorManifest 不完整（PARTIAL / UNVERIFIABLE）时，可以执行探索性评测，但不能把结果当作完整行为身份下的正式发布证据。** `manifest_status ∈ COMPLETE / PARTIAL / UNVERIFIABLE`。当前 `_SETTINGS_WHITELIST`（`orchestrator.py:53-62`）仅 7 项，不是完整行为身份。
+
+**字段级三态（v4.3）**——避免无 RAG/Skill 的 Agent 被迫填字段导致 Manifest 误判 PARTIAL：
+
+| 字段状态 | 含义 | 对完整性影响 |
+|---|---|---|
+| PRESENT | 实际生效值可观测 | 完整 |
+| NOT_APPLICABLE | 明确不适用，且有可验证依据（如 Agent 未启用 RAG） | 完整 |
+| UNKNOWN | 应当存在但无法确认 | 不完整 → PARTIAL/UNVERIFIABLE |
+
+必须采集**实际生效值**而非配置中心期望值（例：配置要求模型 A，运行时因回退实际用 B，正式证据记录 B）；密钥不参与 hash 也不进快照。
 
 ### Dataset Coverage 权威来源
 
@@ -45,11 +56,18 @@
   "expected_case_count": 1200,
   "executed_case_count": 1200,
   "missing_case_count": 0,
-  "skipped_case_count": 0
+  "skipped_case_count": 0,
+  "expected_case_ids_hash": "sha256:...",
+  "executed_case_ids_hash": "sha256:...",
+  "missing_case_ids_hash": "sha256:..."
 }
 ```
 
-关键不是标签，而是能验证：应执行哪些 Case、实际执行哪些、有无遗漏/跳过、结果是否对应 Manifest。仅写 FULL 不能证明跑完整集。
+关键不是标签，而是能验证：应执行哪些 Case、实际执行哪些、有无遗漏/跳过、结果是否对应 Manifest。仅写 FULL、或仅比较数量都不能证明跑完整集（Expected `A B C D` vs Executed `A B C E` 数量相等却漏了 D）。
+
+**集合级核验（v4.3）**：保存可验证的 Case ID 集合及其 Merkle Root；判定条件至少为 `Expected Case Set == Executed Case Set`、`Missing Case Set == Empty`、`Skipped Case Set == Empty`、`All required execution results complete`；重复执行的 Case 不得计入有效覆盖数量。
+
+**不可变绑定（v4.3）**：`Dataset Version → Immutable Manifest → Manifest Hash → Case Set`。同一 Dataset Version 不能重新绑定到另一个 Manifest Hash；内容变更必须创建新 Dataset Version。`golden.v2` 这类名称本身不保证不可变，必须由 hash + 版本 registry 约束（D2）。
 
 ### 事实修正声明
 
@@ -64,7 +82,7 @@
 
 ## Consequences
 
-- D1 实现 Manifest 契约/hash/Full-Sample 判定/实际执行 Case 集合核验；D2 才实现 Git-backed Dataset Version 与历史恢复（依赖顺序见 Plan v4.2 §7）。
+- D1 实现 Manifest 契约/hash/Full-Sample 判定/实际执行 Case 集合核验；D2 才实现 Git-backed Dataset Version 与历史恢复（依赖顺序见 Plan v4.3 §5）。
 - 在 D2 验收前，不得宣称历史 Full Dataset 证据具备完整可复现性；只能承诺当前版本完整评测。
 - 后续接 CI/CD Attestation 时新增独立证据类型，不改现有 required_evidence_types（P2 冻结区）。
 

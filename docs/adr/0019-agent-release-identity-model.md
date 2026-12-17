@@ -1,8 +1,9 @@
 # ADR-0019: Agent Release 身份模型——Candidate / Attempt / Gate / Release / Promotion
 
-- Status: **Proposed**（未批准；属于 `feat/agent-release-assurance-2026-12-17` v4.2 决策，批准前不得按 Accepted 引用）
+- Status: **Proposed**（未批准；属于 `feat/agent-release-assurance-2026-12-17` v4.3 决策，批准前不得按 Accepted 引用）
 - Date: 2026-12-17
-- Related: `docs/plans/plan-agent-release-assurance-2026-12-17.md`（v4.2）、ADR-0020/0021/0022、P2/P3 Spec
+- Related: `docs/plans/plan-agent-release-assurance-2026-12-17.md`（v4.3）、ADR-0020/0021/0022、P2/P3 Spec
+- v4.3 修订：拆分三类 ConfigVersion；明确跨环境新 Gate 的证据复用边界；定义 Attempt ID / Run 关系 / 重试与重建规则。
 
 ## Context
 
@@ -20,9 +21,9 @@
 
 | 对象 | 身份 | 性质 |
 |---|---|---|
-| ArtifactIdentity | `GitRev + ImageDigest + ConfigVersion` | 不可变制品身份 |
+| ArtifactIdentity | `GitRev + ImageDigest + ArtifactConfigVersion` | 不可变制品身份；`ArtifactConfigVersion` = 镜像内构建/制品配置版本 |
 | Release Candidate | `ArtifactIdentity + Profile` | 产品层候选版本身份；**不含 Environment、不含评测结果、不含 BehaviorIdentity** |
-| Attempt | `Run + Baseline + DatasetVersion + BehaviorManifest + Evaluator + Policy` | 对该候选的一次具体验证；含行为配置，不含 Environment 作为身份（环境依赖作为验证记录） |
+| Attempt | 独立 `attempt_id`；归集 `Run[] + Baseline + DatasetVersion + BehaviorManifest + Evaluator + Policy` | 对该候选的一次具体验证；见下方"Attempt 身份与生命周期" |
 | Gate fingerprint | 服务端 `_candidate_fingerprint()` 结果 | 某次环境下的**验证证据身份**，含 environment/deployment_id/config/policy 等 |
 | Release Decision | `Gate + Approval + Release` | 基于某次验证的发布决策 |
 | Promotion | `environment + candidate_id + release_id + approval_id + promoted_at + previous_release_id` | 环境指向关系记录，不是新候选 |
@@ -35,10 +36,47 @@
 4. **同一 Candidate、同一环境、同一证据身份** → 幂等复用原 Gate；**同一 Candidate、不同环境** → 新 `release_id` + 新 Gate + 新 Approval；**Candidate 制品或评测证据变化** → 新证据身份，不得复用旧 Gate；**不同环境部署配置变化** → 重新验证环境相关证据。
 5. Candidate 身份不含 Environment，但环境差异可能改变实际行为：只有制品、行为配置、评测范围及目标环境策略满足复用条件时才能复用原证据，否则新环境重新评测形成新 Attempt。
 
+### 三类 ConfigVersion 拆分（v4.3）
+
+| 配置类型 | 归属 | 变化影响 |
+|---|---|---|
+| 镜像内构建配置 / 制品配置版本（`ArtifactConfigVersion`） | ArtifactIdentity | 新 Candidate |
+| Prompt / Model / Parameters / RAG / Skill / Tool 等行为配置版本 | BehaviorManifest | 新 Attempt |
+| 目标环境部署配置（`service_config_version`，参与 `deployment_provenance()`） | Deployment Evidence | 新环境证据验证，不改 Candidate/Attempt 身份 |
+
+代码事实：Gate 请求体 `service_config_version`（`release_gate_router.py:82`）是**部署环境服务配置**，不是制品配置；不得与 ArtifactIdentity 的配置版本混为一谈。若 Prompt/Skill 已打包进 Docker Image，其变化已反映在 ImageDigest 中，不再单独构成身份冲突——以 ImageDigest 为准，BehaviorManifest 记录实际生效值用于行为归因。
+
+### 跨环境新 Gate 与证据复用（v4.3）
+
+- 新环境**必须**创建新 Release、Gate、Approval；Candidate 可保持不变。
+- 原 Attempt 的**行为评测证据在满足复用条件时可被新 Gate 引用**（不是必须重跑全部评测）。
+- **环境相关的 Deployment Evidence 必须针对新环境重新核验**，不得继承旧环境结论。
+- 若目标环境运行配置影响 Agent 实际行为（不同模型服务/知识库/权限工具/策略），必须新建 Attempt，不能仅复用旧评测结果。
+
+```text
+Candidate A
+  ├── Attempt 1
+  │    └── staging Gate → Release（staging 环境证据）
+  └── production Gate → Release
+       ├── 可引用 Attempt 1 的行为评测证据（满足复用条件时）
+       └── 必须有 production 环境证据（不可继承 staging）
+```
+
+### Attempt 身份与生命周期（v4.3）
+
+**定义**：一次具有确定输入配置与验证范围的评测尝试，是 Run / Baseline / Dataset / BehaviorManifest / Evaluator / Policy 等证据的逻辑归集单元。
+
+- `attempt_id` 是独立逻辑身份（规范化算法与版本在 D0.2 定稿，类似 Candidate ID）。
+- Run 是 Attempt 的**执行记录**；一个 Attempt 可含多次 Run（重试 / 分片），Run 不覆盖原始执行证据。
+- Candidate Run / Baseline Run / Compare Result 是 Attempt 归集的**证据**，不是三个独立 Attempt。
+- 改变 Dataset / Baseline / Policy / BehaviorManifest 等关键输入 → 新 Attempt；同一组关键输入重复执行（重试）→ 原 Attempt 下的新 Run。
+- 失败重跑保留原 Run 证据；Attempt 的"当前有效 Run"与历史 Run 分离（类似 Approval 的当前引用思路，见 ADR-0020）。
+
 ### 边界澄清
 
-- ArtifactIdentity 只覆盖"应用代码 + 容器镜像 + 配置版本"这类制品身份；Prompt / Skill / Model / RAG / Tool 归属 BehaviorManifest（见 ADR-0021）。
+- ArtifactIdentity 只覆盖"应用代码 + 容器镜像 + 制品配置版本"；Prompt / Skill / Model / RAG / Tool 归属 BehaviorManifest（见 ADR-0021）；环境部署配置归属 Deployment Evidence。
 - Candidate 是**产品聚合视图**，不新建"候选表"；Gate fingerprint 与 Release 仍是领域实体字段，三个 ID 不合并。
+- Candidate 是产品身份，不是某次评测记录；Gate 是环境相关的决策证据，不是 Candidate 本身。
 
 ## Alternatives
 
@@ -63,9 +101,11 @@
 
 - 同 Candidate 同环境重复 evaluate → 复用原 Gate，无新记录。
 - 同 Candidate 换 environment → 返回 409 若复用 release_id；编排层生成新 release_id 后成功建 Gate/Release。
-- Profile 变化 → 新 Candidate；Prompt/Skill/Model 变化 → 同 Candidate 新 Attempt。
-- Candidate ID 算法与 hash 版本冻结后，同输入稳定、跨租户隔离。
+- Profile 变化 → 新 Candidate；Prompt/Skill/Model 变化 → 同 Candidate 新 Attempt；`service_config_version` 变化 → 环境证据重新核验，不改 Candidate/Attempt。
+- 同 Candidate 跨环境：新 Gate 可引用 Attempt 1 行为证据；production 环境证据独立存在且不可继承 staging；目标环境影响行为时新建 Attempt。
+- 同关键输入重复执行 → 原 Attempt 下新 Run，原 Run 证据保留；改 Dataset/Baseline/Policy/BehaviorManifest → 新 Attempt。
+- Candidate ID / Attempt ID 算法与 hash 版本冻结后，同输入稳定、跨租户隔离。
 
 ## Related Documents
 
-- Plan v4.2 §2/§4；ADR-0020（审批独立性）、ADR-0021（证据与数据覆盖）、ADR-0022（发布资格边界）。
+- Plan v4.3 §2/§4；ADR-0020（审批独立性）、ADR-0021（证据与数据覆盖）、ADR-0022（发布资格边界）。
