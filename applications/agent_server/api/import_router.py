@@ -9,6 +9,9 @@ workspace_id 保留为归属维，写入前经 resolve_workspace 按调用方租
 同一份实现，不复制第二遍（解析口径漂移 = 两路上传行为分叉）。
 """
 
+import io
+import zipfile
+
 from agent_runtime.db import get_pool
 from agent_runtime.workspace_registry import resolve_workspace, server_tenant_id
 from fastapi import APIRouter, Depends, HTTPException, UploadFile
@@ -24,6 +27,39 @@ router = APIRouter()
 
 _TEXT_SUFFIXES = {".md", ".markdown", ".txt"}
 
+# DOCX 是 ZIP：20MB 压缩文件仍可能解压成超大 XML。上传校验与文本抽取共用这些上限。
+_MAX_DOCX_ENTRIES = 1000
+_MAX_DOCX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024
+_MAX_DOCX_ENTRY_BYTES = 10 * 1024 * 1024
+_MAX_DOCX_COMPRESSION_RATIO = 200
+
+
+def validate_docx_bytes(raw: bytes) -> None:
+    """校验 DOCX 的 zip 结构和解压规模；不合法抛 ValueError。"""
+    if not raw.startswith(b"PK\x03\x04"):
+        raise ValueError("DOCX 缺少 ZIP 文件头")
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            infos = archive.infolist()
+            if len(infos) > _MAX_DOCX_ENTRIES:
+                raise ValueError("DOCX 文件数量超过上限")
+            names = {info.filename for info in infos}
+            if "word/document.xml" not in names:
+                raise ValueError("DOCX 缺少 word/document.xml")
+            total = 0
+            for info in infos:
+                size = int(info.file_size or 0)
+                compressed = int(info.compress_size or 0)
+                if size > _MAX_DOCX_ENTRY_BYTES:
+                    raise ValueError("DOCX 单文件解压大小超过上限")
+                total += size
+                if total > _MAX_DOCX_UNCOMPRESSED_BYTES:
+                    raise ValueError("DOCX 解压总大小超过上限")
+                if compressed > 0 and size > 1024 * 1024 and size / compressed > _MAX_DOCX_COMPRESSION_RATIO:
+                    raise ValueError("DOCX 压缩比异常")
+    except zipfile.BadZipFile as exc:
+        raise ValueError("DOCX ZIP 结构损坏") from exc
+
 
 def _extract_pdf(raw: bytes) -> str:
     try:
@@ -38,8 +74,23 @@ def _extract_pdf(raw: bytes) -> str:
     return "\n\n".join((page.extract_text() or "") for page in reader.pages)
 
 
+def _extract_docx(raw: bytes) -> str:
+    """docx → 文本：段落 + 表格单元格。空文件/无文本返回空串。"""
+    validate_docx_bytes(raw)
+    from docx import Document
+
+    document = Document(io.BytesIO(raw))
+    parts = [p.text for p in document.paragraphs if p.text and p.text.strip()]
+    for table in document.tables:
+        for row in table.rows:
+            cells = [c.text.strip() for c in row.cells if c.text and c.text.strip()]
+            if cells:
+                parts.append(" | ".join(cells))
+    return "\n".join(parts)
+
+
 def extract_text(filename: str, raw: bytes) -> str:
-    """按后缀抽取文本：.md/.markdown/.txt 直接解码，.pdf 用 pypdf。
+    """按后缀抽取文本：.md/.markdown/.txt 直接解码，.pdf 用 pypdf，.docx 用 python-docx。
 
     公共解析入口（/import 与 /kb/uploads 的 pgvector 本地分支共用）；
     不支持的后缀抛 ValueError，由调用方决定 HTTP 形状。
@@ -49,6 +100,8 @@ def extract_text(filename: str, raw: bytes) -> str:
         return raw.decode("utf-8", errors="replace")
     if suffix == ".pdf":
         return _extract_pdf(raw)
+    if suffix == ".docx":
+        return _extract_docx(raw)
     raise ValueError(f"不支持的文件类型: {suffix or '未知'}")
 
 

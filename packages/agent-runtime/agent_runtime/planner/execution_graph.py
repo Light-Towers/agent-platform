@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from collections.abc import AsyncIterator
@@ -23,6 +24,7 @@ from agent_core.resilience import ErrorClass, classify_exception
 from agent_runtime.effect_contract import FailureAction, decide_failure_action
 from agent_runtime.forensic import ForensicContext
 from agent_runtime.planner.durability import Checkpoint, FencedWriteError
+from agent_runtime.planner.execution_policy import CHECKPOINT_WRITE, guard_effect
 from agent_runtime.planner.protocol import ExecutionSuspended, Plan, StreamEvent
 from agent_runtime.trajectory.models import TrajectoryRecord
 
@@ -53,11 +55,25 @@ async def _persist_trajectory(
     """
     if exec_ctx is None:
         return
-    # V3-9: 执行级版本指纹
+    # V3-9: 执行级版本指纹（2026-12-04 补齐 provider/policy/Capability 版本映射）
     _model = getattr(runtime.llm, "model", None) if runtime.llm else None
+    registry = getattr(runtime, "registry", None)
+    list_capabilities = getattr(registry, "list", None)
+    capabilities = list_capabilities() if callable(list_capabilities) else []
+    capability_versions = {
+        capability.name: capability.version
+        for capability in capabilities
+        if getattr(capability, "version", None)
+    }
+    agent_metadata = getattr(agent_ctx, "metadata", None)
     forensic_ctx = ForensicContext(
         model=_model,
+        provider=getattr(runtime.llm, "provider", None),
         planner_version=plan.planner_name or None,
+        policy_version=(agent_metadata or {}).get("policy_version"),
+        external_inputs={
+            "capability_versions": json.dumps(capability_versions, sort_keys=True),
+        } if capability_versions else {},
     )
     # V3-3: 序列化 plan 时把 ExecutionGraph 转 dict（供 resume 重建）
     plan_dict = plan.model_dump()
@@ -79,6 +95,8 @@ async def _persist_trajectory(
     )
     store = runtime.trajectory_store
     if store is not None:
+        # P0-5：评测态下轨迹落库视为持久化写入，Fail Closed。
+        guard_effect(CHECKPOINT_WRITE)
         await store.save(record)
     runtime.last_trajectory = record
     for hook in runtime.post_execution_hooks:
@@ -401,6 +419,7 @@ async def _run_graph_in_place(
             except ExecutionSuspended as exc:
                 # V3-3: 执行挂起——保存 checkpoint（已完成节点，不含挂起节点）+ 产出 suspended 事件
                 if checkpoint_store is not None and execution_id is not None:
+                    guard_effect(CHECKPOINT_WRITE)
                     try:
                         await checkpoint_store.save(
                             Checkpoint(
@@ -465,6 +484,7 @@ async def _run_graph_in_place(
                     # 捕获并协作式中止，保持 single-active-owner，不降级覆盖新 owner 的
                     # checkpoint。
                     if checkpoint_store is not None and execution_id is not None:
+                        guard_effect(CHECKPOINT_WRITE)
                         try:
                             await checkpoint_store.save(
                                 Checkpoint(

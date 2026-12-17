@@ -14,6 +14,7 @@ from typing import Any
 
 from agent_core.guardrails.input_guard import guard_input
 from agent_runtime.planner.context_manager import render_snapshot_prompt
+from agent_runtime.planner.execution_policy import MEMORY_WRITE, guard_effect
 from agent_runtime.planner.protocol import (
     ExecutionContext,
     Plan,
@@ -111,6 +112,7 @@ def _plan_from_ctx(ctx: PlannerContext, **kw: Any) -> "Plan":
         last_snapshot=ctx.last_snapshot,
         intent=ctx.intent,
         rewritten_query=ctx.rewritten_query,
+        files=list(getattr(ctx, "files", []) or []),
     )
     base.update(kw)
     return Plan(**base)
@@ -143,6 +145,25 @@ class DeterministicPlanner(Planner):
             if guard["blocked"]:
                 return _plan_from_ctx(ctx, route="blocked", sub_query="", reason="被输入护栏拦截（injection）")
             question = guard["redacted_text"]
+
+        # 附件事实必须先于向量/启发式路由：LLM 只看到 route_query 文本，
+        # 旧实现会在带图提问里产出「当前未见图片附件」这种伪事实，而 _compose 实际用了图。
+        # 这里直接按用户上传事实给出可审计理由，正文证据仍由后续 RAG / 直接合成给出。
+        if ctx.images or getattr(ctx, "files", None):
+            bits: list[str] = []
+            if ctx.images:
+                bits.append(f"本轮附带 {len(ctx.images)} 张图片")
+            ctx_files = getattr(ctx, "files", None) or []
+            if ctx_files:
+                bits.append(f"本轮附带 {len(ctx_files)} 份文档")
+            route, reason = apply_kb_scope(
+                "direct", "；".join(bits) + "，作为模型输入参与作答", ctx.knowledge_id
+            )
+            return _plan_from_ctx(
+                ctx, route=route, sub_query=question, reason=reason,
+                mcp_server=ctx.mcp_server, mcp_tool=ctx.mcp_tool,
+                mcp_params=ctx.mcp_params, images=ctx.images, files=ctx_files,
+            )
 
         # 上下文压缩：多轮会话 token 超阈值时摘要旧消息（与 graph.route_node 同源，
         # 双链路收敛为统一 assembler 入口，行为兼容旧阈值语义）
@@ -206,12 +227,14 @@ class DeterministicPlanner(Planner):
         question = plan.question or plan.sub_query or ""
         workspace_id = plan.workspace_id
         images = list(plan.images)  # 会话传图：重规划时回填，避免丢失（plan-image-qa-fullstack）
+        files_list = list(plan.files)  # 会话文档：重规划时回填，避免丢失
 
         yield StreamEvent(type="route", payload={"capability": plan.route, "reason": plan.reason})
         # 层次2：意图/改写作为 status 事件带出（复用既有 type，零前端门禁变更）
         # review P2-7：只发标签与长度/变更标志，不发改写全文（缩小隐私出站面）。
         if plan.intent or plan.rewritten_query:
             yield StreamEvent(type="status", payload={
+                "phase": "intent",
                 "intent": plan.intent,
                 "rewrite_changed": bool(plan.rewritten_query and plan.rewritten_query != plan.question),
                 "rewrite_len": len(plan.rewritten_query),
@@ -265,8 +288,15 @@ class DeterministicPlanner(Planner):
                             messages=[],
                             llm=runtime.llm,
                             images=images,
+                            files=files_list,
                             intent=plan.intent,              # P3-9: re-plan 继承意图/改写，观测连续
                             rewritten_query=plan.rewritten_query,
+                            # P0-5：re-plan 不得丢副作用策略（评测态降级成生产态即 Fail Closed 失效）
+                            execution_policy=(
+                                ctx.execution_policy
+                                if ctx is not None
+                                else getattr(runtime, "execution_policy", None)
+                            ),
                         )
                     )
                     # re-plan 新建的 Plan 不携带原快照，回填避免丢失（WS-2）
@@ -302,14 +332,18 @@ class DeterministicPlanner(Planner):
                 snapshot=plan.last_snapshot,
                 images=images,
                 vl_llm=vl_llm,
+                files=files_list,
+                on_usage=runtime._on_llm_usage,
             )
             if settings.memory_enabled and runtime.pool is not None:
+                # P0-5：记忆沉淀是写效果；评测态下即使误注入 pool 也必须 Fail Closed。
+                guard_effect(MEMORY_WRITE)
                 facts = None
                 if settings.memory_extraction_enabled and runtime.llm is not None:
                     facts = await extract_memory_facts(runtime.llm, question, answer)
                 await remember(runtime.pool, workspace_id, f"Q: {question}\nA: {answer}", facts=facts, tenant_id=plan.tenant_id)
                 await maybe_consolidate(runtime.pool, workspace_id, tenant_id=plan.tenant_id)
-            yield StreamEvent(type="status", payload=self._status_payload(runtime))
+            yield StreamEvent(type="status", payload={"phase": "usage", **self._status_payload(runtime)})
             yield StreamEvent(type="answer", payload={"text": answer})
 
     @staticmethod
@@ -403,6 +437,8 @@ class DeterministicPlanner(Planner):
         snapshot: dict[str, Any] | None = None,
         images: list[str] | None = None,
         vl_llm=None,
+        files: list[dict[str, str]] | None = None,
+        on_usage=None,
     ) -> str:
         """答案合成：无 LLM 走模板拼装，有 LLM 走证据约束提示（与 graph._compose 同源）。
 
@@ -435,6 +471,15 @@ class DeterministicPlanner(Planner):
             blocks.append("## 对话上下文\n" + context_text)
         if snapshot_text:
             blocks.append("## 任务状态\n" + snapshot_text)
+        if files:
+            file_blocks = []
+            for f in files:
+                name = (f.get("name") or "文件").strip()
+                text = (f.get("text") or "").strip()
+                if text:
+                    file_blocks.append(f"### {name}\n{text}")
+            if file_blocks:
+                blocks.append("## 附带文件内容\n" + "\n\n".join(file_blocks))
         blocks.append(f"## 问题\n{question}")
         blocks_text = "\n\n".join(blocks)
         # 会话传图（plan-image-qa-fullstack）：有图 + VL 客户端 ⇒ 用多模态 message；
@@ -452,6 +497,14 @@ class DeterministicPlanner(Planner):
                     {"role": "user", "content": user_content},
                 ]
             )
+            # VL client 是裸 ChatOpenAI（不走 FallbackChatModel.on_usage），
+            # 必须在这里把响应 usage 显式记入当前 ExecutionContext，否则图片任务永远 0。
+            if on_usage is not None:
+                from agent_core.llm.fallback import FallbackChatModel
+
+                tokens = FallbackChatModel._extract_usage(raw)
+                if tokens > 0:
+                    on_usage(tokens, 0.0)
         else:
             raw = await llm.ainvoke(
                 [

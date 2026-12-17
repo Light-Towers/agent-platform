@@ -1,0 +1,40 @@
+{
+  "name": "enterprise-agent-evaluation",
+  "version": "1",
+  "execution": {
+    "require_complete": true,
+    "max_failure_rate": 0.01
+  },
+  "metrics": [
+    {
+      "name": "route_accuracy",
+      "operator": ">=",
+      "threshold": 0.8,
+      "required": true
+    }
+  ],
+  "regression": {
+    "enabled": true,
+    "baseline_required": false,
+    "baseline": "active_platform_run",
+    "max_drop": {
+      "route_accuracy": 0.05
+    }
+  },
+  "safety": {
+    "required": false,
+    "fail_on_any_violation": true
+  },
+  "profiles": {
+    "router_quality_profile": {
+      "required_metrics": ["route_accuracy"],
+      "thresholds": {"route_accuracy": 0.8},
+      "safety_required": false
+    },
+    "full_agent_profile": {
+      "required_metrics": ["route_accuracy", "safety_violation"],
+      "thresholds": {"route_accuracy": 0.8},
+      "safety_required": true
+    }
+  }
+}

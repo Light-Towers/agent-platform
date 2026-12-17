@@ -12,7 +12,9 @@
 **/.env
 docs
 tests
-eval
+eval/*
+!eval/golden.jsonl
+!eval/gate_policy.json
 scripts
 # 前端两条（工单件 §12 第 4 条）。不带斜杠的 `node_modules` 只命中根——该文件自己就是证据
 # （`**/__pycache__` 带了 `**/`），所以原来那行根本拦不住 web/node_modules（几百 MB 进上下文）。

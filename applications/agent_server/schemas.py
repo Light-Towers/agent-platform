@@ -11,7 +11,8 @@ app 的查询/健康契约统一接入联邦网关的 shared_schemas，成为唯
   不属于跨服务联邦契约。
 """
 
-from typing import Literal
+from datetime import datetime
+from typing import Any, Literal
 
 from agent_runtime.schemas import (
     AdmissionDecision as AdmissionDecision,
@@ -160,6 +161,7 @@ class HealthResponse(BaseHealthResponse):
     control_plane: bool = Field(False, description="ControlPlane 是否已装配（随 scheduler 一同）")
     cost_governance: bool = Field(False, description="CostGovernance 是否已装配")
     forensic: bool = Field(False, description="轨迹/取证存储（trajectory_store）是否已装配")
+    git_rev: str = Field(default="", description="部署镜像对应的完整 git 提交（构建注入，非 /health 静态版本）")
     # 语义检索真值灯：backend 为实际类型名，real=False 即"退化成按字面比对"（MockEmbedder）。
     # 覆盖面必须写清：本灯描述的是 RAG/记忆检索这条 resolve_provider() 路径；
     # 意图路由（agent_core.intent.classifier）自己 `LocalEmbedder()` 直连，既不看
@@ -182,6 +184,9 @@ class HealthResponse(BaseHealthResponse):
     )
     langfuse_ready: bool = Field(
         False, description="启动期 LLM 回调是否真装配成功（false 且 enabled=true ⇒ 配了但没接上，多为镜像未装客户端包）"
+    )
+    langfuse_ui_url: str | None = Field(
+        None, description="Langfuse UI 地址（浏览器可达时供评估 Trace 跳转；不暴露密钥）"
     )
     # 语义缓存（ADR-0013 C）：backend 是实际后端名（valkey/disabled），ready 是运行态真值。
     # degraded_reason 已脱敏（不含 VALKEY_URL）；三者分开报，避免把"关了"与"坏了"合成一盏灯。
@@ -214,6 +219,15 @@ class RevertResponse(BaseModel):
     reverted_at: str
 
 
+class HistoryAttachment(BaseModel):
+    """用户随消息附带的附件元数据（图片/文件），供历史气泡回显。"""
+
+    kind: str  # 'image' | 'file'
+    ref: str   # 不透明引用，走 /chat/upload-image 或 /chat/upload-file 产生；读取服务端断言租户
+    name: str = ""
+    mime: str = ""
+
+
 # 优化 I：精确回忆——按 thread_id 回溯历史对话原文
 class HistoryItem(BaseModel):
     index: int
@@ -221,6 +235,7 @@ class HistoryItem(BaseModel):
     content: str
     id: str | None = None
     created_at: str | None = None
+    attachments: list[HistoryAttachment] = []
 
 
 class HistoryResponse(BaseModel):
@@ -233,6 +248,74 @@ class HistoryResponse(BaseModel):
 class SessionCreateRequest(BaseModel):
     title: str = Field(default="", max_length=200)
     workspace_id: str = Field(default="default", max_length=200)
+
+
+class EvaluationCreateRequest(BaseModel):
+    """发起一次评估：数据集与策略固定为 git 内默认文件，不接受客户端路径。"""
+
+    run_id: str | None = Field(default=None, max_length=64)
+    git_commit: str = Field(default="", max_length=64)
+    config_fingerprint: str = Field(default="", max_length=128)
+    profile: str = Field(default="router_quality_profile", max_length=64)
+    dataset_version: str = Field(default="golden.v1", max_length=32)
+    timeout_minutes: int = Field(default=30, ge=1, le=240)
+
+
+class ReleaseGateCreateRequest(BaseModel):
+    """基于已有 P0/P1 证据创建发布准入；不执行部署。"""
+
+    release_id: str = Field(min_length=1, max_length=128)
+    candidate_run_id: str = Field(min_length=1, max_length=128)
+    baseline_run_id: str = Field(default="", max_length=128)
+    compare_result_id: str = Field(default="", max_length=128)
+    profile: str = Field(default="router_quality_profile", max_length=64)
+    environment: str = Field(default="staging", max_length=32)
+    deployment_id: str = Field(default="", max_length=128)
+    deployment_timestamp: datetime | None = None
+    service_config_version: str = Field(default="", max_length=128)
+
+
+class ReleaseApprovalRequest(BaseModel):
+    """审批人从服务端身份上下文获取，请求体只提供理由。"""
+
+    reason: str = Field(default="", max_length=512)
+
+
+class EvaluationCompareRequest(BaseModel):
+    baseline: str = Field(min_length=1, max_length=128)
+    candidate: str = Field(min_length=1, max_length=128)
+
+
+class ReleaseCreateRequest(BaseModel):
+    release_id: str = Field(min_length=1, max_length=128)
+    environment: str = Field(min_length=1, max_length=32)
+    gate_id: str = Field(min_length=1, max_length=128)
+    git_rev: str = Field(default="", max_length=128)
+    image_digest: str = Field(default="", max_length=256)
+    config_version: str = Field(default="", max_length=128)
+    source: str = Field(default="manual", max_length=32)
+
+
+class ReleaseActionRequest(BaseModel):
+    reason: str = Field(default="", max_length=512)
+
+
+class ReleaseDeploymentResultRequest(BaseModel):
+    deployment_id: str = Field(min_length=1, max_length=128)
+    success: bool
+    detail: dict[str, Any] = Field(default_factory=dict)
+
+
+class ScorecardBuildRequest(BaseModel):
+    scope_key: str = Field(min_length=1, max_length=128)
+    environment: str = Field(default="staging", max_length=32)
+    profile: str = Field(default="router_quality_profile", max_length=64)
+    window_start: datetime
+    window_end: datetime
+    deployment_id: str = Field(default="", max_length=128)
+    image_digest: str = Field(default="", max_length=256)
+    service_config_version: str = Field(default="", max_length=128)
+    metric_version: str = Field(default="v1", max_length=32)
 
 
 class SessionInfo(BaseModel):

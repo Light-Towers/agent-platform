@@ -7,9 +7,9 @@
  * 那两件是纯函数、能被 `verify-sse.mjs` §G 在 Node 里喂行断言（写在本件的 setup 里就出不来）。
  * ⚠ 本件没有 <style> 块，理由见 ThemeToggle.vue 头注；新增的 `.tl-toggle` / `.tl-wrap`
  *   落在 `base.css`，`.ev--transport` / `.term--*` 落在 `events.css`。
- * 窄栏折叠（<768 只留计数徽标，点开看全量）靠 `base.css` 的 `.timeline > .ev` 两条
- *   同文件成对规则 + 这里的 `open` 类；≥768 时 `.tl-toggle` 是 `display:none`，
- *   所以整条时间线常显而按钮不存在（`display:none` 的按钮同时退出 Tab 顺序）。
+ * 折叠（R5a）：流式期展开、完成后 300ms 收敛为摘要、手动操作优先、失败/回放恒展开。
+ *   宽屏与窄屏都由 `.tl-toggle` 按钮展开（base.css 全宽度显示）——旧版「宽屏常显、
+ *   按钮不存在」与逐行 `display:none` 的双机制已退役，不要按旧约定改回去。
  * ==========================================================================-->
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
@@ -17,32 +17,58 @@ import { computed, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useSessionStore } from '../stores/session'
 const sessionStore = useSessionStore()
-const { busy, eventCount, hasRound, terminal, timeline } = storeToRefs(sessionStore)
+// display*：回放历史任务时数据源切到服务端落库快照，实时轮仍是本轮 snap——组件不判源。
+const {
+  busy, displayEventCount, hasRound, displayTerminal, displayTimeline,
+  isReplaying, replayNote,
+} = storeToRefs(sessionStore)
 
 import { iconPathOf, rowClassOf } from './icons'
 
-/* R5a 渐进折叠：流式期展开；正常完成后延迟 300ms 收敛为摘要；手动操作优先；失败保持展开。 */
+/* R5a 渐进折叠：流式期展开；正常完成后延迟 300ms 收敛为摘要；手动操作优先；失败保持展开。
+ * 回放态恒展开（加载中/无权/无留存/失败这些空态文案也被折叠就没人看得见了）。 */
 import { activeEvidenceIndex, forceTimelineOpen } from './answerLink.ts'
 const emit = defineEmits<{ stop: [] }>()
 const manualOpen = ref(false)
 const collapsed = ref(false)
+let collapseTimer: ReturnType<typeof setTimeout> | null = null
+
+/** 手动展开 / 流重启都要撤销在途收敛，否则 300ms 后会把用户刚点开的时间线再收回去。 */
+function clearCollapseTimer(): void {
+  if (collapseTimer !== null) {
+    clearTimeout(collapseTimer)
+    collapseTimer = null
+  }
+}
 
 watch([busy, hasRound], ([streaming, ran]) => {
+  clearCollapseTimer()
   if (streaming) { collapsed.value = false; return }
   if (ran && !manualOpen.value) {
-    setTimeout(() => { if (!busy.value) collapsed.value = true }, 300)
+    collapseTimer = setTimeout(() => {
+      collapseTimer = null
+      if (!busy.value && !manualOpen.value) collapsed.value = true
+    }, 300)
   }
 })
 
 const expanded = computed(() =>
-  !collapsed.value || forceTimelineOpen.value || busy.value || terminal.value === 'failed')
+  isReplaying.value
+    ? true
+    : !collapsed.value || forceTimelineOpen.value || busy.value || displayTerminal.value === 'failed')
 
-/** 证据卡片反向溯源：第 n 条依据对应时间线里第 n 个 evidence 行。 */
+function onToggle(): void {
+  clearCollapseTimer()
+  manualOpen.value = !expanded.value
+  collapsed.value = expanded.value
+}
+
+/** 证据卡片反向溯源：第 n 条依据对应时间线里第 n 个 evidence 行（回放快照同一形状，对齐成立）。 */
 const highlightedRow = computed(() => {
   if (activeEvidenceIndex.value === null) return -1
   let seen = 0
-  for (let i = 0; i < timeline.value.length; i += 1) {
-    if (timeline.value[i]?.event === 'evidence') {
+  for (let i = 0; i < displayTimeline.value.length; i += 1) {
+    if (displayTimeline.value[i]?.event === 'evidence') {
       if (seen === activeEvidenceIndex.value) return i
       seen += 1
     }
@@ -54,11 +80,12 @@ const highlightedRow = computed(() => {
 <template>
   <div class="tl-wrap">
     <button
+      v-if="!isReplaying"
       type="button"
       class="ry-btn tl-toggle"
       :aria-expanded="expanded"
       aria-controls="tlList"
-      @click="manualOpen = !expanded; collapsed = expanded"
+      @click="onToggle"
     >
       {{ expanded ? '收起事件' : '展开事件' }}
     </button>
@@ -71,10 +98,10 @@ const highlightedRow = computed(() => {
       停止生成
     </button>
     <p
-      v-if="collapsed && !expanded"
+      v-if="!isReplaying && collapsed && !expanded"
       class="hint tl-summary"
     >
-      本轮 {{ eventCount }} 个过程事件（已收敛；展开可看明细）
+      本轮 {{ displayEventCount }} 个过程事件（已收敛；展开可看明细）
     </p>
 
     <div
@@ -84,14 +111,28 @@ const highlightedRow = computed(() => {
       :class="{ open: expanded }"
     >
       <p
-        v-if="!hasRound && eventCount === 0"
+        v-if="isReplaying && replayNote !== ''"
+        class="hint col-hint"
+      >
+        {{ replayNote }}
+      </p>
+
+      <p
+        v-else-if="isReplaying && displayEventCount === 0"
+        class="hint col-hint"
+      >
+        该任务没有留存任何事件帧。
+      </p>
+
+      <p
+        v-else-if="!isReplaying && !hasRound && displayEventCount === 0"
         class="hint col-hint"
       >
         还没有事件。提问后这里会按类型逐条出现过程事件。
       </p>
 
       <div
-        v-for="(row, i) in timeline"
+        v-for="(row, i) in displayTimeline"
         :key="i"
         class="ev"
         :class="[rowClassOf(row), { 'ev--pulse': i === highlightedRow }]"
@@ -114,7 +155,7 @@ const highlightedRow = computed(() => {
       </template>
 
       <p
-        v-if="hasRound && eventCount === 0 && !busy"
+        v-if="!isReplaying && hasRound && displayEventCount === 0 && !busy"
         class="hint"
       >
         这一轮没有读到任何事件帧。

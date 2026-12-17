@@ -29,6 +29,8 @@
  * 皆 OK，exports=20）。
  * ==========================================================================*/
 
+import { readFileSync } from 'node:fs'
+
 const CANARY = 'CANARY-载荷不得上屏-8f2c'
 
 let checks = 0
@@ -329,6 +331,51 @@ console.log('§G 消费面：快照契约、依据列表、class 与图标映射
     !g3.timeline.some((t) => t.text.includes(CANARY)) && g3.timeline[0].text.includes('片段见依据列表'),
     g3.timeline[0].text)
 
+  // G3b-2 status 双语义：意图帧不得被误译成 token 用量；0 不得冒充真实消耗。
+  const g3intent = applyFrame(initialState(), 'status', JSON.stringify({
+    type: 'status', phase: 'intent', intent: 'direct', rewrite_changed: false, rewrite_len: 0,
+  }))
+  check('G3b-2a 意图状态显示意图与改写情况，不显示 tokens',
+    g3intent.timeline[0].text.includes('意图识别') && g3intent.timeline[0].text.includes('direct') &&
+    !g3intent.timeline[0].text.includes('tokens'), g3intent.timeline[0].text)
+
+  const g3usage0 = applyFrame(initialState(), 'status', JSON.stringify({
+    type: 'status', phase: 'usage', tokens_used: 0, steps: [],
+  }))
+  check('G3b-2b token 未采集时明说未采集，不显示「0 tokens」',
+    g3usage0.timeline[0].text.includes('未采集到') && !g3usage0.timeline[0].text.includes('0 tokens'),
+    g3usage0.timeline[0].text)
+
+  const g3usageN = applyFrame(initialState(), 'status', JSON.stringify({
+    type: 'status', phase: 'usage', tokens_used: 17, steps: [{ name: 'rag' }],
+  }))
+  check('G3b-2c 有真实 token 时才显示数值，并带能力步骤数',
+    g3usageN.timeline[0].text.includes('17 tokens') && g3usageN.timeline[0].text.includes('1 个能力步骤'),
+    g3usageN.timeline[0].text)
+
+  const g3done = applyFrame(initialState(), 'done', JSON.stringify({
+    type: 'done', thread_id: 'g3', answer: 'ok', tokens_used: 42,
+  }))
+  check('G3b-2d done 帧展示请求级 token 合计（含早段与执行）',
+    g3done.timeline[0].text.includes('本次请求合计 42 tokens'), g3done.timeline[0].text)
+
+  const g3attach = applyFrame(initialState(), 'status', JSON.stringify({
+    type: 'status', phase: 'attachment', accepted: 1, rejected: 1, skipped: 0,
+    reasons: ['a.pdf: PARSE_TIMEOUT'],
+  }))
+  check('G3b-2e 附件解析失败在过程里可见，不静默吞掉',
+    g3attach.timeline[0].text.includes('参与 1 项') &&
+    g3attach.timeline[0].text.includes('拒绝 1 项') &&
+    g3attach.timeline[0].text.includes('解析超时'), g3attach.timeline[0].text)
+
+  // G3b-3 失败重试必须恢复附件：只保留文字会让带图/带文档提问重试时静默丢附件。
+  const chatViewSource = readFileSync(new URL('../src/components/ChatView.vue', import.meta.url), 'utf8')
+  check('G3b-3a 失败分支恢复 pendingImages / pendingFiles',
+    chatViewSource.includes('pendingImages.value = currentAttachments.value') &&
+    chatViewSource.includes('pendingFiles.value = currentAttachments.value') &&
+    chatViewSource.includes('if (displayTerminal.value === \'completed\')'),
+    '提交失败必须恢复附件快照，成功才清空')
+
   // G4–G6 两个纯映射：class 与图标不得拼出 CSS/表里不存在的名字。
   check('G4 kind=transport ⇒ ev--transport / transport 图标（客户端侧行，不伪装成后端事件）',
     rowClassOf({ event: 'transport', kind: 'transport', text: 'x' }) === 'ev--transport' &&
@@ -418,7 +465,7 @@ console.log('§G 消费面：快照契约、依据列表、class 与图标映射
   check('G11e 可恢复操作文案明确写可恢复', revMsg[0].includes('可恢复') && !revMsg[0].includes('不可恢复'))
 
   // G12 粘贴图片提问：只挑 image/* 项，纯文本粘贴不干预（clipboard.ts）
-  const { extractImageFiles } = await import('../src/utils/clipboard.ts')
+  const { extractImageFiles, extractImageFromClipboardData } = await import('../src/utils/clipboard.ts')
   const fakeItem = (type, file) => ({ type, getAsFile: () => file })
   const pngFile = { name: 'p.png' }
   const mixed = [fakeItem('text/plain', null), fakeItem('image/png', pngFile), fakeItem('text/html', null)]
@@ -427,6 +474,22 @@ console.log('§G 消费面：快照契约、依据列表、class 与图标映射
   check('G12c clipboardData 缺失返回空数组', extractImageFiles(undefined).length === 0)
   const noFile = [fakeItem('image/png', null)]
   check('G12d getAsFile 为 null 的项被跳过', extractImageFiles(noFile).length === 0)
+
+  // G12e-h：网页/聊天工具复制图片（text/html 里的 data URI，无 image file item）的兜底。
+  const ONE_PX_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+  const htmlData = { getData: (t) => t === 'text/html' ? `<img src="data:image/png;base64,${ONE_PX_PNG}">` : '' }
+  const fromHtml = extractImageFromClipboardData(htmlData)
+  check('G12e HTML 里的 data:image 能补提为 File',
+    fromHtml !== null && fromHtml.type === 'image/png' && fromHtml.size > 0)
+  const uriData = { getData: (t) => t === 'text/uri-list' ? `data:image/png;base64,${ONE_PX_PNG}` : '' }
+  const fromUri = extractImageFromClipboardData(uriData)
+  check('G12f text/uri-list 的 data:image 能补提为 File', fromUri !== null && fromUri.type === 'image/png')
+  check('G12g 外域 URL 不拉取（边界：只认 data:）',
+    extractImageFromClipboardData({ getData: (t) => t === 'text/uri-list' ? 'https://evil.example/x.png' : '' }) === null)
+  check('G12h 空剪贴板返回 null', extractImageFromClipboardData(null) === null)
+  // 合成反证：喂一段无 data:image 的 HTML，必须判 null（否则兜底是空转）
+  check('G12i 无图 HTML 不得误判为有图（反证）',
+    extractImageFromClipboardData({ getData: (t) => t === 'text/html' ? '<b>plain</b>' : '' }) === null)
 }
 
 /* ---- §H 会话层：stores/session.ts 在 Node 里真驱动（不发网络）---- */
@@ -824,6 +887,76 @@ console.log('§I 登录面：存储档位/键名、头装配二选一、409 一�
       banners.value.every((b) => !b.includes(PW)), banners.value.join(' | '))
   } else if (auth !== null) {
     check('I0c 会话层与凭据面同时可驱动（§H 已把会话层装了）', false, 'store 为空')
+  }
+}
+
+/* ---- §J 交互状态机（审核修复批次的回归锁）----
+ * 上面所有门禁都是文本/喂帧断言：换账号、回放切换、联动复位这些状态迁移测不到，
+ * 所以这批 bug 才能「全绿却交互错」。这里用真 store / 真模块驱动状态，每条对应一条修复。 */
+console.log('§J 交互状态机：跨账号清态 / 回放切换 / 失败文案 / 联动复位')
+{
+  let link = null
+  try {
+    link = await import('../src/components/answerLink.ts')
+  } catch (e) {
+    check('J0 answerLink 可被 Node 驱动', false, String(e && e.message))
+  }
+
+  if (store !== null) {
+    const {
+      ask, signOut, hasRound, question, answerText, timeline,
+      isReplaying, replayTask, replayError, openTaskReplay,
+    } = store
+    // done(answer) 才是定稿权威（§E1），frames 必须带 type（与 §H/§F 同一形状）。
+    const round = (text) => async () => sseResponse([
+      frame('done', { type: 'done', thread_id: 'j-round', answer: text }),
+    ])
+
+    // J1：登出（换账号必经出口）必须清本轮实时快照与输入，而不是只清 replay。
+    question.value = '上一人的问题'
+    await ask(round('上一人的回答'))
+    check('J1a 前置：本轮确有回答与已跑标记', hasRound.value && answerText.value.includes('上一人的回答'), answerText.value)
+    await signOut(async () => new Response('{}', { status: 200 }))
+    check('J1 登出清本轮快照（回答 / 时间线 / 已跑标记）',
+      !hasRound.value && answerText.value === '' && timeline.value.length === 0)
+    check('J1b 登出清输入框（跨账号残留同源）', question.value === '')
+
+    // J2：回放态提交新问题，display* 必须立刻切回本轮（ask 入口清 replay）。
+    const taskResp = (task) => async () => new Response(JSON.stringify({
+      task: {
+        request_id: task, thread_id: '', session_id: '', status: 'completed',
+        question_preview: '旧问题', answer_preview: '旧回答', error: '',
+        started_at: null, finished_at: null,
+      },
+      events: [], evidence: [],
+    }), { status: 200, headers: { 'content-type': 'application/json' } })
+    await openTaskReplay('t-1', taskResp('t-1'))
+    check('J2a 前置：已进入回放态', isReplaying.value)
+    question.value = '新问题'
+    await ask(round('新回答'))
+    check('J2 回放态提交新问题 → 面板切回本轮（isReplaying=false）', !isReplaying.value)
+
+    // J3：回放失败的错误文案必须落到 replayTask.error（头部空壳的修复）。
+    await openTaskReplay('t-403', async () => new Response('{}', { status: 403 }))
+    check('J3 403 → task.error 有人话且顶层 error=forbidden',
+      replayError.value === 'forbidden' && replayTask.value.error.includes('无权'), replayTask.value.error)
+
+    // J4：单轮联动三态可复位 + 无角标也能展开（P0-3 / P1-8 的锁）。
+    if (link !== null) {
+      const {
+        activeEvidenceIndex, isEvidenceExpanded, forceTimelineOpen,
+        resetLink, expandEvidence, selectEvidence, locateStep,
+      } = link
+      selectEvidence(2)
+      locateStep(1)
+      check('J4a 前置：联动三态可置位',
+        activeEvidenceIndex.value === 1 && isEvidenceExpanded.value && forceTimelineOpen.value)
+      resetLink()
+      check('J4 回放 / 换轮复位三态归零',
+        activeEvidenceIndex.value === null && !isEvidenceExpanded.value && !forceTimelineOpen.value)
+      expandEvidence()
+      check('J4b 无角标回答也能展开证据片段', isEvidenceExpanded.value)
+    }
   }
 }
 

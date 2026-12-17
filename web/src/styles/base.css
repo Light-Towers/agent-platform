@@ -218,12 +218,13 @@ code, .t-name, .f-name, .num {
 
 .ev-row .ev__body { overflow-wrap: anywhere; }
 
-/* ---- 时间线外框与窄栏折叠钮（PR-2）----
- * `.tl-toggle` 默认不存在（宽栏整条时间线常显，没有可折叠的东西），<768 才出现；
- * 覆盖在 `@media (max-width: 767px)` 那一格（同文件、在后 ⇒ 硬规则 3）。 */
+/* ---- 时间线外框与折叠钮（R5a）----
+ * `.tl-toggle` 全宽度可见：完成后的收敛摘要必须能被展开，宽屏尤其不能只剩一句
+ * 「展开可看明细」却没有按钮。旧版 <768 才显示 + 逐行 display:none 的折叠机制
+ * 已随 v-show 整块显隐退役。 */
 .tl-wrap { display: grid; gap: var(--sp-2); }
 
-.tl-toggle { display: none; justify-self: start; }
+.tl-toggle { display: inline-flex; justify-self: start; }
 
 /* ---- 控件 ---- */
 button, input, select {
@@ -246,7 +247,77 @@ a.ry-btn { text-decoration: none; }
 
 
 
-.composer { display: grid; gap: var(--sp-2); margin-top: var(--sp-3); }
+/* 对话输入卡片（Dify / Open WebUI 同构：圆角卡 + 自增高 textarea + 底部工具条） */
+.composer {
+  display: grid;
+  gap: var(--sp-2);
+  margin-top: var(--sp-3);
+  padding: var(--sp-3);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-1);
+}
+.composer.is-dragging { border-style: dashed; border-color: var(--ry-primary); }
+
+/* 自增高输入：一行起，封顶后内部滚动（高度由 JS 按 scrollHeight 写，封顶走令牌） */
+.composer__input {
+  display: block;
+  width: 100%;
+  min-height: var(--sp-6);
+  max-height: var(--composer-max-h);
+  padding: var(--sp-2);
+  resize: none;
+  overflow-y: auto;
+  border: 0;
+  background: transparent;
+  color: var(--text-1);
+  font: inherit;
+  line-height: var(--lh-body);
+}
+.composer__input:focus { outline: none; }
+.composer__input::placeholder { color: var(--text-3); }
+
+/* 底部工具条：左附件/知识范围，右发送；窄栏换行 */
+.composer__row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.composer__row .spacer { flex: 1 1 auto; }
+
+/* 图标按钮承载隐藏的原生 file input：不显示「未选择任何文件」文本 */
+.composer__attach { position: relative; display: inline-flex; align-items: center; }
+.composer__file {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+/* 会话传图：待发送缩略图（可单张移除）+ 拖拽提示 */
+.composer__images { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.composer__thumb-wrap { position: relative; display: inline-flex; }
+.composer__thumb {
+  width: 56px; height: 56px; object-fit: cover; display: block;
+  border: 1px solid var(--border-decor); border-radius: var(--radius-sm);
+}
+.composer__thumb-remove {
+  position: absolute;
+  top: 0;
+  right: 0;
+  min-width: 0;
+  padding: var(--sp-1);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface);
+  color: var(--text-1);
+  cursor: pointer;
+  line-height: var(--lh-tight);
+}
+
+/* 鉴权图片加载占位（AuthImage）：失败/加载中保持可见文字，不空着 */
+.rich-img-failed, .rich-img-loading {
+  font-size: var(--fs-xs); color: var(--text-2);
+  padding: var(--sp-1); display: inline-block; max-width: 120px; overflow-wrap: anywhere;
+}
 
 /* 提交钮与它那句理由并排，窄栏换行（两条都是文案，不靠 tooltip） */
 .composer__row { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-2); }
@@ -387,9 +458,6 @@ a.ry-btn { text-decoration: none; }
   }
   /* tap 目标 ≥44×44 */
   .ry-btn { padding: var(--sp-2) var(--sp-3); min-height: 44px; }
-  /* 时间线折叠为计数徽标，点开看全量 */
-  .timeline > .ev { display: none; }
-  .timeline.open > .ev { display: grid; }
   .col-hint { display: none; }
   .tl-toggle { display: inline-flex; }
 }
@@ -403,8 +471,8 @@ a.ry-btn { text-decoration: none; }
 @media (max-width: 1279px) { .only-narrow { display: block; } }
 
 /* `.only-narrow` 的补集（同名同形一对，所以写在一起、覆盖在后 ⇒ 硬规则 3）：
- * 依据列表在 ≥1280 常显，768–1279 起换成上面那个原生 <details>（视觉件 §2.1 表第二行），
- * 两处挂载的是同一个纯只读组件 —— 谁显示由这里唯一决定，`EvidenceList.vue` 里不判宽度。 */
+ * 宽/窄两档只切外壳（常显 vs 原生 <details>），EvidenceList 本身**单点挂载**在
+ * ChatView.vue 的 <details> 里 —— 这里只决定容器显隐，组件不判宽度、不另存状态。 */
 .only-wide { display: block; }
 @media (max-width: 1279px) { .only-wide { display: none; } }
 
@@ -425,6 +493,10 @@ a.ry-btn { text-decoration: none; }
     "aside main";
   height: 100vh;
 }
+/* 侧栏收回态：只换栅格列宽，显隐收口在下面同前缀的后代选择器里 */
+.ry-layout.is-aside-collapsed {
+  grid-template-columns: var(--ry-aside-w-collapsed) 1fr;
+}
 
 /* ---- 顶栏 ---- */
 .ry-header {
@@ -444,6 +516,20 @@ a.ry-btn { text-decoration: none; }
 }
 .ry-header .spacer { flex: 1 1 auto; }
 .ry-header__user { font-size: var(--fs-sm); color: var(--text-2); }
+/* 侧栏开关：图标恒为 ☰，动作由 aria-label/title 说明，不给用户换图标的记忆负担 */
+.ry-aside-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--sp-6);
+  padding-inline: var(--sp-2);
+  border: 1px solid var(--ry-header-border);
+  border-radius: var(--radius-sm);
+  background: var(--n-050);
+  color: var(--ry-header-text);
+  cursor: pointer;
+}
+.ry-aside-toggle:hover { background: var(--n-100); }
 
 /* ---- 侧边栏 ---- */
 .ry-aside {
@@ -467,20 +553,32 @@ a.ry-btn { text-decoration: none; }
   font-weight: 600;
   letter-spacing: var(--ls-head);
 }
+.ry-aside__logo-mark { display: none; }
+.ry-layout.is-aside-collapsed .ry-aside__logo { justify-content: center; padding-inline: var(--sp-2); }
+.ry-layout.is-aside-collapsed .ry-aside__logo-text { display: none; }
+.ry-layout.is-aside-collapsed .ry-aside__logo-mark { display: inline; }
 .ry-menu { display: flex; flex-direction: column; padding: var(--sp-2) 0; }
 .ry-menu-item {
   position: relative;
   display: flex;
   align-items: center;
   gap: var(--sp-3);
+  width: 100%;
   min-height: 44px;            /* RuoYi 一级菜单统一高度 */
   padding: 0 var(--sp-4);
+  appearance: none;            /* <a> 与 <button> 同形：重置系统按钮外观（分组标题曾因此发白） */
+  background: transparent;
+  border: 0;
+  border-left: 3px solid transparent;
   color: var(--ry-aside-text);
   cursor: pointer;
+  font-family: inherit;
   font-size: var(--fs-body);
-  border-left: 3px solid transparent;
+  text-align: left;
+  text-decoration: none;       /* <a> 默认下划线在侧栏里不成立 */
   transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out);
 }
+.ry-menu-item:hover { background: var(--ry-aside-hover-bg); }
 /* hover 渐变指示线：RuoYi 侧栏标志性的「光标条」 */
 .ry-menu-item::before {
   content: '';
@@ -499,14 +597,88 @@ a.ry-btn { text-decoration: none; }
 .ry-menu-item[aria-disabled="true"] { color: var(--ry-aside-text-muted); cursor: not-allowed; }
 .ry-menu-item[aria-disabled="true"]::before { display: none; }
 .ry-menu-item.is-active {
-  background: linear-gradient(135deg, var(--ry-primary), color-mix(in srgb, var(--ry-primary) 68%, var(--bg-surface)));
+  background: linear-gradient(90deg, var(--ry-aside-active-bg), transparent);
   color: var(--ry-aside-active-text);
-  border-left-color: var(--ry-on-primary);
+  border-left-color: var(--ry-primary);
   font-weight: 500;
-  box-shadow: 0 2px 6px var(--ry-primary);
 }
-.ry-menu-item.is-active::before { opacity: 0; }  /* active 已有蓝底+白线，不再叠指示线 */
+.ry-menu-item.is-active::before { opacity: 0; }  /* active 已有左强调线，不再叠 hover 指示线 */
 .ry-menu-item .ico { color: inherit; }
+/* 收回态：菜单项只留首字徽标，完整名由 title 提供；子菜单在窄条里不呈现 */
+.ry-menu-item__glyph { display: none; }
+.ry-layout.is-aside-collapsed .ry-menu-item { justify-content: center; padding-inline: var(--sp-2); }
+.ry-layout.is-aside-collapsed .ry-menu-item__label,
+.ry-layout.is-aside-collapsed .ry-menu-caret,
+.ry-layout.is-aside-collapsed .ry-menu-sub { display: none; }
+.ry-layout.is-aside-collapsed .ry-menu-item__glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--fs-body);
+}
+
+.ry-menu-group { display: grid; }
+.ry-menu-group__title {
+  width: 100%;
+  justify-content: space-between;
+  text-align: left;
+}
+.ry-menu-caret { color: inherit; font-size: var(--fs-xs); }
+.ry-menu-sub {
+  display: grid;
+  padding-left: var(--sp-4);
+  border-left: 1px solid var(--ry-aside-border);
+  margin-left: var(--sp-4);
+}
+.ry-menu-subitem {
+  display: flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 var(--sp-3);
+  color: var(--ry-aside-text-sub);
+  text-decoration: none;
+  font-size: var(--fs-sm);
+}
+.ry-menu-subitem:hover { color: var(--ry-aside-text); }
+.ry-menu-subitem.is-active {
+  background: var(--ry-aside-active-bg);
+  border-radius: var(--radius-sm);
+  color: var(--ry-aside-active-text);
+  font-weight: 500;
+}
+
+.quality-workbench { display: grid; gap: var(--sp-4); }
+.quality-workbench__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: var(--sp-3);
+}
+.quality-workbench__card {
+  display: grid;
+  gap: var(--sp-2);
+  align-content: start;
+  color: inherit;
+  text-decoration: none;
+}
+.quality-workbench__card:hover { border-color: var(--ry-primary); }
+
+.kv-list {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--sp-1) var(--sp-3);
+  margin: var(--sp-2) 0;
+}
+.kv-list dt { color: var(--text-2); }
+.kv-list dd { margin: 0; color: var(--text-1); }
+.json-details {
+  margin: var(--sp-2) 0;
+  padding: var(--sp-2);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-sm);
+}
+.json-details summary { cursor: pointer; color: var(--text-2); }
+.json-details pre { max-height: 240px; overflow: auto; }
+.ry-table-scroll { overflow-x: auto; }
 
 /* ---- 内容区 ---- */
 .ry-main {
@@ -791,21 +963,47 @@ a.ry-btn { text-decoration: none; }
   .kb-workspace__sidebar { position: static; }
 }
 
-/* ---- 主流 chat 三栏外壳（2026-11-16 重构）----
- * 左 260px 会话侧栏 / 中弹性消息流+输入 / 右 300px 可核抽屉。
+
+/* ---- 气泡过程折叠卡（2026-12-11 过程内嵌化）----
+ * 每轮 assistant 气泡下方的过程卡：头部一行（状态/计数），点击就地展开
+ * 时间线与依据（对标 AI SDK message.parts 模式）；展开态手风琴互斥
+ * （同一时刻至多一张卡可见，与 store 单槽回放对齐）。 */
+.process-card {
+  margin-top: var(--sp-2);
+  border: 1px solid var(--border-decor);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  min-width: 0;
+}
+.process-card__head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  justify-content: flex-start;
+}
+.process-card__arrow { margin-inline-start: auto; }
+.process-card__body {
+  padding: var(--sp-2) var(--sp-3);
+  border-top: 1px solid var(--border-decor);
+  display: grid;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+/* ---- 主流 chat 两栏外壳（2026-12-11 过程内嵌化：右抽屉删除）----
+ * 左 260px 会话侧栏 / 中弹性消息流+输入；过程以折叠卡内嵌每轮气泡下方
+ * （对标 AI SDK/ChatGPT 的 message.parts 模式），不再占独立一栏。
  * 用 minmax(0, …) 与 min-width:0 防止长 token 顶破轨道（沿用 .grid 那条教训）。
- * 窄屏（<1280）抽屉落到消息流下方成普通 details，侧栏收窄；更窄（<900）侧栏改横排在上。 */
+ * 窄屏（<1280）侧栏收窄；更窄（<900）侧栏改横排在上。 */
 .chat-shell {
   display: grid;
-  grid-template-columns: 260px minmax(0, 1fr) 300px;
+  grid-template-columns: 260px minmax(0, 1fr);
   gap: var(--sp-3);
   align-items: stretch;
   margin-top: var(--sp-4);
   min-height: 0;
 }
-/* 过程抽屉未展开时第三列不渲染，grid 收成两列，避免右侧空出 300px。 */
-.chat-shell--no-inspector { grid-template-columns: 260px minmax(0, 1fr); }
-.chat-shell__inspect-toggle { padding-inline: var(--sp-3); }
 .chat-shell__sidebar {
   display: flex;
   flex-direction: column;
@@ -863,8 +1061,8 @@ a.ry-btn { text-decoration: none; }
   min-width: 0;
   min-height: 0;
 }
-.chat-shell__trace { padding-inline: var(--sp-3); }
-.chat-shell__composer { margin: 0; padding: var(--sp-3); border-top: 1px solid var(--border-decor); }
+/* 输入卡自带边框与内边距，这里只留外边距归零 */
+.chat-shell__composer { margin: 0; }
 
 .chat-stream { display: flex; flex-direction: column; min-height: 0; }
 .chat-stream__scroll {
@@ -899,6 +1097,23 @@ a.ry-btn { text-decoration: none; }
 /* Markdown 气泡：换行交给块结构，不再用 pre-wrap（否则与解析后的 <br>/列表叠加空行） */
 .msg__bubble--md { white-space: normal; }
 
+/* ---- 附件回显（AttachmentChips.vue）---- */
+.attach-list { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-1); }
+.attach-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-2);
+  border: 1px solid var(--border-decor);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  font-size: var(--fs-xs);
+  color: var(--text-1);
+}
+.attach-thumb { width: 56px; height: 56px; object-fit: cover; border-radius: var(--radius-sm); display: block; }
+.attach-file-ico { font-size: var(--fs-md); }
+.attach-name { overflow-wrap: anywhere; }
+
 /* ---- 聊天气泡的极简 Markdown 渲染（MarkdownText.vue，全插值无 v-html）---- */
 .md-text { display: grid; gap: var(--sp-2); min-width: 0; }
 .md-text__p { margin: 0; }
@@ -917,6 +1132,22 @@ a.ry-btn { text-decoration: none; }
   padding: var(--sp-1) var(--sp-2);
   border-radius: var(--radius-sm);
 }
+.md-text__math {
+  font-family: var(--font-mono);
+  color: var(--text-1);
+  white-space: nowrap;
+}
+.md-text__math-block {
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--bg-surface);
+  border-left: 2px solid var(--border-decor);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  color: var(--text-1);
+  white-space: pre-wrap;
+  overflow-x: auto;
+}
 .md-text__pre {
   margin: 0;
   padding: var(--sp-2) var(--sp-3);
@@ -929,26 +1160,13 @@ a.ry-btn { text-decoration: none; }
 }
 
 /* 右栏：可核抽屉，两块 details 默认收起，展开看依据/时间线细节。 */
-.chat-shell__inspector {
-  display: grid;
-  gap: var(--sp-3);
-  align-content: start;
-  min-width: 0;
-  position: sticky;
-  top: var(--sp-3);
-}
-.chat-shell__inspector > details > summary { cursor: pointer; }
 @media (max-width: 1279px) {
   .chat-shell { grid-template-columns: 220px minmax(0, 1fr); }
-  .chat-shell--no-inspector { grid-template-columns: 220px minmax(0, 1fr); }
-  .chat-shell__inspector { grid-column: 1 / -1; grid-template-columns: 1fr 1fr; }
 }
 @media (max-width: 899px) {
   .chat-shell { grid-template-columns: 1fr; }
-  .chat-shell--no-inspector { grid-template-columns: 1fr; }
   .chat-shell__sidebar { position: static; }
   .session-list { max-height: 12rem; }
-  .chat-shell__inspector { grid-column: auto; grid-template-columns: 1fr; }
 }
 /* ============================================================================
  * 登录面容器（PR-2b 登录/建号一屏）—— 给登录面**自己的**骨架
@@ -985,6 +1203,15 @@ a.ry-btn { text-decoration: none; }
 }
 /* 说明段：比登录卡宽一档（它装的是长句），但仍限宽，不铺满屏。 */
 .auth-page__note { width: 100%; }
+.auth-switch {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  margin-top: var(--sp-2);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+.auth-switch .ry-btn { padding: 0 var(--sp-1); min-height: auto; }
 
 /* 通用选中态（单一实现，plan-ui-consistency-2026-11-19）：
  * 列表行项选中 = 蓝边 + 浮起底色。会话/知识库侧栏/文档列表三处共用，不再各自复制。
@@ -1041,8 +1268,7 @@ a.ry-btn { text-decoration: none; }
   margin-block-end: var(--sp-3);
 }
 @media (min-width: 768px) and (max-width: 1100px) {
-  .chat-shell,
-  .chat-shell--no-inspector { grid-template-columns: minmax(0, 1fr); }
+  .chat-shell { grid-template-columns: minmax(0, 1fr); }
   .chat-shell__sidebar { display: none; }
 }
 

@@ -33,6 +33,9 @@ P16：「本轮不接线」机检（方案 §6 R2 / N7）：三处装配面不�
 P19：意图/改写单一实现（plan-intent-rewrite-unified-management 刀 5）：内核 rewrite.py
   协议必须在位；白名单外不得自建 RewriteResult / rewrite_query / apply_inheritance /
   step_3_extract_info（防改写散点复发）。
+P20：SSE 生命周期单一实现（plan-query-lifecycle-global-contract-2026-12-13）：
+  API 层不得自建 `guarded_task_stream` / `resource_lifecycle_stream`，必须调用
+  `agent_runtime.stream_lifecycle` 的单一实现。
 """
 
 from __future__ import annotations
@@ -1774,6 +1777,41 @@ def _rewrite_single_impl_violation(rel: str, text: str) -> str | None:
     return None
 
 
+_STREAM_LIFECYCLE_DEF = re.compile(
+    r"^\s*(?:async\s+def|def)\s+(?:_?guarded_task_stream|_?lifecycle_stream)\s*\("
+)
+
+
+def _stream_lifecycle_violations(root: Path) -> list[str]:
+    violations: list[str] = []
+    for py_file in root.rglob("*.py"):
+        rel = py_file.relative_to(root).as_posix()
+        if "/tests/" in rel or _skipped_rel(rel):
+            continue
+        if not rel.startswith("applications/") or "/api/" not in f"/{rel}":
+            continue
+        try:
+            text = py_file.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        for lineno, line in enumerate(text.splitlines(), 1):
+            if _STREAM_LIFECYCLE_DEF.match(line):
+                violations.append(
+                    f"{rel}:{lineno}: {line.strip()}"
+                    "（P20：SSE 生命周期只能由 agent_runtime.stream_lifecycle 单一实现）"
+                )
+    query_router = root / "applications/agent_server/api/query_router.py"
+    if query_router.exists() and "from agent_runtime.stream_lifecycle import" not in query_router.read_text(encoding="utf-8"):
+        violations.append(
+            "applications/agent_server/api/query_router.py: 未装配 agent_runtime.stream_lifecycle"
+        )
+    return violations
+
+
+def check_stream_lifecycle_single_implementation() -> list[str]:
+    return _stream_lifecycle_violations(ROOT)
+
+
 def check_rewrite_single_implementation() -> list[str]:
     """P19 扫描：协议/适配器必须在位；白名单外自建改写符号即违规（fail-closed）。"""
     violations: list[str] = []
@@ -2023,6 +2061,15 @@ def main() -> int:
         rc = 1
     else:
         print("P19 架构约束通过：改写协议/适配器在位，白名单外无自建改写符号")
+
+    v23 = check_stream_lifecycle_single_implementation()
+    if v23:
+        print("P20 架构约束违反：SSE 生命周期必须由 agent_runtime.stream_lifecycle 单一实现")
+        for v in v23:
+            print(f"  {v}")
+        rc = 1
+    else:
+        print("P20 架构约束通过：API 层零自建 SSE 生命周期外壳")
     return rc
 
 

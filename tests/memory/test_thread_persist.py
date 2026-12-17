@@ -34,6 +34,22 @@ async def test_append_and_read_back(saver):
 
 
 @pytest.mark.asyncio
+async def test_append_attachments_roundtrip(saver):
+    """附件元数据随 user 消息落库并读回（历史回显），老数据无附件时为空。"""
+    from agent_server.memory.recall_exact import _message_to_record
+
+    atts = [{"kind": "image", "ref": "chat-images/t/s/u.png", "name": "u.png", "mime": ""}]
+    await thread_persist.append_thread(saver, "t1", "看这张图", "好的", attachments=atts)
+    msgs = await thread_persist.read_thread_messages(saver, "t1")
+    assert msgs[0].additional_kwargs.get("attachments") == atts
+    rec = _message_to_record(msgs[0], 0)
+    assert rec["attachments"] == atts
+    # assistant 消息 / 无附件消息 → 空列表，不破坏 content:str
+    assert _message_to_record(msgs[1], 1)["attachments"] == []
+    assert _message_to_record(msgs[1], 1)["content"] == "好的"
+
+
+@pytest.mark.asyncio
 async def test_append_multiple_rounds_ordered(saver):
     await thread_persist.append_thread(saver, "t1", "q1", "a1")
     await thread_persist.append_thread(saver, "t1", "q2", "a2")
@@ -51,6 +67,32 @@ async def test_append_empty_answer_noop(saver):
 async def test_threads_isolated(saver):
     await thread_persist.append_thread(saver, "t1", "q", "a")
     assert await thread_persist.read_thread_messages(saver, "t2") == []
+
+
+@pytest.mark.asyncio
+async def test_append_checkpoint_read_failure_is_best_effort():
+    """aget_tuple 异常不得反向破坏已生成的回答。"""
+
+    class _BrokenReader:
+        async def aget_tuple(self, _config):
+            raise RuntimeError("checkpoint read down")
+
+        async def aput(self, *_args):
+            raise AssertionError("读取失败时不应继续写")
+
+    await thread_persist.append_thread(_BrokenReader(), "t1", "q", "a")  # 不抛错
+
+
+@pytest.mark.asyncio
+async def test_append_checkpoint_write_failure_is_best_effort():
+    class _BrokenWriter:
+        async def aget_tuple(self, _config):
+            return None
+
+        async def aput(self, *_args):
+            raise RuntimeError("checkpoint write down")
+
+    await thread_persist.append_thread(_BrokenWriter(), "t1", "q", "a")  # 不抛错
 
 
 @pytest.mark.asyncio

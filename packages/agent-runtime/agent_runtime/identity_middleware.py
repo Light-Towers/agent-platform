@@ -113,6 +113,7 @@ class IdentityMiddleware:
         enforce_missing: bool | None = None,
         single_tenant: str | None | Callable[[], str | None] = None,
         skip_paths: tuple[str, ...] = ("/health", "/healthz", "/metrics", "/docs", "/openapi.json", "/redoc", "/ws"),
+        skip_prefixes: tuple[str, ...] = (),
     ) -> None:
         self.app = app
         self._verify = verify or verify_token
@@ -124,6 +125,7 @@ class IdentityMiddleware:
         self._enforce_missing = env_bool("TENANT_JWT_ENFORCE", False) if enforce_missing is None else enforce_missing
         self._single_tenant = single_tenant
         self._skip = skip_paths
+        self._skip_prefixes = tuple(p.rstrip("/") for p in skip_prefixes if p)
 
     @staticmethod
     def _default_reset(tokens) -> None:
@@ -141,7 +143,12 @@ class IdentityMiddleware:
         return tenant if mode == "single" else None
 
     async def __call__(self, scope: dict, receive: Callable, send: Callable) -> None:
-        if scope.get("type") != "http" or scope.get("path", "") in self._skip:
+        path = scope.get("path", "")
+        if (
+            scope.get("type") != "http"
+            or path in self._skip
+            or any(path == prefix or path.startswith(prefix + "/") for prefix in self._skip_prefixes)
+        ):
             await self.app(scope, receive, send)
             return
 

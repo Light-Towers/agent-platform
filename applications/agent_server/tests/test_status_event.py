@@ -72,7 +72,8 @@ class TestStatusPayloadContract:
         events = await _collect(planner, plan, runtime)
         status = next(e for e in events if e.type == "status").payload
 
-        assert set(status) == {"tokens_used", "steps"}
+        assert set(status) == {"phase", "tokens_used", "steps"}
+        assert status["phase"] == "usage"
         assert isinstance(status["tokens_used"], int)
         for step in status["steps"]:
             assert set(step) == {

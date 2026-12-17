@@ -131,8 +131,10 @@ export async function fetchImageBlob(
   token: string,
   fetchImpl: typeof fetch = globalThis.fetch,
 ): Promise<{ ok: true; blob: Blob } | { ok: false }> {
-  if (!isSafeImageUrl(url)) return { ok: false }
-  const proxyUrl = toProxyImageUrl(url)
+  // 会话内已上传图片的回放路径（相对 URL + Bearer）：放行，fetch 相对路径用当前 origin。
+  const chatImage = url.startsWith('/chat/image/')
+  if (!chatImage && !isSafeImageUrl(url)) return { ok: false }
+  const proxyUrl = chatImage ? url : toProxyImageUrl(url)
   const init: RequestInit = {}
   if (token !== '') {
     init.headers = { Authorization: `Bearer ${token}` }
@@ -314,9 +316,46 @@ const EVENT_HANDLERS = {
     s.timeline.push({ event: 'memory', kind: 'event', text: `召回记忆 ${Array.isArray(p.notes) ? p.notes.length : 0} 条` })
   },
   status: (s, p) => {
-    // 只报用量一项：payload 里另有 snapshot / cost_used，两者都不是一行时间线该承接的东西
-    // （snapshot 展开属 PR-2，金额属 §6 的成本面板射程）。不 dump 未知形状。
-    s.timeline.push({ event: 'status', kind: 'event', text: `模型用量：${count(p, 'tokens_used')} tokens` })
+    // status 有两种真实阶段：意图识别（intent/rewrite_*）与执行统计（tokens_used/steps）。
+    // 旧实现把两者都翻成「模型用量」，连没有 token 字段的意图帧也显示 0 tokens。
+    let text = '执行状态：未给出明细'
+    if (p.phase === 'intent' || 'intent' in p) {
+      const intent = orNone(p, 'intent')
+      const rewritten = p.rewrite_changed === true ? '已改写' : '未改写'
+      text = `意图识别：${intent}；问题${rewritten}`
+    } else if (p.phase === 'attachment') {
+      const accepted = count(p, 'accepted')
+      const rejected = count(p, 'rejected')
+      const skipped = count(p, 'skipped')
+      const reasonLabels: Record<string, string> = {
+        PARSE_TIMEOUT: '解析超时',
+        PDF_PAGES_EXCEEDED: 'PDF 页数超限',
+        PDF_ENCRYPTED: '加密 PDF 不支持',
+        FILE_TYPE_UNSUPPORTED: '类型不支持',
+        TOTAL_BUDGET_EXCEEDED: '附件总量超限',
+        EMPTY_TEXT: '解析结果为空',
+        PARSE_FAILED: '解析失败',
+        PARSE_PROCESS_EXITED: '解析进程异常退出',
+        EXTERNAL_URL_REJECTED: '外部 URL 已拒绝',
+        RESOURCE_LIMIT_FAILED: '解析资源限制未生效',
+        ATTACHMENT_TOTAL_TIMEOUT: '附件总耗时超限',
+      }
+      const reasons = Array.isArray(p.reasons)
+        ? p.reasons.slice(0, 3).map((raw) => {
+          const value = typeof raw === 'string' ? raw : ''
+          const code = value.split(': ').pop() ?? ''
+          return value.replace(code, reasonLabels[code] ?? '解析失败')
+        }).join('；')
+        : ''
+      text = `附件解析：参与 ${accepted} 项；拒绝 ${rejected} 项；跳过 ${skipped} 项` +
+        (reasons ? `（${reasons}）` : '')
+    } else if ('tokens_used' in p || 'steps' in p) {
+      const tokens = count(p, 'tokens_used')
+      const steps = Array.isArray(p.steps) ? p.steps.length : 0
+      const usage = tokens > 0 ? `模型用量 ${tokens} tokens` : 'token 用量未采集到（不代表模型未调用）'
+      text = `执行统计：${steps} 个能力步骤；${usage}`
+    }
+    s.timeline.push({ event: 'status', kind: 'event', text })
   },
   replan: (s, p) => {
     s.timeline.push({ event: 'replan', kind: 'event', text: `推翻前判：${orNone(p, 'from_route')} → ${orNone(p, 'to_route')} ${orNone(p, 'reason')}` })
@@ -362,7 +401,14 @@ const EVENT_HANDLERS = {
     // 此时保留前面 `cache_hit` / `answer` 帧已落的答案，不得因"answer 缺席"清空已渲染内容。
     if (answer !== '') s.answer = answer
     s.terminal = 'completed'
-    s.timeline.push({ event: 'done', kind: 'event', text: '回答已定稿' })
+    const total = count(p, 'tokens_used')
+    s.timeline.push({
+      event: 'done',
+      kind: 'event',
+      text: total > 0
+        ? `回答已定稿；本次请求合计 ${total} tokens（含意图/改写与执行）。`
+        : '回答已定稿；本次请求未采集到 token 用量（不代表模型未调用）。',
+    })
   },
 } satisfies Record<StreamEventType, Handler>
 

@@ -151,8 +151,17 @@ async def test_plan_uses_rewritten_query_for_route(monkeypatch):
         from agent_server.agent.router import RouteDecision
         return RouteDecision(capability="rag", sub_query=question, reason="test")
 
+    async def _no_l1_hint(_question):
+        return None
+
     monkeypatch.setattr(det_mod, "decide_route", fake_decide_route)
-    monkeypatch.setattr(det_mod, "get_settings", lambda: _settings_with())
+    # 前置条件显式化：L1 短路会吞掉这条指代追问，本用例只验改写文本进入 LLM 路由。
+    monkeypatch.setattr(det_mod, "l1_route_hint_async", _no_l1_hint)
+    monkeypatch.setattr(
+        det_mod,
+        "get_settings",
+        lambda: _settings_with(intent_enabled=True, rewrite_enabled=True),
+    )
 
     planner = DeterministicPlanner()
     plan = await planner.plan(PlannerContext(
@@ -206,6 +215,8 @@ async def test_execute_emits_route_evidence_status_answer():
     ev_ev = events[1]
     assert ev_ev.payload["count"] == 2
     assert ev_ev.payload["preview"] == "搜索证据一"
+    # status 必须自报阶段：前端据此把意图帧与 token 统计帧翻成不同人话。
+    assert events[2].payload["phase"] == "usage"
     answer_ev = events[3]
     assert "（无 LLM 模式）" in answer_ev.payload["text"]
     assert "搜索证据一" in answer_ev.payload["text"]
@@ -223,6 +234,7 @@ async def test_status_event_does_not_leak_rewritten_query(monkeypatch):
     status_events = [e for e in events if e.type == "status"]
     # 第一个 status 是意图/改写事件（execute 开头），不应含改写全文
     first = status_events[0]
+    assert first.payload["phase"] == "intent"
     assert first.payload["intent"] == "rag_knowledge"
     assert first.payload["rewrite_changed"] is True
     assert "知识图谱那篇文档的图片" not in str(first.payload)

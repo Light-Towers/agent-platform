@@ -74,6 +74,23 @@ def _bearer(tenant="tenantA", user="userB", *, role=None):
     return {"Authorization": f"Bearer {tok}"}
 
 
+def test_skip_prefix_allows_ui_assets_when_enforce_missing():
+    """TENANT_JWT_ENFORCE=true 下静态 UI 前缀放行，API 仍需身份。"""
+    tenant_for_ui, ui_status = _run(
+        {"verify": _verify, "verify_header": None, "enforce_missing": True, "skip_prefixes": ("/ui",)},
+        {},
+        path="/ui/assets/app.js",
+    )
+    assert ui_status == 200 and tenant_for_ui == "<unbound>"
+
+    _, api_status = _run(
+        {"verify": _verify, "verify_header": None, "enforce_missing": True, "skip_prefixes": ("/ui",)},
+        {},
+        path="/query",
+    )
+    assert api_status == 401
+
+
 def test_valid_bearer_binds_tenant():
     tenant, status = _run({"verify": _verify, "verify_header": None}, _bearer())
     assert status == 200 and tenant == "tenantA"

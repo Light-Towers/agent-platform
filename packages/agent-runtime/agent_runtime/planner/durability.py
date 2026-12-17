@@ -16,6 +16,8 @@ import time
 import uuid
 from typing import Any
 
+from agent_runtime.planner.execution_policy import CHECKPOINT_WRITE, guard_effect
+
 
 class ExecutionNotOwned(RuntimeError):
     """§HA（C1 fail-closed）：执行所有权获取失败（acquire 返回 False）。
@@ -93,6 +95,7 @@ class InMemoryCheckpointStore(CheckpointStore):
         return self._store.get(execution_id)
 
     async def save(self, checkpoint: Checkpoint) -> None:
+        guard_effect(CHECKPOINT_WRITE)
         self._store[checkpoint.execution_id] = checkpoint
 
 

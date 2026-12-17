@@ -39,6 +39,12 @@ from agent_runtime.planner.durability import (
     InMemoryExecutionOwnershipStore,
     reap_stale_executions,
 )
+from agent_runtime.planner.execution_policy import (
+    EvaluationExecutionPolicy,
+    bind_policy,
+    guard_effect,
+    unbind_policy,
+)
 from agent_runtime.trajectory.models import TrajectoryStep
 
 StreamEventType = Literal["route", "evidence", "memory", "answer", "error", "status", "replan", "suspended"]
@@ -142,6 +148,8 @@ class Plan(BaseModel):
     # 会话上传图片（data URI 列表，plan-image-qa-fullstack-2026-11-23）；空 = 纯文本请求。
     # 带默认值，旧调用方零影响；deterministic 的 _compose 据此切换多模态合成。
     images: list[str] = Field(default_factory=list)
+    # 会话上传文档：[{name, text}]，注入合成 prompt；空 = 无附件。
+    files: list[dict[str, str]] = Field(default_factory=list)
     # 层次2：透传 handler 早段算出的意图/改写，供 execute 发 status 事件与响应回显。
     intent: str = ""
     rewritten_query: str = ""
@@ -184,10 +192,17 @@ class PlannerContext(BaseModel):
     # 会话上传图片（data URI 列表，plan-image-qa-fullstack-2026-11-23）。
     images: list[str] = Field(default_factory=list)
 
+    # 会话上传文档：[{name, text}]，后端已抽文本；注入 prompt 供当场问答（不入知识库）。
+    files: list[dict[str, str]] = Field(default_factory=list)
+
     # 层次2（plan-query-intent-rewrite-wiring）：handler 早段算出的意图标签与改写后 query。
     # 带默认值，旧调用方零影响；intended 为空 = 未启用/降级，Planner 用 question 原文。
     intent: str = ""
     rewritten_query: str = ""
+
+    # P0-5：统一副作用策略。默认 None = 生产行为完全不变；评测路径显式注入。
+    # 重规划构造的新 PlannerContext 必须透传本字段，否则评测态会丢失。
+    execution_policy: EvaluationExecutionPolicy | None = None
 
 
 @dataclass(frozen=True)
@@ -284,6 +299,8 @@ class ExecutionContext:
     trace_id: str | None = None
     # 取消令牌（asyncio.Event 或外部信号）
     cancellation_token: Any = None
+    # P0-5：随执行绑定的副作用策略（由 PlannerRuntime.execution 注入）。
+    execution_policy: EvaluationExecutionPolicy | None = None
 
     @property
     def call_depth(self) -> int:
@@ -412,6 +429,7 @@ class PlannerRuntime:
         post_execution_hooks: list[Any] | None = None,
         awaitable_task_store: Any = None,
         human_task_store: Any = None,
+        execution_policy: EvaluationExecutionPolicy | None = None,
     ):
         self.registry = registry
         self.llm = llm
@@ -424,6 +442,8 @@ class PlannerRuntime:
         self.max_cost = max_cost
         self.trajectory_store = trajectory_store
         self.checkpoint_store = checkpoint_store
+        # P0-5：统一副作用策略（默认 None = 生产行为不变）
+        self.execution_policy = execution_policy
         # §HA（H2）：副作用审计/幂等存储，运行时 delegate 成功后落库，配合 checkpoint
         # 使 B 接管 resume 时可判断哪些 step 已真正落地（effectively-once 证据）。
         self.side_effect_store = side_effect_store
@@ -536,6 +556,7 @@ class PlannerRuntime:
                 workspace_id=self._workspace_id,
                 user_id=self._user_id,
             ),
+            execution_policy=self.execution_policy,
         )
         # 组合静态校验（plan 期 fail-fast）：非法组合不进入执行。
         # 仅真实 CapabilityRegistry 具备 assert_composition_valid；测试替身（_FakeRegistry 等）
@@ -577,6 +598,9 @@ class PlannerRuntime:
 
             hb_task = asyncio.create_task(_heartbeat())
 
+        # P0-5：把评测策略绑定到当前 asyncio task，写入边界据此 Fail Closed。
+        # 生产策略为 None 时 bind_policy 返回 None，零开销且行为不变。
+        policy_tokens = bind_policy(self.execution_policy)
         token = self._ctx_var.set(ctx)
         rt_token = _runtime_var.set(self)
         try:
@@ -591,6 +615,7 @@ class PlannerRuntime:
             await self.ownership_store.release(eid, owner)
             self._ctx_var.reset(token)
             _runtime_var.reset(rt_token)
+            unbind_policy(policy_tokens)
 
     async def reap_stale(self, *, on_stale=None) -> "list[str]":
         """回收 stale 执行（§11 stale execution recovery 生命周期入口）。
@@ -621,6 +646,14 @@ class PlannerRuntime:
         ctx = self._ctx_var.get()
         if ctx is None:
             raise CapabilityCompositionError("capability_guard 须在 execution() 边界内使用")
+        # P0-5：Capability 执行边界的效果门禁。仅声明 read_only 的 Capability
+        # 在评测态放行；无契约/可写契约视为写效果，Fail Closed。
+        try:
+            _contract = getattr(self.registry.get(name), "effect_contract", None)
+        except (KeyError, AttributeError):
+            _contract = None
+        _effect = "read" if _contract is not None and _contract.is_read_only() else "write"
+        guard_effect(_effect, policy=ctx.execution_policy)
         ctx.enter_capability(name, kwargs)
         try:
             yield

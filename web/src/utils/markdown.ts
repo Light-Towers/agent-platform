@@ -9,7 +9,9 @@
  * 支持的子集（够覆盖 /query 答案与 /history 原文里实际出现的格式）：
  *   · **加粗**  → 行内 strong
  *   · `行内码`  → 行内 code
+ *   · \(...\)  → 行内数学文本（只做 LaTeX 轻量归一化，不解析成 HTML）
  *   · "1. xxx" / "- xxx" / "* xxx" → 有序/无序列表项（连续行合并成一个 list 块）
+ *   · \[ ... \] → 独立数学块（内部行合并，不让反斜杠独占一行）
  *   · ``` 起止   → 代码块（内部原样，不做行内解析）
  *   · 其它      → 段落（连续行合并，空行分段）
  *
@@ -24,6 +26,7 @@ export type InlineToken =
   | { kind: 'text'; text: string }
   | { kind: 'strong'; text: string }
   | { kind: 'code'; text: string }
+  | { kind: 'math'; text: string }
   | { kind: 'ref'; text: string }
   | { kind: 'sub'; text: string }
   | { kind: 'sup'; text: string }
@@ -32,8 +35,25 @@ export type MdBlock =
   | { kind: 'paragraph'; lines: readonly InlineToken[][] }
   | { kind: 'list'; ordered: boolean; items: readonly InlineToken[][] }
   | { kind: 'code'; lines: readonly string[] }
+  | { kind: 'math'; lines: readonly string[] }
   | { kind: 'heading'; level: number; tokens: readonly InlineToken[] }
   | { kind: 'table'; rows: readonly (readonly InlineToken[][])[] }
+
+/**
+ * 数学公式只做可见字符归一化，不把 LaTeX 当 HTML 解析。
+ * \(...\) / \[...\] 的定界符在 parseInline / parseMarkdown 中剥掉；
+ * \quad / \, 这类排版命令转成空格，避免反斜杠原样上屏。
+ */
+function normalizeMath(expr: string): string {
+  return expr
+    .replace(/\\quad|\\qquad/g, ' ')
+    .replace(/\\[,;!]/g, ' ')
+    .replace(/\\left|\\right/g, '')
+    .replace(/\\cdot/g, '·')
+    .replace(/\\times/g, '×')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
 
 /** 解析一行里的 **加粗**、`行内码` 与 `[n]` 引用角标；未闭合的标记按普通文本保留，不吞字。 */
 export function parseInline(line: string, extended = false): InlineToken[] {
@@ -59,6 +79,15 @@ export function parseInline(line: string, extended = false): InlineToken[] {
         flush()
         out.push({ kind: 'code', text: line.slice(i + 1, end) })
         i = end + 1
+        continue
+      }
+    }
+    if (line.startsWith('\\(', i)) {
+      const end = line.indexOf('\\)', i + 2)
+      if (end > i + 2) {
+        flush()
+        out.push({ kind: 'math', text: normalizeMath(line.slice(i + 2, end)) })
+        i = end + 2
         continue
       }
     }
@@ -121,6 +150,26 @@ export function parseMarkdown(text: string, extended = false): MdBlock[] {
       }
       if (i < lines.length) i += 1 // 跳过收尾 ```
       blocks.push({ kind: 'code', lines: code })
+      continue
+    }
+
+    // LaTeX \[...\]：聊天答案是多行定界符，合并成一个数学块，不让反斜杠独占行。
+    if (line.trimStart().startsWith('\\[')) {
+      const mathLines: string[] = []
+      const first = line.trim().slice(2)
+      if (first.trimEnd().endsWith('\\]')) {
+        mathLines.push(normalizeMath(first.trimEnd().slice(0, -2)))
+        i += 1
+      } else {
+        if (first.trim() !== '') mathLines.push(normalizeMath(first))
+        i += 1
+        while (i < lines.length && !(lines[i] ?? '').trim().startsWith('\\]')) {
+          mathLines.push(normalizeMath(lines[i] ?? ''))
+          i += 1
+        }
+        if (i < lines.length) i += 1
+      }
+      blocks.push({ kind: 'math', lines: mathLines })
       continue
     }
 
@@ -193,8 +242,12 @@ export function parseMarkdown(text: string, extended = false): MdBlock[] {
     const para: InlineToken[][] = []
     while (i < lines.length) {
       const l = lines[i] ?? ''
-      const isNewBlock = extended && (
-        /^#{1,6}\s+/.test(l) || /^<table\b/i.test(l.trimStart()) || l.trimStart().startsWith('$$')
+      const isNewBlock = (
+        l.trimStart().startsWith('\\[') || (
+          extended && (
+            /^#{1,6}\s+/.test(l) || /^<table\b/i.test(l.trimStart()) || l.trimStart().startsWith('$$')
+          )
+        )
       )
       if (l.trim() === '' || l.trimStart().startsWith('```') || listLine(l) || isNewBlock) break
       para.push(parseInline(l, extended))

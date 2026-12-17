@@ -58,9 +58,28 @@ class Settings(BaseLLMSettings):
     vl_api_key: str = ""
     image_qa_enabled: bool = True  # 关掉时带图请求降级为文本占位，不崩
     image_qa_force_deterministic: bool = True  # 带图请求强制走 deterministic（graph 路径不支持图）
+    # 解析与图片资源预算（plan-query-lifecycle-global-contract-2026-12-13 P2）
+    document_pdf_max_pages: int = 200
+    document_parse_max_files: int = 4
+    document_parse_max_chars_per_file: int = 30000
+    document_parse_total_chars: int = 60000
+    document_parse_timeout_seconds: float = 10.0
+    document_parse_total_timeout_seconds: float = 30.0
+    document_parse_concurrency: int = 2
+    document_parse_cpu_limit_seconds: int = 5
+    document_parse_memory_limit_mb: int = 768
+    document_parse_file_size_limit_mb: int = 1
+    image_max_pixels: int = 20_000_000
+    image_max_dimension: int = 8192
+    image_max_frames: int = 200
+    image_data_uri_max_chars: int = 8 * 1024 * 1024
+    image_decode_concurrency: int = 2
+
     # 会话上传图片存 PG bytea（chat_images 表）；单张上限字节数 + 保留天数（TTL 清理）
     chat_image_max_bytes: int = 5 * 1024 * 1024
+    chat_file_max_bytes: int = 20 * 1024 * 1024   # 对话文档上传单文件大小上限（PDF/docx/txt/md）
     chat_image_ttl_days: int = 7
+    chat_file_ttl_days: int = 7                   # chat_files 与图片同 TTL，启动时+每日回收
 
     # Embedding 补充字段
     embedding_mode: str = "auto"  # auto | mock | remote
@@ -219,6 +238,10 @@ class Settings(BaseLLMSettings):
     # distributed -> PG 必须（无 DATABASE_URL 启动即报错，fail fast）
     runtime_mode: str = "local"
 
+    # 分布式 session lease（仅 runtime_mode=distributed 使用）
+    coordination_lease_ttl_seconds: float = 300.0
+    coordination_lease_heartbeat_seconds: float = 60.0
+
     # V3 Phase 2: ExecutionScheduler（opt-in，默认关）
     # 启用后请求过 Queue → Dispatch → Execute，未启用时走原路径（Admission → Planner → Execute）
     scheduler_enabled: bool = False
@@ -230,6 +253,30 @@ class Settings(BaseLLMSettings):
     # 关闭时 Reaper 逐字保持旧行为（只标 FAILED + 释放 slot）。
     scheduler_recovery_enabled: bool = False
     scheduler_recovery_max_retries: int = 3
+
+    # Evaluation Integration：历史上按 opt-in 设计；当前值为 True，是用户明确
+    # 要求打开的部署态，不是"接线即启用"的静默回退。恢复默认关只需改回 False。
+    # 打开后才暴露 POST /evaluations；数据集真值在 git，Langfuse 只做实验与评分存储。
+    evaluation_enabled: bool = True
+    # P1 任务级并发上限（按 Run 而非按 case）；Langfuse Runner 内部仍固定单并发。
+    evaluation_max_concurrency: int = 1
+    # P2 Release Gate：默认关闭，部署配置显式开启。
+    release_gate_enabled: bool = False
+    # P3 Release Management：默认关闭，部署态显式开启。
+    release_management_enabled: bool = False
+    # P2 可信部署来源：逗号分隔白名单；为空表示没有可验证部署来源。
+    trusted_deployment_ids: str = ""
+    trusted_service_config_versions: str = ""
+    trusted_image_digests: str = ""
+    # 服务端部署注册表：JSON object，key=deployment_id，
+    # value={image_digest, service_config_version, environment}。
+    trusted_deployment_registry: str = ""
+
+    # 部署版本：Dockerfile 把 build-arg GIT_REV 同时写成 ENV 与容器内文件，
+    # 这里由 pydantic-settings 从 ENV 读取；未设置时为空，不伪造版本。
+    git_rev: str = ""
+    # 部署镜像 digest；由运维在部署配置中注入，不接受客户端传入。
+    image_digest: str = ""
 
     # V3-6 Layer B: 大 payload 外部化（opt-in，默认关）。开启后 checkpoint 的 completed 里
     # 超阈值的节点结果落到 blob store，JSONB 只留 reference（缺口 7）。

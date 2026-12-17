@@ -60,8 +60,9 @@ import {
   type Credentials,
 } from '../api/auth.ts'
 import { announceToken, onSharedToken, requestToken } from '../api/tabSync.ts'
+import { fetchTaskObservability, type TaskRunInfo } from '../api/tasks.ts'
 import { streamQuery, type StreamQueryOptions } from '../api/sse.ts'
-import { initialState, pushBanner, type StreamSnapshot, type Terminal, type TimelineEntry } from './sseReducer.ts'
+import { applyFrame, initialState, pushBanner, type StreamSnapshot, type Terminal, type TimelineEntry } from './sseReducer.ts'
 
 /** 终态三值的类型从本件再转一次：组件读的是本件的 `terminal`，不该为了拿一个类型
  *  而去 import 传输层（那条边会把 PR-2 的组件绑回 sse.ts 的形状上）。同一条理由也适用于
@@ -90,9 +91,26 @@ const ranOnce = ref(false)
 const knowledgeScope = ref('')
 /** 会话传图（plan-image-qa-fullstack）：本轮待发送的图片 ref，ask() 后清空。 */
 const pendingImages = ref<string[]>([])
+/** 本轮待发送的文档附件（chat-files 不透明 ref + 展示元数据），ask() 后清空。 */
+const pendingFiles = ref<{ ref: string; name: string; mime: string }[]>([])
 const snap = ref<StreamSnapshot>(initialState())
 const bannerList = ref<string[]>([])
 const foldedCount = ref(0)
+
+/* ---- 任务级可观测性（回放态）----
+ * 实时轮的数据住在 `snap`（易失：ask 开头/resetRound 即清）；历史任务的过程住在
+ * 服务端（migration 034：task_runs/task_events/task_evidence）。`replay` 非 null =
+ * 正在查看历史任务，两个过程面板（EvidenceList/Timeline）的数据源由 display* computed
+ * 切到 `replay.snap`。回放重建**不走第二套渲染逻辑**：把服务端落库的帧 payload 逐帧
+ * 重喂给与实时同一条 `applyFrame` 归约器——依据进表门（count>0 且 preview 非空）与
+ * 时间线形状因此与实时完全一致，不存在"回放另拼一份文案"的实现漂移。 */
+interface ReplayState {
+  task: TaskRunInfo
+  snap: StreamSnapshot
+  loading: boolean
+  error: '' | 'forbidden' | 'missing' | 'failed'
+}
+const replay = ref<ReplayState | null>(null)
 
 /* ---- 登录态（PR-2b）----
  * `authToken` 是内存位（页面每次读都从这一份走），`sessionStorage` 只是「刷新后还能捡回来」
@@ -108,10 +126,9 @@ const authBusy = ref(false)
 /** 登录面最近一次需要给人读的句（与 `bannerList` 分开：那些是对话本轮的事实，这一格是入口面的状态）。
  *  本件只到 `authNoticeText` 为止，给组件读的是下面那个 computed（与 `bannerList`/`banners` 同一对形状）。 */
 const authNoticeText = ref('')
-/** 同页两态（登录 / 创建账号）。默认落在**创建账号**上：部署默认 `SIGNUP_ENABLED=true` 且
- *  首账号即管理员（方案 D-f/D-g），第一屏的人八成还没有账号；已有账号的人提交后拿到 409
- *  会被自动切回登录态（见 `submitCredentials`），这正是用户原话里那两句的顺序。 */
-const authMode = ref<AuthMode>('register')
+/** 同页两态（登录 / 创建账号）。默认落在**登录**上：登录页的主任务就是登录，
+ *  创建账号降级为表单下方的次要入口；仍保留 409→登录态的自动补发（见 `submitCredentials`）。 */
+const authMode = ref<AuthMode>('login')
 
 /** 本轮已经晋升到 banner 的时间线条数。时间线在一轮内只追加，所以一个下标就够。 */
 let promoted = 0
@@ -157,6 +174,44 @@ const busy = computed(() => streaming.value)
 const hasRound = computed(() => ranOnce.value)
 const banners = computed<readonly string[]>(() => bannerList.value)
 const dropped = computed(() => foldedCount.value)
+
+/* ---- 回放态的只读视图（两个过程面板读 display*，不各自判源）----
+ * 回放态显示历史任务快照，实时态显示本轮 snap——组件只认 display*，数据源切换只在此一处。 */
+const isReplaying = computed(() => replay.value !== null)
+const replayTask = computed<TaskRunInfo | null>(() => replay.value?.task ?? null)
+const replayLoading = computed(() => replay.value?.loading === true)
+const replayError = computed(() => replay.value?.error ?? '')
+/** 回放态下面板的状态行文案（loading/无权/无留存/失败四支单一实现，两组件共用）。 */
+const replayNote = computed(() => {
+  const state = replay.value
+  if (state === null) return ''
+  if (state.loading) return '正在加载该任务的过程…'
+  switch (state.error) {
+    case 'forbidden':
+      return '当前账号无权查看该任务的过程（查看过程仅管理员）。'
+    case 'missing':
+      return '该任务没有留存过程数据（可能产生于本能力上线前，或服务端未记录到帧）。'
+    case 'failed':
+      return '任务过程回放加载失败，请稍后重试。'
+    default:
+      return ''
+  }
+})
+const displayTimeline = computed<readonly TimelineEntry[]>(() =>
+  replay.value ? replay.value.snap.timeline : snap.value.timeline)
+const displayEvidence = computed(() =>
+  replay.value ? replay.value.snap.evidence : snap.value.evidence)
+const displayTerminal = computed<Terminal>(() => {
+  if (replay.value === null) return snap.value.terminal
+  const status = replay.value.task.status
+  if (status === 'completed') return 'completed'
+  if (status === 'failed' || status === 'rejected' || status === 'cancelled') return 'failed'
+  return 'open'  // running/未知：按未完成渲染，不猜终态
+})
+const displayRequestId = computed(() =>
+  replay.value ? replay.value.task.request_id : snap.value.requestId)
+const displayEventCount = computed(() => displayTimeline.value.length)
+const displayEvidenceCount = computed(() => displayEvidence.value.length)
 
 /** 提交按钮的可用性。只看两态：正在流、输入为空。 */
 const canSubmit = computed(() => !streaming.value && question.value.trim() !== '')
@@ -230,6 +285,8 @@ async function ask(fetchImpl?: typeof fetch, sessionId?: string): Promise<void> 
   ranOnce.value = true
   snap.value = initialState()
   promoted = 0
+  // 回放态提交新问题：display* 立刻切回本轮 snap，流式期间过程面板不再指向旧任务。
+  replay.value = null
   // `fetchImpl` 只能**条件展开**（与 `sse.ts` 里 `signal` 那一条同因，但形状不同）：
   //   ① `exactOptionalPropertyTypes` 下 `T | undefined` 摊进可选属性会当场红（可选≠可写 undefined）；
   //   ② `StreamQueryOptions` 的字段是 `readonly`，也不能先建对象再赋值。
@@ -244,6 +301,7 @@ async function ask(fetchImpl?: typeof fetch, sessionId?: string): Promise<void> 
     ...(sessionId !== undefined && sessionId !== '' ? { sessionId } : {}),
     ...(knowledgeScope.value !== '' ? { knowledgeId: knowledgeScope.value } : {}),
     ...(pendingImages.value.length > 0 ? { images: [...pendingImages.value] } : {}),
+    ...(pendingFiles.value.length > 0 ? { files: pendingFiles.value.map((f) => ({ ...f })) } : {}),
   }
   try {
     const final = await streamQuery(opts)
@@ -263,6 +321,7 @@ async function ask(fetchImpl?: typeof fetch, sessionId?: string): Promise<void> 
     activeController = null
     streaming.value = false
     pendingImages.value = []  // 图片是一次性的，发完即清（避免下一轮误带）
+    pendingFiles.value = []
   }
 }
 
@@ -284,11 +343,56 @@ function clearBanners(): void {
 }
 
 /** 切换会话时清掉本轮快照：那轮对话已从服务端 /history 回填成消息，本轮气泡不能再挂着
- * 造成重复显示。只重置"本轮"三态（答案/事件/徽标+hasRound），不动登录态、提示、问题输入。 */
+ *  造成重复显示。只重置"本轮"三态（答案/事件/徽标+hasRound），不动登录态、提示、问题输入。 */
 function resetRound(): void {
   snap.value = initialState()
   ranOnce.value = false
   promoted = 0
+  // 任务回放是服务端证据的面：切换会话必须回到实时态，不能把上一会话的任务过程带走。
+  replay.value = null
+}
+
+/* ---- 任务过程回放动作 ---- */
+
+/** 打开一个历史任务的过程回放：拉服务端落库帧，逐帧重喂 applyFrame 重建快照。 */
+async function openTaskReplay(taskId: string, fetchImpl?: typeof fetch): Promise<void> {
+  if (taskId === '') return
+  const emptyTask: TaskRunInfo = {
+    request_id: taskId, thread_id: '', session_id: '', status: '',
+    question_preview: '', answer_preview: '', error: '',
+    started_at: null, finished_at: null,
+  }
+  replay.value = { task: emptyTask, snap: initialState(), loading: true, error: '' }
+  const result = await fetchTaskObservability(authToken.value, taskId, fetchImpl, handleSessionExpired)
+  // 回放途中人可能已切走（再次点击/关闭）：只有仍是本任务时才落值，防旧响应盖新视图。
+  if (replay.value === null || replay.value.task.request_id !== taskId) return
+  if (result.kind === 'ok') {
+    let rebuilt = initialState()
+    rebuilt = { ...rebuilt, requestId: result.task.request_id, threadId: result.task.thread_id }
+    for (const ev of result.events) {
+      rebuilt = applyFrame(rebuilt, ev.event, JSON.stringify(ev.payload))
+    }
+    replay.value = { task: result.task, snap: rebuilt, loading: false, error: '' }
+    return
+  }
+  const task = replay.value.task
+  const error = result.kind === 'failed' ? 'failed' : result.kind
+  const message = result.kind === 'failed'
+    ? result.message
+    : result.kind === 'forbidden'
+      ? '无权查看该任务的过程（需要观测权限）'
+      : '该任务不存在或已被清理'
+  replay.value = {
+    task: { ...task, error: message },
+    snap: initialState(),
+    loading: false,
+    error,
+  }
+}
+
+/** 关闭回放：面板数据源切回实时本轮快照。 */
+function closeTaskReplay(): void {
+  replay.value = null
 }
 
 /** 空态那个示例按钮：只填输入框，不直接发请求 —— 发不发由人按提交决定。 */
@@ -337,6 +441,11 @@ function dropSession(notice: string): void {
   authFeaturesRef.value = []
   authState.value = 'anonymous'
   authNoticeText.value = notice
+  // 跨登录态清掉本轮实时快照与输入：换账号后 canChat=true 直接渲染 ChatView，
+  // 残留的 snap 会把上一人的回答/依据/终态/徽标带给下一个人（replay 同理）。
+  // 不清 chatHistory：那是已发生的读数，登出不抹除历史。
+  resetRound()
+  question.value = ''
 }
 
 /**
@@ -522,6 +631,7 @@ async function signOut(fetchImpl?: typeof fetch): Promise<void> {
     authToken,
     knowledgeScope,
     pendingImages,
+    pendingFiles,
     canSubmit,
     waiting,
     traceNote,
@@ -543,5 +653,18 @@ async function signOut(fetchImpl?: typeof fetch): Promise<void> {
     submitCredentials,
     resumeSession,
     signOut,
+    isReplaying,
+    replayTask,
+    replayLoading,
+    replayError,
+    replayNote,
+    displayTimeline,
+    displayEvidence,
+    displayTerminal,
+    displayRequestId,
+    displayEventCount,
+    displayEvidenceCount,
+    openTaskReplay,
+    closeTaskReplay,
   }
 })

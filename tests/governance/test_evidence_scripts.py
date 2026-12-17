@@ -143,10 +143,27 @@ def test_real_workflows_docs_only_does_not_expect_ha_or_assembly():
     assert expected == {"Analyze (actions)", "Analyze (python)", "ci"}, sorted(expected)
 
 
-def test_real_workflows_runtime_change_expects_ha():
+def test_real_workflows_runtime_change_expects_ci_and_ha():
     texts = _verify.load_workflow_texts(REPO_ROOT)
-    expected, _ = _verify.derive_expected_checks(texts, ["packages/agent-runtime/sandbox.py", "tests/ha/test_x.py"])
-    assert {"ci", "ha", "assembly"} <= expected, sorted(expected)
+    expected, _ = _verify.derive_expected_checks(
+        texts,
+        ["packages/agent-runtime/agent_runtime/db.py", "tests/ha/test_x.py"],
+    )
+    assert {"ci", "ha"} <= expected, sorted(expected)
+    assert "assembly" not in expected, sorted(expected)
+
+
+def test_real_workflows_deployment_change_expects_assembly():
+    texts = _verify.load_workflow_texts(REPO_ROOT)
+    expected, _ = _verify.derive_expected_checks(texts, ["Dockerfile"])
+    assert {"ci", "assembly"} <= expected, sorted(expected)
+
+
+def test_freeze_check_reuses_ci_ha_and_assembly():
+    text = (REPO_ROOT / ".github/workflows/freeze-check.yml").read_text(encoding="utf-8")
+    assert "./.github/workflows/agent-platform-ci.yml" in text
+    assert "./.github/workflows/agent-platform-ha.yml" in text
+    assert "./.github/workflows/ha-assembly.yml" in text
 
 
 def test_missing_workflow_dir_raises_not_silently_empty(tmp_path):

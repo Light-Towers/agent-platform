@@ -38,12 +38,15 @@ def _message_to_record(msg, idx: int) -> dict:
             created = datetime.fromisoformat(ts) if isinstance(ts, str) else ts
         except ValueError:
             created = None
+    # 本轮附带的图片/文件元数据（写在 additional_kwargs，老数据无此键 ⇒ 空列表）。
+    attachments = getattr(msg, "additional_kwargs", {}).get("attachments", []) or []
     return {
         "index": idx,
         "role": role,
         "content": content,
         "id": getattr(msg, "id", None),
         "created_at": created.isoformat() if isinstance(created, datetime) else None,
+        "attachments": attachments,
     }
 
 

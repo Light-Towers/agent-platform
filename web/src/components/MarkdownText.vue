@@ -1,7 +1,8 @@
 <!-- ============================================================================
  * MarkdownText.vue — 聊天气泡里的极简 Markdown 渲染（零依赖、零 v-html）
  *
- * 只渲染 markdown.ts 解析出的四种块：段落 / 有序或无序列表 / 代码块 + 行内加粗与行内码。
+ * 只渲染 markdown.ts 解析出的块：段落 / 列表 / 代码块 / 数学块，
+ * 行内支持加粗、行内码、行内公式；全部结构来自 parser，不解释 HTML。
  * 全部走 Vue 插值（{{}}），模型输出永远是文本节点，绝不进 v-html ⇒ 无 XSS 面。
  * 行内 token 交给 InlineTokens.vue 渲染（模板保持干净、无 format 告警）。
  * 本件无 <style> 块；形状类落在 base.css（见 ThemeToggle.vue 头注同一理由）。
@@ -105,6 +106,13 @@ const blocks = computed(() => parseMarkdown(props.text, props.extended))
           />
         </li>
       </ul>
+
+      <div
+        v-else-if="block.kind === 'math'"
+        class="md-text__math-block"
+      >
+        {{ block.lines.join('\n') }}
+      </div>
 
       <pre
         v-else

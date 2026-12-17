@@ -18,8 +18,10 @@ FAIL，门禁策略单一来源见 conftest `pg_gate` fixture，W-3）。
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
+from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 import pytest
@@ -151,6 +153,223 @@ async def test_fresh_db_full_migration_chain(scratch_pool):
     applied_again = await run_migrations(scratch_pool)
     assert applied_again == []
     assert await get_current_version(scratch_pool) == max_version
+
+
+async def test_v29_down_up_is_idempotent_on_real_pg(scratch_pool):
+    """029 真 PG down/up 回归：不能只靠静态 SQL 字符串判断可逆性。"""
+    from agent_runtime.migrations import runner
+    from agent_runtime.migrations.base import discover
+
+    await runner.run_migrations(scratch_pool)
+    assert (discover() and True)
+
+    mig_dir = Path(runner.__file__).parent
+    down_sql = (mig_dir / "029_release_gate_final_audit.down.sql").read_text(encoding="utf-8")
+    up_sql = (mig_dir / "029_release_gate_final_audit.up.sql").read_text(encoding="utf-8")
+
+    async def _execute_script(sql: str) -> None:
+        async with scratch_pool.connection() as conn:
+            for statement in sql.split(";"):
+                if statement.strip():
+                    await conn.execute(statement)
+
+    await _execute_script(down_sql)
+    async with scratch_pool.connection() as conn:
+        row = await (await conn.execute(
+            "SELECT to_regclass('public.evaluation_run_deployments')"
+        )).fetchone()
+        assert row[0] is None
+
+    await _execute_script(up_sql)
+    async with scratch_pool.connection() as conn:
+        row = await (await conn.execute(
+            "SELECT to_regclass('public.evaluation_run_deployments')"
+        )).fetchone()
+        assert row[0] == "evaluation_run_deployments"
+
+
+async def test_v31_down_up_is_idempotent_on_real_pg(scratch_pool):
+    """031 真 PG down/up 回归：Release Management 对象可回滚并重建。"""
+    from agent_runtime.migrations import runner
+
+    await runner.run_migrations(scratch_pool)
+    mig_dir = Path(runner.__file__).parent
+    down_sql = (mig_dir / "031_release_management.down.sql").read_text(encoding="utf-8")
+    up_sql = (mig_dir / "031_release_management.up.sql").read_text(encoding="utf-8")
+
+    async def _execute_script(sql: str) -> None:
+        async with scratch_pool.connection() as conn:
+            for statement in sql.split(";"):
+                if statement.strip():
+                    await conn.execute(statement)
+
+    await _execute_script(down_sql)
+    async with scratch_pool.connection() as conn:
+        row = await (await conn.execute(
+            "SELECT to_regclass('public.release_audit_events')"
+        )).fetchone()
+        assert row[0] is None
+
+    await _execute_script(up_sql)
+    async with scratch_pool.connection() as conn:
+        for table in (
+            "release_artifacts", "releases", "release_deployments", "release_audit_events"
+        ):
+            row = await (await conn.execute(
+                f"SELECT to_regclass('public.{table}')"
+            )).fetchone()
+            assert row[0] == table
+        constraints = await (await conn.execute(
+            "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+            "WHERE connamespace='public'::regnamespace AND conrelid::regclass::text IN "
+            "('release_artifacts','releases','release_deployments','release_audit_events')"
+        )).fetchall()
+        definitions = "\n".join(str(row[0]) for row in constraints)
+        assert "UNIQUE (tenant_id, release_id, environment)" in definitions
+        assert "FOREIGN KEY (tenant_id, release_id, environment)" in definitions
+        indexes = await (await conn.execute(
+            "SELECT indexname FROM pg_indexes WHERE schemaname='public' "
+            "AND tablename IN ('releases','release_audit_events')"
+        )).fetchall()
+        names = {str(row[0]) for row in indexes}
+        assert {"idx_releases_scope", "idx_release_audit_scope"} <= names
+
+        await conn.execute(
+            "INSERT INTO release_artifacts "
+            "(id, tenant_id, release_id, artifact_hash) VALUES (%s,%s,%s,%s)",
+            ("artifact-a", "tenant-a", "release-a", "hash-a"),
+        )
+        await conn.execute(
+            "INSERT INTO releases "
+            "(id, tenant_id, release_id, artifact_id, environment, gate_id, status) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s)",
+            ("release-row-a", "tenant-a", "release-a", "artifact-a", "staging", "gate-a", "DRAFT"),
+        )
+        await conn.execute(
+            "INSERT INTO release_deployments "
+            "(id, tenant_id, release_id, deployment_id, kind, environment) "
+            "VALUES (%s,%s,%s,%s,%s,%s)",
+            ("dep-a", "tenant-a", "release-row-a", "dep-deploy", "DEPLOY", "staging"),
+        )
+        await conn.execute(
+            "INSERT INTO release_deployments "
+            "(id, tenant_id, release_id, deployment_id, kind, environment) "
+            "VALUES (%s,%s,%s,%s,%s,%s)",
+            ("dep-b", "tenant-a", "release-row-a", "dep-rollback", "ROLLBACK", "staging"),
+        )
+        from psycopg.errors import ForeignKeyViolation
+        with pytest.raises(ForeignKeyViolation):
+            await conn.execute(
+                "INSERT INTO release_deployments "
+                "(id, tenant_id, release_id, deployment_id, kind, environment) "
+                "VALUES (%s,%s,%s,%s,%s,%s)",
+                ("dep-bad-env", "tenant-a", "release-row-a", "dep-bad-env", "DEPLOY", "production"),
+            )
+        with pytest.raises(ForeignKeyViolation):
+            await conn.execute(
+                "INSERT INTO release_deployments "
+                "(id, tenant_id, release_id, deployment_id, kind, environment) "
+                "VALUES (%s,%s,%s,%s,%s,%s)",
+                ("dep-bad-release", "tenant-a", "missing-release", "dep-bad-release", "DEPLOY", "staging"),
+            )
+        await conn.execute(
+            "INSERT INTO release_audit_events "
+            "(id, tenant_id, release_id, environment, event_type, payload_hash) "
+            "VALUES (%s,%s,%s,%s,%s,%s)",
+            ("audit-a", "tenant-a", "release-row-a", "staging", "RELEASE_CREATED", "hash-a"),
+        )
+
+
+async def test_v31_concurrent_create_is_idempotent_on_real_pg(scratch_pool, monkeypatch):
+    """真 PG 并发创建：直接调用 create_release 服务，验证服务级幂等。"""
+    from agent_runtime.migrations import runner
+    from agent_server.api import release_gate_service as gate_service
+    from agent_server.api import release_service as service
+
+    await runner.run_migrations(scratch_pool)
+    monkeypatch.setattr(service, "get_pool", lambda: scratch_pool)
+    monkeypatch.setattr(gate_service, "get_pool", lambda: scratch_pool)
+
+    async with scratch_pool.connection() as conn:
+        await conn.execute(
+            "INSERT INTO release_gates "
+            "(id, tenant_id, release_id, profile, candidate_git_rev, image_digest, "
+            "service_config_version, environment, candidate_fingerprint, decision) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            (
+                "gate-concurrent", "tenant-a", "release-concurrent",
+                "router_quality_profile", "git", "sha256:img", "cfg-v1",
+                "staging", "fp-concurrent", "PASS",
+            ),
+        )
+
+    base = dict(
+        tenant_id="tenant-a", release_id="release-concurrent", environment="staging",
+        gate_id="gate-concurrent", git_rev="git", image_digest="sha256:img",
+        config_version="cfg-v1", source="test", actor="tester",
+    )
+    results = await asyncio.gather(
+        service.create_release(**base), service.create_release(**base)
+    )
+    assert results[0]["id"] == results[1]["id"]
+
+    async with scratch_pool.connection() as conn:
+        releases = await (await conn.execute(
+            "SELECT COUNT(*) FROM releases WHERE tenant_id=%s AND release_id=%s",
+            ("tenant-a", "release-concurrent"),
+        )).fetchone()
+        artifacts = await (await conn.execute(
+            "SELECT COUNT(*) FROM release_artifacts WHERE tenant_id=%s AND release_id=%s",
+            ("tenant-a", "release-concurrent"),
+        )).fetchone()
+        audits = await (await conn.execute(
+            "SELECT COUNT(*) FROM release_audit_events "
+            "WHERE tenant_id=%s AND release_id=%s AND event_type='RELEASE_CREATED'",
+            ("tenant-a", results[0]["id"]),
+        )).fetchone()
+        assert releases[0] == 1
+        assert artifacts[0] == 1
+        assert audits[0] == 1
+
+    with pytest.raises(service.DataIntegrityError):
+        await service.create_release(**{**base, "git_rev": "different-git"})
+
+    async with scratch_pool.connection() as conn:
+        artifacts_after = await (await conn.execute(
+            "SELECT COUNT(*) FROM release_artifacts WHERE tenant_id=%s AND release_id=%s",
+            ("tenant-a", "release-concurrent"),
+        )).fetchone()
+        assert artifacts_after[0] == 1
+
+
+async def test_terminal_run_rejects_langfuse_link_on_real_pg(scratch_pool, monkeypatch):
+    """H-11 真 PG：终态 Run 后 Langfuse 关联回填必须 fail-closed。"""
+    from agent_runtime.migrations import runner
+    from agent_server.api import evaluation_service as eval_service
+
+    await runner.run_migrations(scratch_pool)
+    monkeypatch.setattr(eval_service, "get_pool", lambda: scratch_pool)
+    run = await eval_service.create_run(tenant_id="tenant-a", git_commit="git-a")
+    case = await eval_service.create_case(
+        tenant_id="tenant-a", run_id=run["id"], dataset_item_id="item-1"
+    )
+    await eval_service.record_score(
+        tenant_id="tenant-a", run_id=run["id"], case_id=case["id"],
+        name="route_accuracy", value=0.9,
+    )
+    assert await eval_service.link_langfuse_ids(
+        run_id=run["id"], case_id=case["id"], tenant_id="tenant-a",
+        trace_id="trace-1", langfuse_score_id="score-1",
+    ) == 1
+
+    await eval_service.update_run_status(
+        run["id"], "COMPLETED", tenant_id="tenant-a"
+    )
+    with pytest.raises(eval_service.DataIntegrityError, match="终态 Run"):
+        await eval_service.link_langfuse_ids(
+            run_id=run["id"], case_id=case["id"], tenant_id="tenant-a",
+            trace_id="trace-2", langfuse_score_id="score-2",
+        )
 
 
 async def test_checksum_detects_drift_on_real_pg(scratch_pool):
@@ -301,3 +520,97 @@ async def test_v11_upgrade_from_legacy_execution_shape(scratch_pool):
         assert (await row.fetchone())[0] == 1
 
         await conn.execute(sql)  # 幂等重跑（全部 IF NOT EXISTS）
+
+
+async def test_v37_embedding_dimension_upgrade(scratch_pool):
+    """v37：存量 512 维列统一到 1024；行保留、旧向量清空、重复执行幂等。"""
+    from agent_runtime.db import ensure_schema
+    from agent_runtime.migrations.base import discover
+
+    await ensure_schema(scratch_pool)
+    table_names = (
+        "chunks", "memories", "semantic_cache",
+        "sql_ddl", "sql_docs", "sql_examples",
+    )
+    async with scratch_pool.connection() as conn:
+        for table in table_names:
+            await conn.execute(
+                f"ALTER TABLE public.{table} ALTER COLUMN embedding TYPE vector(512) USING NULL::vector"
+            )
+        await conn.execute(
+            "INSERT INTO memories (tenant_id, content, embedding) VALUES (%s,%s,%s::vector)",
+            ("migration-test", "v37-dimension-marker", [0.0] * 512),
+        )
+
+    v37 = next(m for m in discover() if m.version == 37)
+    sql = v37.read_up().replace("{{vector_dim}}", "1024")
+    async with scratch_pool.connection() as conn:
+        await conn.execute(sql)
+        await conn.execute(sql)  # 幂等
+
+        for table in table_names:
+            row = await (await conn.execute(
+                """
+                SELECT a.atttypmod
+                FROM pg_attribute a
+                JOIN pg_class c ON c.oid = a.attrelid
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname='public' AND c.relname=%s AND a.attname='embedding'
+                """,
+                (table,),
+            )).fetchone()
+            assert row is not None and row[0] == 1024, (table, row)
+
+        row = await (await conn.execute(
+            "SELECT content, embedding FROM memories WHERE content=%s",
+            ("v37-dimension-marker",),
+        )).fetchone()
+        assert row is not None
+        assert row[0] == "v37-dimension-marker"
+        assert row[1] is None
+
+
+async def test_v38_repairs_already_stamped_512_columns(scratch_pool):
+    """v38：即使 v37 已被 stamp，仍能修复仍为 512 的列且不丢行。"""
+    from agent_runtime.db import ensure_schema
+    from agent_runtime.migrations.base import discover
+
+    await ensure_schema(scratch_pool)
+    table_names = (
+        "chunks", "memories", "semantic_cache",
+        "sql_ddl", "sql_docs", "sql_examples",
+    )
+    async with scratch_pool.connection() as conn:
+        for table in table_names:
+            await conn.execute(
+                f"ALTER TABLE public.{table} ALTER COLUMN embedding TYPE vector(512) USING NULL::vector"
+            )
+        await conn.execute(
+            "INSERT INTO memories (tenant_id, content, embedding) VALUES (%s,%s,%s::vector)",
+            ("migration-test", "v38-dimension-marker", [0.0] * 512),
+        )
+
+    v38 = next(m for m in discover() if m.version == 38)
+    sql = v38.read_up().replace("{{vector_dim}}", "1024")
+    async with scratch_pool.connection() as conn:
+        await conn.execute(sql)
+        await conn.execute(sql)
+
+        for table in table_names:
+            row = await (await conn.execute(
+                """
+                SELECT a.atttypmod
+                FROM pg_attribute a
+                JOIN pg_class c ON c.oid = a.attrelid
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname='public' AND c.relname=%s AND a.attname='embedding'
+                """,
+                (table,),
+            )).fetchone()
+            assert row is not None and row[0] == 1024, (table, row)
+
+        row = await (await conn.execute(
+            "SELECT content, embedding FROM memories WHERE content=%s",
+            ("v38-dimension-marker",),
+        )).fetchone()
+        assert row is not None and row[0] == "v38-dimension-marker" and row[1] is None

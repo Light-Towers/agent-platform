@@ -22,12 +22,21 @@ export interface SessionInfo {
   last_active_at?: string | null
 }
 
+/** 消息附带的附件元数据（图片/文件）；老数据没有该字段时缺省空。 */
+export interface ChatAttachment {
+  kind: string  // 'image' | 'file'
+  ref: string
+  name?: string
+  mime?: string
+}
+
 export interface ChatHistoryItem {
   index: number
   role: string
   content: string
   id?: string | null
   created_at?: string | null
+  attachments?: ChatAttachment[]
 }
 
 function headers(token: string): Headers {

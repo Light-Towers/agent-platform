@@ -136,6 +136,8 @@ RUN pip install --no-cache-dir --no-deps --force-reinstall \
 
 # 业务代码层：覆盖骨架，仅重装根包本体（--no-deps 不重新解析依赖，秒级）。
 COPY applications/agent_server ./applications/agent_server
+# 评估真值与初始门禁策略（git 单源，镜像内随代码一起走）
+COPY eval ./eval
 RUN pip install --no-cache-dir --no-deps --force-reinstall .
 
 # 前端产物落点 = /srv/agent-platform/web/dist。这条对不是约定，是被机器钉住的契约：
@@ -152,6 +154,7 @@ COPY --from=web-builder /web/dist ./web/dist
 # 构建脚本传 --build-arg GIT_REV=$(git rev-parse HEAD)，写入 OCI label + 容器内文件，
 # 取证时可 docker run --rm <img> cat /srv/agent-platform/GIT_REV 回查镜像对应提交。
 ARG GIT_REV=unknown
+ENV GIT_REV=${GIT_REV}
 LABEL org.opencontainers.image.revision=${GIT_REV}
 RUN echo "${GIT_REV}" > /srv/agent-platform/GIT_REV
 

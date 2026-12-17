@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from typing import Any
 
 from agent_runtime.migrations.base import Migration, discover
@@ -90,7 +91,17 @@ class MigrationError(RuntimeError):
 
 
 async def _get_vector_dim() -> int:
-    """从 embedder 派生向量维度（单一事实源）。"""
+    """解析当前部署的向量维度（显式配置优先于 embedder 默认值）。"""
+    configured = os.getenv("VECTOR_DIM", "").strip()
+    if configured:
+        try:
+            dim = int(configured)
+            if dim <= 0:
+                raise ValueError("must be positive")
+            logger.debug("migrations runner: vector_dim from VECTOR_DIM = %d", dim)
+            return dim
+        except ValueError as e:
+            raise RuntimeError(f"VECTOR_DIM 配置非法: {configured!r}") from e
     try:
         from agent_core.memory.embedder import get_embedder
 

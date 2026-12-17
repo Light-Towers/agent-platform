@@ -3,6 +3,7 @@
 所有全局资源在 lifespan 一次性初始化（带锁），请求路径零懒加载竞态。
 """
 
+import asyncio
 import pathlib
 from contextlib import asynccontextmanager
 
@@ -22,7 +23,7 @@ from agent_runtime.admission import AdmissionQueue, RateLimiter
 from agent_runtime.admission_gateway import PgAdmissionController
 from agent_runtime.cache import close_cache, get_cache
 from agent_runtime.capabilities.workflow import discover_workflows
-from agent_runtime.coordinator import SessionCoordinator
+from agent_runtime.coordinator import PsycopgSessionLeaseBackend, SessionCoordinator
 from agent_runtime.db import close_pool, get_pool, init_pool
 from agent_runtime.mcp_client import MCPClientManager
 from agent_runtime.planner.durability_pg import (
@@ -264,6 +265,64 @@ def _build_admission_controller(pool, settings):
     return None
 
 
+async def _chat_upload_gc_loop(stop: asyncio.Event) -> None:
+    """会话图片/文档 TTL 清理：启动即跑一次，此后每天一次；退出时立即收。
+
+    多副本用 PostgreSQL advisory xact lock 保证同一轮只有一个副本执行清理。
+    """
+    from agent_server import chat_files, chat_images
+
+    lock_key = 0x636861745F75706C  # "chat_upl"：8 字节，落在 PostgreSQL bigint 范围内
+    while not stop.is_set():
+        try:
+            pool = get_pool()
+            if pool is None:
+                raise RuntimeError("chat upload TTL cleanup: database pool unavailable")
+            async with pool.connection() as conn:
+                cur = await conn.execute(
+                    "SELECT pg_try_advisory_xact_lock(%s::bigint)", (lock_key,)
+                )
+                row = await cur.fetchone()
+                if not (row and row[0]):
+                    logger.debug("chat upload TTL cleanup skipped by another replica")
+                else:
+                    for name, cleaner in (
+                        ("chat_images", chat_images.delete_expired),
+                        ("chat_files", chat_files.delete_expired),
+                    ):
+                        deleted = await cleaner(connection=conn)
+                        if deleted:
+                            logger.info("chat upload TTL cleanup: %s deleted=%d", name, deleted)
+        except Exception:  # noqa: BLE001 — 清理失败不阻断服务，日志留痕
+            logger.warning("chat upload TTL cleanup failed", exc_info=True)
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=86400)
+        except TimeoutError:
+            continue
+
+
+def _build_session_coordinator(pool, settings):
+    """构建 SessionCoordinator；分布式模式只接受可证明安全的策略。"""
+    if not settings.coordination_enabled:
+        return None
+    if settings.runtime_mode == "distributed" and settings.coordination_policy == "queue":
+        raise RuntimeError(
+            "runtime_mode=distributed 不支持 coordination_policy=queue："
+            "跨进程 queue 唤醒需要 durable execution，当前会静默失去唤醒。"
+            "请改为 coordination_policy=reject，或改用 single_node/local。"
+        )
+    distributed = settings.runtime_mode == "distributed"
+    lease_backend = PsycopgSessionLeaseBackend(pool) if (distributed and pool is not None) else None
+    return SessionCoordinator(
+        policy=settings.coordination_policy,
+        enabled=True,
+        lease_backend=lease_backend,
+        lease_ttl=getattr(settings, "coordination_lease_ttl_seconds", 300.0),
+        fail_closed=distributed,
+        lease_heartbeat_interval=getattr(settings, "coordination_lease_heartbeat_seconds", 60.0),
+    )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
@@ -279,11 +338,28 @@ async def lifespan(app: FastAPI):
     # DEPLOY_ENFORCE_IDENTITY=true → 拒绝启动（封死 auth.py 未配 key 即不校验旁路）。
     require_identity_startup_guard("agent_server")
 
+    # migration runner 在 init_pool() 内执行；必须先同步 app embedding 配置到内核 env，
+    # 否则 037/038 会从内核默认 512 维派生，和生产 VECTOR_DIM=1024 漂移。
+    embedding_backend, embedding_real = _warm_embedding_backend()
+
     await init_pool(
         database_url=settings.database_url,
         db_pool_max_size=settings.db_pool_max_size,
     )
     pool = get_pool()
+    chat_gc_stop = asyncio.Event()
+    chat_gc_task: asyncio.Task | None = None
+    if pool is not None:
+        chat_gc_task = asyncio.create_task(_chat_upload_gc_loop(chat_gc_stop))
+        from agent_runtime.workspace_registry import server_tenant_id
+
+        from agent_server.api import evaluation_service as eval_service
+
+        recovered = await eval_service.mark_orphan_runs(
+            tenant_id=server_tenant_id(settings.default_tenant_id)
+        )
+        if recovered:
+            logger.info("evaluation orphan runs marked ERROR: %d", recovered)
     checkpointer = await _build_checkpointer()
 
     # §20.1/20.2 + P3-1: 构建 PG 持久化后端
@@ -350,7 +426,8 @@ async def lifespan(app: FastAPI):
     # 放在 lifespan 而不是 /health 里现算，是因为集群存活/就绪探针的 timeoutSeconds 为 1、
     # liveness 连错 3 次即杀容器，而本地 embedder 的构造是同步加载模型——在探针路径里
     # 装模型等于自己造一次「探针连错三次 → 被 SIGKILL」。
-    app.state.embedding_backend, app.state.embedding_real = _warm_embedding_backend()
+    # lifespan 前置已预热并写入 env；这里复用同一次读数，避免重复构造 embedder。
+    app.state.embedding_backend, app.state.embedding_real = embedding_backend, embedding_real
 
     # 语义缓存（ADR-0013 C：唯一 Valkey 实现）：启动期解析 embedder 模型/维度、探测
     # Valkey、按需建 Search 索引。两类失败刻意分开：配置不一致（CACHE_BACKEND=pg /
@@ -360,13 +437,7 @@ async def lifespan(app: FastAPI):
     await app.state.semantic_cache.startup()
 
     # Phase 2: 会话并发协调
-    if settings.coordination_enabled:
-        app.state.coordinator = SessionCoordinator(
-            policy=settings.coordination_policy,
-            enabled=True,
-        )
-    else:
-        app.state.coordinator = None
+    app.state.coordinator = _build_session_coordinator(pool, settings)
 
     # Phase 2: admission 控制器（按 runtime_mode 选择实现）
     admission_controller = _build_admission_controller(pool, settings)
@@ -684,6 +755,13 @@ async def lifespan(app: FastAPI):
         settings.runtime_mode,
     )
     yield
+    # 会话图片/文档 TTL 清理任务：先置停止事件再 await，避免 lifespan 退出后残留。
+    chat_gc_stop.set()
+    if chat_gc_task is not None:
+        try:
+            await chat_gc_task
+        except asyncio.CancelledError:
+            pass
     # V3 Phase 3: Scheduler Reaper 停止
     reaper = getattr(app.state, "scheduler_reaper", None)
     if reaper is not None:
@@ -765,9 +843,8 @@ def _resolve_web_ui_dist() -> pathlib.Path | None:
 # 为什么不改进 identity_middleware.py 的默认集：``skip_paths`` 本就是构造入参
 # （``identity_middleware.py:113`` 实取），改默认集会同时波及另外五个服务的同形契约，
 # 而那个文件此刻正被并行线修改（D-h）。
-# ⚠ 匹配是**精确相等**（``scope["path"] in self._skip``）而非前缀 ⇒ 本集盖不住带子路径的
-# 挂载面（/ui 的 assets），enforce 档下的静态资源面是已知缺口，登记在方案 §9。
-# 两处默认集不一致时不会报错、只会“登录页在 observe 档能用、enforce 档登不进”⇒ 靠 A5 用例钉。
+# 静态 UI 壳与 assets 走 ``skip_prefixes=("/ui",)`` 放行；数据接口仍由路由依赖严格鉴权。
+# 精确 skip_paths 只覆盖健康 / 文档 / 登录端点，不承载挂载前缀。
 _IDENTITY_SKIP_PATHS: tuple[str, ...] = (
     "/health",
     "/healthz",
@@ -781,8 +858,73 @@ _IDENTITY_SKIP_PATHS: tuple[str, ...] = (
 )
 
 
+class _RequestBodyTooLarge(Exception):
+    pass
+
+
+class RequestBodyLimitMiddleware:
+    """请求体总上限：Content-Length 先知先拒，chunked 则在 receive 流上累计。"""
+
+    def __init__(self, app, max_bytes: int):
+        self.app = app
+        self.max_bytes = max_bytes
+
+    @staticmethod
+    async def _too_large(send) -> None:
+        body = b'{"detail":"REQUEST_BODY_TOO_LARGE"}'
+        await send({
+            "type": "http.response.start",
+            "status": 413,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode("ascii")),
+            ],
+        })
+        await send({"type": "http.response.body", "body": body})
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope.get("method") not in {"POST", "PUT", "PATCH"}:
+            await self.app(scope, receive, send)
+            return
+        headers = {k.lower(): v for k, v in scope.get("headers", [])}
+        raw_length = headers.get(b"content-length")
+        if raw_length:
+            try:
+                if int(raw_length.decode("ascii")) > self.max_bytes:
+                    await self._too_large(send)
+                    return
+            except (ValueError, UnicodeDecodeError):
+                pass
+        seen = 0
+        response_started = False
+
+        async def limited_receive():
+            nonlocal seen
+            message = await receive()
+            if message["type"] == "http.request":
+                seen += len(message.get("body", b""))
+                if seen > self.max_bytes:
+                    raise _RequestBodyTooLarge()
+            return message
+
+        async def tracking_send(message):
+            nonlocal response_started
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, limited_receive, tracking_send)
+        except _RequestBodyTooLarge:
+            if not response_started:
+                await self._too_large(send)
+
+
 def create_app() -> FastAPI:
     app = build_api_app(title="agent-platform", version="0.1.0", lifespan=lifespan, enable_tracing=True)
+    settings = get_settings()
+    request_max = max(settings.chat_image_max_bytes, settings.chat_file_max_bytes) + 1024 * 1024
+    app.add_middleware(RequestBodyLimitMiddleware, max_bytes=request_max)
     # CORS：允许前端跨域调用 /query 等接口；allow_origins 应从环境变量注入，
     # 默认为回环，避免开发期浏览器被阻断的同时不暴露给任意来源。
     app.add_middleware(
@@ -802,7 +944,7 @@ def create_app() -> FastAPI:
     # （``add_middleware\s*\(\s*IdentityMiddleware``，lint_architecture.py:855 取 splitlines 逐行比）
     # ⇒ 拆行会把 “装了门卫” 的服务判成漏装（本轮实踩：改 skip_paths 时拆成多行，P13 当场报红）。
     # skip_paths 显式列写 = 中间件构造默认集 + 两个登录端点（方案 D-h/A5），理由见常量注释。
-    app.add_middleware(IdentityMiddleware, skip_paths=_IDENTITY_SKIP_PATHS)
+    app.add_middleware(IdentityMiddleware, skip_paths=_IDENTITY_SKIP_PATHS, skip_prefixes=("/ui",))
     app.include_router(router)
     # 前端产物只发页面壳与静态资源：鉴权仍由各数据接口的 verify_api_key 依赖把守（与
     # /console.html 同惯例：壳免鉴权、数据要登录令牌）——本仓鉴权是每路由依赖而非中间件，

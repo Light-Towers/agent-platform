@@ -63,6 +63,14 @@ FEATURES = frozenset({
     "datasource.manage",
     "execution.control",
     "human_task.decide",
+    "observability.view",
+    "evaluation.view",
+    "release_gate.approve",
+    "release_gate.accept_risk",
+    "release.view",
+    "release.deploy",
+    "release.rollback",
+    "release.deployment_callback",
 })
 
 _VIEWER = frozenset({"chat.run", "session.history"})
@@ -74,6 +82,14 @@ _ADMIN = _EDITOR | {
     "datasource.manage",
     "execution.control",
     "human_task.decide",
+    "observability.view",
+    "evaluation.view",
+    "release_gate.approve",
+    "release_gate.accept_risk",
+    "release.view",
+    "release.deploy",
+    "release.rollback",
+    "release.deployment_callback",
 }
 
 # 集合关系：admin ⊃ editor ⊃ viewer（§4）；键缺省即未知角色 ⇒ 空集。

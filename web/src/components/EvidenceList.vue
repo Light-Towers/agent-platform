@@ -9,22 +9,27 @@
  *   · 跑过但列表是空的 = 服务端没给 `count > 0 且 preview 非空` 的 evidence 帧。
  *     后半句刻意写成"没给"而不是"读不到"：客户端无从区分"没有命中"与"命中了但
  *     服务端没带片段"，把它写成后者就是替服务端编造诊断。
- * ⚠ 本件在宽栏与窄栏**被挂载两次**（App.vue 那两格：≥1280 常显、768–1279 进原生
- *   `<details>`），组件因此必须是纯只读的 —— 这里没有任何本地状态，两次挂载读到的
- *   永远是同一个 computed。复审触发条件：一旦本件需要自己的可变状态，两处挂载就会
- *   各持一份真相，那时必须改成单点挂载 + CSS 折叠。
+ * ⚠ 本件**单点挂载**（ChatView.vue 可核抽屉的 `<details>` 里一处），组件保持纯只读：
+ *   展示态从 store 的 display* 读，联动态走 answerLink.ts 模块级 ref，不在本件另存一份。
+ *   复审触发条件：若将来要在多处挂载，联动态必须仍是同一份模块级 ref，不能各自持有。
  * ⚠ 本件没有 <style> 块，理由见 ThemeToggle.vue 头注；`.evidence` / `.ev-row` 落在
  *   `base.css`。
  * ==========================================================================-->
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
+import type { ChatAttachment } from '../api/sessions.ts'
 import { useSessionStore } from '../stores/session'
+const props = defineProps<{ attachments?: readonly ChatAttachment[] }>()
+const attachmentCount = computed(() => props.attachments?.length ?? 0)
 const sessionStore = useSessionStore()
-const { evidence, hasRound } = storeToRefs(sessionStore)
+// displayEvidence：回放历史任务时数据源切到服务端落库快照，实时轮仍是本轮 snap——
+// 数据源切换单一在本件（store），组件不判源。
+const { displayEvidence, hasRound, isReplaying, replayNote } = storeToRefs(sessionStore)
 
-/* R5a：联动态住在单轮作用域模块（不进全局 Pinia），由 Answer 的角标与这里共用。 */
-import { activeEvidenceIndex, isEvidenceExpanded, locateStep } from './answerLink.ts'
+/* R5a：联动态住在单轮作用域模块（不进全局 Pinia），由 Answer 的角标与这里共用。
+ * 回放态下「来源步骤」仍定位回放时间线里的 evidence 行（同一 applyFrame 产物，对齐成立）。 */
+import { activeEvidenceIndex, expandEvidence, isEvidenceExpanded, locateStep } from './answerLink.ts'
 const listRef = ref<HTMLElement | null>(null)
 
 watch(activeEvidenceIndex, async (idx) => {
@@ -38,25 +43,71 @@ watch(activeEvidenceIndex, async (idx) => {
 <template>
   <div class="evidence">
     <p
-      v-if="!hasRound"
+      v-if="isReplaying && replayNote !== ''"
+      class="hint"
+    >
+      {{ replayNote }}
+    </p>
+
+    <p
+      v-else-if="isReplaying && displayEvidence.length === 0"
+      class="hint"
+    >
+      该任务没有检索到可展示的依据片段<template v-if="attachmentCount > 0">
+        ；本轮附带 {{ attachmentCount }} 个文件/图片，已作为模型输入参与作答（见上方附件）
+      </template>。
+    </p>
+
+    <ul
+      v-else-if="isReplaying"
+      ref="listRef"
+      class="ev-list"
+    >
+      <li
+        v-for="(row, i) in displayEvidence"
+        :key="i"
+        class="ev-row"
+        :class="{ 'ev-row--pulse': activeEvidenceIndex === i }"
+      >
+        <span class="ev__name">{{ row.node }}</span>
+        <span class="num">{{ row.count }}</span>
+        <p class="ev__body">
+          {{ row.preview }}
+        </p>
+        <button
+          type="button"
+          class="ry-btn ry-btn--text ev__locate"
+          @click="locateStep(i)"
+        >
+          来源步骤
+        </button>
+      </li>
+    </ul>
+
+    <p
+      v-else-if="!hasRound"
       class="hint"
     >
       还没提问，这一轮没有依据。
     </p>
 
     <p
-      v-else-if="evidence.length === 0"
+      v-else-if="displayEvidence.length === 0"
       class="hint"
     >
-      这一轮服务端没有给出可展示的依据片段。
+      这一轮没有检索到可展示的依据片段<template v-if="attachmentCount > 0">
+        ；本轮附带 {{ attachmentCount }} 个文件/图片，已作为模型输入参与作答（见上方附件）
+      </template>。
     </p>
 
-    <p
+    <button
       v-else-if="!isEvidenceExpanded"
-      class="hint ev-collapsed"
+      type="button"
+      class="ry-btn ry-btn--text hint ev-collapsed"
+      @click="expandEvidence"
     >
-      已收集 {{ evidence.length }} 条证据（点开查看片段）。
-    </p>
+      已收集 {{ displayEvidence.length }} 条证据（点开查看片段）。
+    </button>
 
     <ul
       v-else
@@ -64,7 +115,7 @@ watch(activeEvidenceIndex, async (idx) => {
       class="ev-list"
     >
       <li
-        v-for="(row, i) in evidence"
+        v-for="(row, i) in displayEvidence"
         :key="i"
         class="ev-row"
         :class="{ 'ev-row--pulse': activeEvidenceIndex === i }"

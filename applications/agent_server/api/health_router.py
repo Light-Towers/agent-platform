@@ -44,6 +44,7 @@ async def health(request: Request) -> HealthResponse:
     return HealthResponse(
         status=status,
         version="0.1.0",
+        git_rev=settings.git_rev,
         storage="postgres" if settings.db_enabled else "memory",
         llm=settings.llm_enabled,
         search=bool(settings.search_api_key),
@@ -72,6 +73,10 @@ async def health(request: Request) -> HealthResponse:
         # enabled=意愿（三键非空），ready=运行态（回调真挂上了）；两者的差值就是故障信号。
         langfuse_enabled=bool(getattr(state, "langfuse_enabled", False)),
         langfuse_ready=bool(getattr(state, "langfuse_ready", False)),
+        # UI 链接只在观测真接上时发布："配了但没接上"时既不该给一个点不开的死链，
+        # 也不该把配置里的 host 原文回显到 /health（LANGFUSE_HOST 属凭据面）。
+        # 部署清单 §4.3 的 ready=true 现场下本字段照常可见。
+        langfuse_ui_url=settings.langfuse_host if getattr(state, "langfuse_ready", False) else None,
         cache_backend=cache_health.backend,
         cache_ready=cache_health.ready,
         cache_degraded_reason=cache_health.degraded_reason,
