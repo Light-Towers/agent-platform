@@ -1,9 +1,10 @@
 # ADR-0022: Agent Release Eligibility 边界——P2 Gate 判决与 P3 发布资格分离
 
-- Status: **Proposed**（未批准；属于 v4.3 决策）
+- Status: **Proposed**（未批准；属于 v4.4 决策）
 - Date: 2026-12-17
-- Related: `docs/plans/plan-agent-release-assurance-2026-12-17.md`（v4.3）、ADR-0019/0020/0021、P2/P3 Spec
+- Related: `docs/plans/plan-agent-release-assurance-2026-12-17.md`（v4.4）、ADR-0019/0020/0021、P2/P3 Spec
 - v4.3 修订：分离 Eligibility 与 Authorize Guard；定义 Risk Acceptance 与 Release Authorization 职责及范围/有效期绑定；区分质量判决与发布结果统计。
+- v4.4 修订：明确 Coverage 校验入口（引用 ADR-0021 权威数据流）；风险接受字段的 D0.5 Migration 与验收归属；部署前/部署后行为一致性时点联动；外部证据失效时 Eligibility/Guard 的 fail-closed 行为。
 
 ## Context
 
@@ -46,6 +47,15 @@ Gate FAIL / INCONCLUSIVE → ACCEPTED_WITH_RISK
 
 `authorized_by` 只在 `authorize_release()` 执行时写入；在 Eligibility 计算阶段授权人尚不存在。把 `Release 请求人 != 授权人` 放进 Eligibility 会形成"无授权人 → 无法判 Eligible → 无法 Authorize → 永无授权人"的循环。因此拆为两层：
 
+**各条件的读取/校验入口（v4.4，闭合 P0-B）**：
+
+| 条件 | 读取来源 | 校验方式 |
+|---|---|---|
+| Gate 判决 / Approval 状态与绑定 | P2 Gate + 当前 Approval 引用（ADR-0020） | 判决与 Approval type/state 匹配、证据绑定有效 |
+| `Dataset Coverage Valid` | **ADR-0021 权威数据流**：Attempt → Dataset Version Registry（manifest_hash + expected_case_set）→ Attempt Execution Records；Gate 提供 attempt 定位与 manifest_hash 锚点 | P3 **重新读取权威 Manifest 与执行记录复核** expected/executed/missing/skipped set，不信任前端或 Gate 传入的布尔值；不可恢复/缺 Run/hash 不匹配 → fail-closed（Invalid） |
+| `Artifact Identity Complete` | Candidate Run 回填的 git_rev/image_digest/config_version（ADR-0021 Artifact Identified） | 字段完整；不宣称 Attested |
+| `Environment Evidence Valid` | Gate 的 `deployment_provenance()`（VERIFIED/UNVERIFIED） | 部署登记表与目标环境一致；跨环境按 ADR-0019 新 Gate 重新核验 |
+
 **第一层 Release Eligibility（发布是否具备被授权资格）**：
 
 ```
@@ -76,6 +86,14 @@ AND RISK_ACCEPTED 路径下 scope 匹配当前环境且未过期
 
 这样既不破坏双层独立性，也不让 Eligibility 依赖尚未产生的授权人。
 
+**跨环境行为一致性的时点联动（v4.4，配合 ADR-0019/0021）**：
+
+- **部署前（Eligibility 阶段）**：仅依据目标环境**声明式配置快照**判断能否复用 Attempt 行为证据；声明不一致 → 要求新 Attempt，Eligibility 不通过。声明值必须来自可信配置源/服务端注册表。
+- **部署后（Promotion 完成前）**：采集实际生效值与声明值比对；不一致 → 阻断 Promotion 完成、标记行为身份不一致、必要时新 Attempt；旧环境 PASS 不得作为目标环境行为一致的证明。
+- 这两个检查分别属于 Eligibility（部署前）与 Promotion 完成门禁（部署后），不合并为单一时点，也不要求部署前取得运行时事实。
+
+**外部证据失效时的 Eligibility / Guard 行为（v4.4，联动 ADR-0020）**：Gate 判决所依赖的源证据、Deployment Registry 登记、Manifest/Case Set 变为不可验证时，Eligibility 重新计算为 Invalid；已 READY 的 Release 按 ADR-0020 转 BLOCKED；已 AUTHORIZED 的不回写历史，通过"授权失效事件 + Deploy 前 Guard 重校"阻断部署。所有处置 fail-closed 并留审计。
+
 ### Risk Acceptance 与 Release Authorization 的职责分离（v4.3）
 
 | 动作 | 职责 | 权限 |
@@ -97,6 +115,8 @@ AND RISK_ACCEPTED 路径下 scope 匹配当前环境且未过期
 | evidence_hash | 绑定接受风险时的证据版本；证据变化后风险接受失效 |
 
 非前端展示数据，全部为服务端写入与校验字段。
+
+**实施归属（v4.4，闭合 P1-3）**：风险接受的持久化结构（`approval_type=RISK_ACCEPTANCE` + scope / expiry / evidence_hash / gate_id / actor / reason）与服务端校验**必须在 D0.5 完成**——与 Approval 当前引用/撤销事件同批 Migration 与实现。D0.5 验收含：跨环境 scope 误用被拒（staging 接受不得用于 production）、expiry 超期被拒、evidence_hash 变化后风险接受失效、RISK_ACCEPTED 路径下 Gate 判决仍为 FAIL/INCONCLUSIVE。**不得**把这些安全约束推迟到 D3；D3 只做风险接受发布结果的统计与趋势分析。
 
 ### 质量判决与发布结果分别统计（v4.3）
 
@@ -126,17 +146,18 @@ AND RISK_ACCEPTED 路径下 scope 匹配当前环境且未过期
 
 ## Consequences
 
-- P3 需要新增 Eligibility 组合判定与发布记录路径标记（STANDARD / RISK_ACCEPTED）；若当前 Release 模型无该字段，需 Migration（D0.5 后评估）。
-- Scorecard 需单独统计风险接受发布（D3 时间语义一并处理）。
+- P3 需要新增 Eligibility 组合判定与发布记录路径标记（STANDARD / RISK_ACCEPTED）；风险接受字段的 Migration 与服务端校验在 **D0.5 完成**（不后评估）。
+- 生产发布治理要求"有效 admin ≥ 2"作为硬前置（ADR-0020），不满足时 Eligibility/Authorize 入口 fail-closed。
+- Scorecard 的风险接受发布统计在 D3；风险接受安全约束本身在 D0.5。
 - 前端在工作台与发布详情区分两条路径；风险接受上下文展示完整信息（ADR-0020）。
 - 不改变 P2 的任何表、判决函数与 API 语义。
 
 ## Implementation Mapping
 
-- `release_service.py:308-396`（_gate_approval_state 现有 state_ok 保留，作为 Eligibility 输入）、441-475（authorize 双层校验来自 ADR-0020）。
-- 新：P3 Release Eligibility 判定函数（编排层或服务层，不复用 Gate 判决函数）。
-- `quality_approvals` / `releases` 可能新增路径标记与风险接受元数据（D0.5 后）。
-- 前端：ReleaseView / 工作台路径标识；Scorecard 统计口径。
+- `release_service.py:308-396`（_gate_approval_state 现有 state_ok 保留，作为 Eligibility 输入）、399-438（validate）、441-475（authorize 双层校验来自 ADR-0020）；部署前证据 Guard。
+- 新：P3 Release Eligibility 判定函数（编排层或服务层，不复用 Gate 判决函数），含 Coverage 复核入口（ADR-0021 数据流）。
+- 新 Migration（D0.5）：当前 Approval 引用含 approval_type、风险接受字段（scope/expiry/evidence_hash）、路径标记。
+- 前端：ReleaseView / 工作台路径标识；Scorecard 统计口径（D3）。
 
 ## Verification
 
@@ -146,9 +167,12 @@ AND RISK_ACCEPTED 路径下 scope 匹配当前环境且未过期
 - ERROR Gate → 不可风险接受。
 - 授权人身份只在 Authorize Guard 校验：Eligibility 阶段不读取 `authorized_by`，READY 不因"尚无授权人"被阻塞。
 - RISK_ACCEPTED 的 scope 为 staging 时，production 授权被拒；expiry 超期后授权被拒；evidence_hash 变化后风险接受失效。
+- Coverage：篡改前端/ Gate 传入的 coverage 布尔值仍被 P3 按权威 Manifest 复核为 Invalid；不可恢复 / 缺 Run / hash 不匹配 → fail-closed。
+- 跨环境：部署前声明式不一致 → 要求新 Attempt、Eligibility 不通过；部署后观测与声明不一致 → 阻断 Promotion 完成。
+- 证据失效：READY→BLOCKED；AUTHORIZED→授权失效事件+Deploy 被拒；旧 PASS 不作新环境证明。
 - 风险接受发布不改写 Gate 判决，Scorecard 中 PASS/FAIL/INCONCLUSIVE 与 STANDARD/RISK_ACCEPTED 分别统计。
 - 历史 Gate replay 判决不因本 ADR 实施而改变。
 
 ## Related Documents
 
-- Plan v4.3 §2/§3；ADR-0019（身份）、ADR-0020（审批独立性）、ADR-0021（证据与覆盖）；P2/P3 Spec。
+- Plan v4.4 §2/§3/§5；ADR-0019（身份）、ADR-0020（审批独立性）、ADR-0021（证据与覆盖）；P2/P3 Spec。

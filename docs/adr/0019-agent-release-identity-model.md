@@ -1,9 +1,10 @@
 # ADR-0019: Agent Release 身份模型——Candidate / Attempt / Gate / Release / Promotion
 
-- Status: **Proposed**（未批准；属于 `feat/agent-release-assurance-2026-12-17` v4.3 决策，批准前不得按 Accepted 引用）
+- Status: **Proposed**（未批准；属于 `feat/agent-release-assurance-2026-12-17` v4.4 决策，批准前不得按 Accepted 引用）
 - Date: 2026-12-17
-- Related: `docs/plans/plan-agent-release-assurance-2026-12-17.md`（v4.3）、ADR-0020/0021/0022、P2/P3 Spec
+- Related: `docs/plans/plan-agent-release-assurance-2026-12-17.md`（v4.4）、ADR-0020/0021/0022、P2/P3 Spec
 - v4.3 修订：拆分三类 ConfigVersion；明确跨环境新 Gate 的证据复用边界；定义 Attempt ID / Run 关系 / 重试与重建规则。
+- v4.4 修订：跨环境行为一致性拆为"部署前声明式预检"与"部署后实际观测"两阶段；明确 Attempt 的 Run 引用、重试、分片与判决关系。
 
 ## Context
 
@@ -62,7 +63,37 @@ Candidate A
        └── 必须有 production 环境证据（不可继承 staging）
 ```
 
-### Attempt 身份与生命周期（v4.3）
+### 跨环境行为一致性：两阶段分离（v4.4，闭合 P0-C）
+
+v4.3 把"目标环境影响行为则新建 Attempt"与"BehaviorManifest 记录实际生效值"混在同一个时点，形成循环：未部署无法取得实际生效值，而部署又需要先决定能否复用 Attempt。v4.4 拆成两阶段：
+
+**阶段一：部署前声明式预检（Decision Time）**
+
+- 比较目标环境的**声明式配置快照**与已评测 Attempt 的 `BehaviorContract`：模型服务标识、知识库快照版本、Skill 版本、Tool 权限清单、关键运行参数。
+- 声明式配置必须来自**可信配置源 / 服务端注册表**，不接受客户端自报值。
+- 声明式不一致 → 直接新建 Attempt，不复用旧行为评测证据。
+- 声明式一致 → 可复用旧 Attempt 的行为评测证据，进入新 Gate/Approval/Release。
+
+**阶段二：部署后实际观测（Observation Time）**
+
+- 实际部署后采集**实际生效值**：模型回退、实际知识库版本、实际 Skill/Tool 版本、关键参数。
+- `TargetDeclaredBehavior == TargetObservedBehavior` 才允许 Promotion 完成。
+- 不一致 → 阻断 Promotion 完成、目标环境标记"行为身份不一致"、必要时新建 Attempt 重评；**不允许沿用旧环境 PASS 作为目标环境行为一致的证明**。
+
+```text
+staging 已评测
+  ↓ production 声明式配置预检（可信源）
+  ↓ 复用旧 Attempt 或新建 Attempt
+  ↓ 新 Gate / Approval / Release → Authorize
+  ↓ 目标环境部署
+  ↓ 实际行为配置观测
+  ↓ 一致性校验
+  ↓ Promotion 完成 / 阻断 + 新 Attempt
+```
+
+关键规则：**部署前用声明值判断是否可复用；部署后用观测值验证复用假设是否成立**。不要求部署前取得尚不存在的运行时事实。BehaviorManifest 的 PRESENT/NOT_APPLICABLE/UNKNOWN 三态见 ADR-0021；声明式快照与实际观测都按该三态记录。
+
+### Attempt 身份与生命周期（v4.3，v4.4 补 Run 引用）
 
 **定义**：一次具有确定输入配置与验证范围的评测尝试，是 Run / Baseline / Dataset / BehaviorManifest / Evaluator / Policy 等证据的逻辑归集单元。
 
@@ -71,6 +102,14 @@ Candidate A
 - Candidate Run / Baseline Run / Compare Result 是 Attempt 归集的**证据**，不是三个独立 Attempt。
 - 改变 Dataset / Baseline / Policy / BehaviorManifest 等关键输入 → 新 Attempt；同一组关键输入重复执行（重试）→ 原 Attempt 下的新 Run。
 - 失败重跑保留原 Run 证据；Attempt 的"当前有效 Run"与历史 Run 分离（类似 Approval 的当前引用思路，见 ADR-0020）。
+
+**Run 引用、重试、分片与判决关系（v4.4，闭合 P1-2）**：
+
+- Attempt 维护 `attempt_runs`（Run 集合，含 `run_type` 如 FULL/SHARD/RETRY、`execution_status`）与 `attempt_run_current`（当前引用 + version）；当前引用用于展示与判决，**历史 Run 不可被 `ORDER BY created_at DESC LIMIT 1` 自动选用**——必须显式引用，否则重新引入静默覆盖。
+- 当前有效 Run 的语义：**用于 Gate 判决的 Run 集合**。分片执行时一个 Attempt 可有多个有效 Run（各覆盖不同 Case 分片），其并集必须覆盖 Dataset Manifest 的 expected Case Set（见 ADR-0021）；非分片重试时只有一个有效 Run。
+- Candidate Run 与 Baseline Run 分别维护引用：Gate 绑定的是"判决时采用的 Candidate Run 引用 + Baseline Run 引用"，重跑产生的 Run 不自动替换已绑定引用；改变绑定须走新 Attempt / 新 Gate（见 ADR-0020 Gate 重评边界）。
+- 重试规则：同关键输入重试 → 原 Attempt 下新 Run（`run_type=RETRY`），原 Run 保留；重试只有被显式提升为当前引用后才参与判决。
+- 分片规则：分片是可判决集合的一部分，`attempt_run_current` 存"有效 Run 集合引用"（而非单一 run_id），批次缺失即 Coverage Invalid（ADR-0021）。
 
 ### 边界澄清
 
@@ -104,8 +143,10 @@ Candidate A
 - Profile 变化 → 新 Candidate；Prompt/Skill/Model 变化 → 同 Candidate 新 Attempt；`service_config_version` 变化 → 环境证据重新核验，不改 Candidate/Attempt。
 - 同 Candidate 跨环境：新 Gate 可引用 Attempt 1 行为证据；production 环境证据独立存在且不可继承 staging；目标环境影响行为时新建 Attempt。
 - 同关键输入重复执行 → 原 Attempt 下新 Run，原 Run 证据保留；改 Dataset/Baseline/Policy/BehaviorManifest → 新 Attempt。
+- 分片执行的多个有效 Run 并集覆盖 Manifest expected Case Set 才可判决；缺失分片 → Coverage Invalid。
+- 跨环境：生产未部署时以声明式快照预检（可信源）决定复用/新 Attempt；部署后观测值与声明不一致 → 阻断 Promotion 完成，旧 PASS 不得作为行为一致证明。
 - Candidate ID / Attempt ID 算法与 hash 版本冻结后，同输入稳定、跨租户隔离。
 
 ## Related Documents
 
-- Plan v4.3 §2/§4；ADR-0020（审批独立性）、ADR-0021（证据与数据覆盖）、ADR-0022（发布资格边界）。
+- Plan v4.4 §2/§4；ADR-0020（审批独立性）、ADR-0021（证据与数据覆盖）、ADR-0022（发布资格边界）。

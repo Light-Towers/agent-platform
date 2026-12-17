@@ -1,23 +1,23 @@
-# Plan：Agent Release Assurance — v4.3（ADR 引用版，未冻结）
+# Plan：Agent Release Assurance — v4.4（ADR 引用版，未冻结）
 
 > 类型：Plan（怎么实施、分阶段、怎么验收）。**架构决策不在本文重复维护，统一引用 ADR**。
 > 审计基准：`main` HEAD `86b84d826024`；分支 `feat/agent-release-assurance-2026-12-17`。
-> 轨迹：v1 `e7c77425…` → v2 `9448b085…` → v3 `8c3ded06…` → v4 `bf8063ab…` → v4.1 `23799ac9…` → v4.2 `0f5c2b89…` → 本 v4.3。
+> 轨迹：v1 `e7c77425…` → v2 `9448b085…` → v3 `8c3ded06…` → v4 `bf8063ab…` → v4.1 `23799ac9…` → v4.2 `0f5c2b89…` → v4.3 `6e8f69f3…` → 本 v4.4。
 > 定位：面向企业 Agent 的可信版本验证与发布治理平台。核心价值：每次发布有明确版本身份、可信质量证据、独立决策责任、完整发布历史。
-> v4.3 变更：按四份 ADR 逐份审查的 8 项修订收紧（三类 ConfigVersion、跨环境证据复用、Attempt 身份、Approval DB 约束与当前引用、Manifest 字段三态与 Case 集合核验、Eligibility/Authorize 分离）；补 D0.5 兼容性边界与 Attempt 闭环。四份 ADR 仍为 **Proposed**。
+> v4.4 变更：按交叉审计把三个 P0 + 五项 P1 收紧到可落地规则——① 双 admin 生产前置与部署检查（0020/Plan）；② Attempt→Manifest→Case Set→P3 Eligibility 权威数据流（0021/0022）；③ 部署前声明式预检与部署后实际观测分离（0019/0021/0022）；④ STANDARD/RISK_ACCEPTANCE 共用当前引用（0020/0022）；⑤ Attempt Run 引用/重试/分片/判决（0019）；⑥ 风险接受字段 D0.5 Migration 与验收（0020/0022/Plan）；⑦ 证据失效按 Release 状态处置（0020/0022）；⑧ 修 ADR-0021 版本引用。四份 ADR 仍为 **Proposed**。
 
 ## 1. 文档关系
 
 | 文档 | 回答 | 状态 |
 |---|---|---|
 | 本 Plan | 怎么实施、分几阶段、怎么验收 | 本文 |
-| ADR-0019 `docs/adr/0019-agent-release-identity-model.md` | 身份模型、三类 ConfigVersion、跨环境复用、Attempt 身份 | **Proposed** |
-| ADR-0020 `docs/adr/0020-agent-release-approval-independence.md` | 双层禁止自审、Approval DB 约束/当前引用/撤销、Gate 重评边界 | **Proposed** |
-| ADR-0021 `docs/adr/0021-agent-release-evidence-trust.md` | 证据三等级、Manifest 字段三态与 Case 集合核验、版本不可变 | **Proposed** |
-| ADR-0022 `docs/adr/0022-agent-release-eligibility-boundary.md` | P2/P3 边界、双路径、Eligibility/Authorize Guard 分离 | **Proposed** |
+| ADR-0019 `docs/adr/0019-agent-release-identity-model.md` | 身份模型、三类 ConfigVersion、声明式/观测分离、Attempt Run 引用 | **Proposed** |
+| ADR-0020 `docs/adr/0020-agent-release-approval-independence.md` | 双层禁止自审、双 admin 硬约束、共用当前引用、证据失效处置 | **Proposed** |
+| ADR-0021 `docs/adr/0021-agent-release-evidence-trust.md` | 证据三等级、Manifest 三态与 Case 核验、Coverage 权威数据流 | **Proposed** |
+| ADR-0022 `docs/adr/0022-agent-release-eligibility-boundary.md` | P2/P3 边界、双路径、Eligibility/Authorize Guard、条件读取入口 | **Proposed** |
 | P1/P2/P3 Spec | 系统契约与不变量 | 冻结 |
 
-**先决**：四个 ADR 从 Proposed 转为 Accepted（用户批准）后才冻结 Plan 并启动 D0.5 契约改动。ADR 不代替 Spec，Plan 不代替 ADR。
+**先决**：四个 ADR 从 Proposed 转为 Accepted（用户批准）后才冻结 Plan 并启动 D0.5 契约改动。ADR 不代替 Spec，Plan 不代替 ADR。**交叉审计通过标准**：三个 P0（双 admin 前置 / Coverage 数据流 / 声明式与观测分离）全部形成可执行数据流与验收用例，否则不转 Accepted。
 
 ## 2. 五个核心能力（范围不变）
 
@@ -25,9 +25,16 @@
 
 产品边界（原生 / 外部组合 / 暂不做）沿用 v4.1 §0，不在本文重复。
 
-## 3. 已解决的四项冲突（v4.3 决策摘要，完整理由见 ADR）
+## 3. 已解决的冲突（v4.4 决策摘要，完整理由见 ADR）
 
-v4.3 按四份 ADR 逐份审查收紧 8 项，全部落在对应 ADR 中，本文只留摘要：① 三类 ConfigVersion 拆分（ADR-0019）；② 跨环境新 Gate 的证据复用边界（ADR-0019）；③ Attempt ID / Run 关系 / 重试重建（ADR-0019）；④ Approval DB 不可变约束、当前引用与撤销并发（ADR-0020）；⑤ 风险接受人与授权人角色关系（ADR-0020）；⑥ Manifest 字段 PRESENT/NOT_APPLICABLE/UNKNOWN（ADR-0021）；⑦ Case 集合级核验与版本不可变绑定（ADR-0021）；⑧ Eligibility 与 Authorize Guard 时序分离、风险接受范围/有效期绑定（ADR-0022）。
+- **v4.3（逐份审查 8 项）**：三类 ConfigVersion 拆分、跨环境新 Gate 证据复用边界、Attempt ID/Run 关系（0019）；Approval DB 约束/当前引用/撤销并发、风险接受人角色关系（0020）；Manifest 三态、Case 集合核验与版本不可变绑定（0021）；Eligibility/Authorize Guard 分离、风险接受范围/有效期（0022）。
+- **v4.4（交叉审计 8 项）**：① 双 admin 硬约束与部署检查（0020）；② Attempt→Manifest→Case Set→P3 Eligibility 权威数据流（0021/0022）；③ 部署前声明式预检 / 部署后实际观测分离（0019/0021/0022）；④ STANDARD/RISK_ACCEPTANCE 共用当前引用（0020/0022）；⑤ Attempt Run 引用/重试/分片/判决（0019）；⑥ 风险接受字段 D0.5 Migration 与验收（0020/0022/Plan）；⑦ 证据失效按 Release 状态分类处置（0020/0022）；⑧ 修 ADR-0021 版本引用。
+
+### 3.0 三项 P0 的可执行落点（交叉审计关闭条件）
+
+1. **P0-A 权限**：生产环境必须至少两个有效 admin（启用、有审批能力），部署期 + 运行期持续检查，跌破 2 则发布 fail-closed；不引入四类角色（ADR-0020）。
+2. **P0-B 数据流**：Eligibility 从权威 Dataset Version Registry + Attempt Execution Records 独立复核 Coverage，Gate 只提供 attempt 定位与 manifest_hash 锚点；不可恢复/缺 Run/hash 不匹配 fail-closed；不新增 P2 判决条件（ADR-0021/0022）。
+3. **P0-C 时序**：部署前用声明式配置（可信源）判断是否可复用 Attempt，部署后用实际观测值验证复用假设；两者不一致阻断 Promotion 完成（ADR-0019/0021/0022）。
 
 ### 3.1 风险接受语义（P0，ADR-0022）
 
@@ -59,13 +66,13 @@ Approval 是不可变历史；Gate 维护当前有效 Approval 引用；撤销�
 | 阶段 | 目标 | ADR 落地 / 验收 |
 |---|---|---|
 | **D0 任务与信息架构** | 候选归集（Run 自动归集 + 用户登记 UNVERIFIED，不做 CI/CD 发现）；Attempt/Gate/Approval/Release 展示；状态分离；真实数据验证 | 用户不看其他模块能答六问；Sample Gate 标注不可发 |
-| **D0.5 关联与编排基础** | ID 生成/恢复；Attempt↔Decision；幂等/重试/并发/部分失败；只读聚合 + 命令 API | **ADR-0019/0020 契约改动**：Gate 加 created_by、跨环境新 release_id、双层自审 409、审批不可静默覆盖；Approval 历史不可变 + 当前引用 + 撤销事件 DB 约束、并发唯一性、Gate 重评保护、历史保留 |
-| **D1 可信证据与行为身份** | BehaviorManifest；Dataset Manifest 契约/hash/Full-Sample 判定/执行 Case 集合核验；逐题三源归因 | **ADR-0021 前半**：Manifest 唯一权威；PARTIAL 不可作正式证据；不宣称历史可复现 |
-| **D2 评测集与基线治理** | Git-backed Dataset Version；历史恢复；版本比较；基线分类/切换/审计 | **ADR-0021 后半**：V1→V2 后历史 V1/V1 可比、V1/V2 不可比；不可恢复 fail-closed |
-| **D3 自动证据流转** | Artifact Attestation 外部集成；Deployment↔Run 关联；Scorecard 时间语义与风险接受发布统计 | ADR-0021/0022：未接入 Attestation 不宣称；风险接受发布单独统计 |
+| **D0.5 关联与编排基础** | ID 生成/恢复；Attempt↔Decision；幂等/重试/并发/部分失败；只读聚合 + 命令 API | **ADR-0019/0020/0022 契约改动**：Gate created_by、跨环境新 release_id、双层自审 409、审批不可静默覆盖；Approval 历史不可变 + 当前引用（含 type）+ 撤销事件 DB 约束、并发唯一性、Gate 重评保护、历史保留；**双 admin ≥2 部署/运行期检查 + fail-closed**；**风险接受字段 scope/expiry/evidence_hash Migration + 服务端校验 + 跨环境误用/过期/证据变化拒绝测试**；证据失效按状态处置（READY→BLOCKED、AUTHORIZED→授权失效事件+Deploy 拒绝） |
+| **D1 可信证据与行为身份** | BehaviorManifest + BehaviorContract 声明式快照；Dataset Manifest 契约/hash/Full-Sample 判定/执行 Case 集合核验；逐题三源归因 | **ADR-0021 前半**：Manifest 唯一权威；PARTIAL 不可作正式证据；Coverage 复核接口定义；部署前声明式预检（可信源）；不宣称历史可复现 |
+| **D2 评测集与基线治理** | Git-backed Dataset Version；历史恢复；版本比较；基线分类/切换/审计 | **ADR-0021 后半 + 0022**：Coverage 权威数据流完整可用；V1→V2 后历史 V1/V1 可比、V1/V2 不可比；不可恢复 fail-closed |
+| **D3 自动证据流转** | Artifact Attestation 外部集成；Deployment↔Run 关联；Scorecard 时间语义与风险接受发布统计；部署后行为观测一致性 | ADR-0019/0021/0022：部署后实际生效值与声明比对，不一致阻断 Promotion 完成；未接入 Attestation 不宣称；风险接受发布单独统计（**仅统计，安全约束已在 D0.5**） |
 | **D4 持续质量闭环** | 线上问题人工复核后回灌；回归与趋势 | 模型输出未经复核不得入 Golden Dataset |
 
-**最小完整闭环（v4.3 补 Attempt）**：
+**最小完整闭环（v4.4）**：
 
 ```
 Candidate 归集
@@ -75,7 +82,9 @@ Candidate 归集
 → Approval / Risk Acceptance（双层独立性、不可静默覆盖）
 → Release Eligibility（Eligibility 与 Authorize Guard 分离）
 → Release Authorization（校验授权人 ≠ 请求人）
-→ Promotion（跨环境新 release_id）
+→ 目标环境部署
+→ 部署后行为观测一致性校验（观测 == 声明）
+→ Promotion 完成（跨环境新 release_id）
 → 从 Candidate 追溯全流程
 ```
 
@@ -98,6 +107,8 @@ Gate 判决不可被审批改写；ACCEPTED_WITH_RISK 不改判决；ERROR 不�
 
 ## 9. 冻结条件与明确不做
 
-**冻结前置**：四个 ADR 由用户批准转 Accepted；批准后才启动 D0.5 契约改动（Gate created_by、双层自审、跨环境规则、审批不可覆盖）。D2 前定 Git-backed Dataset 不可恢复 SOP。
+**冻结前置**：① 三个 P0 的可执行落点完成只读交叉审计并通过（双 admin 硬约束与部署检查 / Coverage 权威数据流 / 声明式与观测分离）；② 四个 ADR 由用户批准转 Accepted；③ 批准后才启动 D0.5 契约改动（Gate created_by、双层自审、跨环境规则、审批不可覆盖、Approval 当前引用与风险接受字段 Migration、证据失效分类处置、双 admin 检查）；④ D2 前定 Git-backed Dataset 不可恢复 SOP。
+
+**交叉审计通过标准（v4.4）**：`P0-A` 有部署检查与跌破 2 的 fail-closed 验收；`P0-B` 有 Attempt→Manifest→Case Set→Eligibility 的服务端独立复核数据流与 fail-closed 用例；`P0-C` 有部署前声明式预检与部署后观测校验的时点分离用例。三者缺一则不转 Accepted、不启动 D0.5。
 
 **明确不做**：不新增候选业务表取代实体；不改 P0～P3 冻结不变量；不自动发布/回滚/灰度；不做在线评测与采样成本治理、多级审批流、独立 Portal、PDF/Excel 导出、复杂 Label 管理、CI/CD 自动发现与制品签名、本轮精细视觉美化。
