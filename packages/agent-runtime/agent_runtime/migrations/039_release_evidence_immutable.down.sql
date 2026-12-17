@@ -1,5 +1,6 @@
 -- v39 down: 撤销 append-only 保护与 RESTRICT（回到 028/031 的 CASCADE 形态）
 ALTER TABLE release_audit_events DROP COLUMN IF EXISTS payload;
+ALTER TABLE release_gate_evidence DROP COLUMN IF EXISTS evidence_snapshot;
 
 DO $$
 DECLARE
@@ -34,11 +35,16 @@ BEGIN
     END LOOP;
 
     FOREACH t IN ARRAY ARRAY[
-        'release_audit_events', 'release_deployments',
-        'quality_approvals', 'release_gate_evidence'
+        'release_audit_events', 'quality_approvals', 'release_gate_evidence'
     ] LOOP
         EXECUTE format('DROP TRIGGER IF EXISTS trg_%I_immutable ON %I', t || '_immutable', t);
     END LOOP;
+    EXECUTE 'DROP TRIGGER IF EXISTS trg_release_deployments_no_delete ON release_deployments';
 END $$;
 
+DROP TRIGGER IF EXISTS trg_release_gates_terminal_immutable ON release_gates;
+DROP FUNCTION IF EXISTS agent_release_gate_terminal_immutable();
+DROP TRIGGER IF EXISTS trg_eval_case_immutable ON evaluation_cases;
+DROP FUNCTION IF EXISTS agent_eval_case_immutable();
 DROP FUNCTION IF EXISTS agent_release_fact_immutable();
+DROP FUNCTION IF EXISTS agent_release_no_delete();

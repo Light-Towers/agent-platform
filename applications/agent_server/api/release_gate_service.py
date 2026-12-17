@@ -30,6 +30,7 @@ GATE_FIELDS = (
 EVIDENCE_FIELDS = (
     "id", "tenant_id", "gate_id", "evidence_type", "evidence_table", "evidence_id",
     "evidence_hash", "created_at",
+    "evidence_snapshot",  # 039：ADD COLUMN 追加末尾，SELECT * 列序同步
 )
 SCORECARD_FIELDS = (
     "id", "tenant_id", "scope_key", "environment", "profile", "deployment_id",
@@ -242,9 +243,18 @@ async def create_release_gate(*, conn: Any = None, **fields: Any) -> dict[str, A
     row = await _fetchone(
         f"INSERT INTO release_gates ({columns}) VALUES ({placeholders}) "
         f"ON CONFLICT (tenant_id, release_id, profile, candidate_fingerprint) DO UPDATE SET {updates} "
+        "WHERE release_gates.decision = 'PENDING' "
         "RETURNING *",
         values, conn=conn,
     )
+    if row is None:
+        # 冲突且已终态：DO UPDATE 的 WHERE 阻止覆盖，回读既有终态 Gate（幂等复用）
+        prior = await _fetchone(
+            "SELECT * FROM release_gates "
+            "WHERE tenant_id=%s AND release_id=%s AND profile=%s AND candidate_fingerprint=%s LIMIT 1",
+            (tenant, release_id, profile, fingerprint), conn=conn,
+        )
+        return _row(prior, GATE_FIELDS) or {"id": values[0], "decision": "PENDING"}
     return _row(row, GATE_FIELDS) or {"id": values[0], "decision": "PENDING"}
 
 
@@ -325,6 +335,10 @@ async def verify_gate_evidence_sources(
         evidence = _row(row, EVIDENCE_FIELDS) or {}
         table = str(evidence.get("evidence_table") or "")
         if table in VIRTUAL_EVIDENCE_TABLES:
+            # V1：虚拟证据用持久化快照重算 hash，不再无条件跳过
+            snapshot = _load(evidence.get("evidence_snapshot"), None)
+            if snapshot is None or canonical_hash(snapshot) != evidence.get("evidence_hash"):
+                return False
             continue
         payload = await load_evidence_payload(
             evidence_table=table,
@@ -341,9 +355,11 @@ async def add_evidence(
     *, gate_id: str, tenant_id: str, evidence_type: str, evidence_table: str,
     evidence_id: str | None = None, evidence_payload: Any = None, conn: Any = None,
 ) -> dict[str, Any]:
+    snapshot_json = None
     if evidence_table in VIRTUAL_EVIDENCE_TABLES:
         digest = canonical_hash(evidence_payload)
         evidence_id = digest
+        snapshot_json = _dump(evidence_payload)  # 规范化快照，供 replay 复核
     else:
         payload = await load_evidence_payload(
             evidence_table=evidence_table, evidence_id=str(evidence_id or ""),
@@ -352,16 +368,26 @@ async def add_evidence(
         digest = canonical_hash(payload)
     values = (
         _new_id(), tenant_id, gate_id, evidence_type, evidence_table, str(evidence_id or ""),
-        digest, datetime.now(timezone.utc),
+        digest, datetime.now(timezone.utc), snapshot_json,
     )
     columns = ", ".join(EVIDENCE_FIELDS)
     placeholders = ", ".join(["%s"] * len(values))
+    # V1 Evidence 不可变：冲突时只比对 hash，一致则幂等返回，不一致拒绝覆盖。
     row = await _fetchone(
         f"INSERT INTO release_gate_evidence ({columns}) VALUES ({placeholders}) "
-        "ON CONFLICT (gate_id, evidence_type, evidence_table, evidence_id) DO UPDATE SET "
-        "evidence_hash=EXCLUDED.evidence_hash RETURNING *",
+        "ON CONFLICT (gate_id, evidence_type, evidence_table, evidence_id) DO NOTHING RETURNING *",
         values, conn=conn,
     )
+    if row is None:
+        prior = await _fetchone(
+            "SELECT * FROM release_gate_evidence "
+            "WHERE gate_id=%s AND tenant_id=%s AND evidence_type=%s AND evidence_table=%s AND evidence_id=%s LIMIT 1",
+            (gate_id, tenant_id, evidence_type, evidence_table, str(evidence_id or "")), conn=conn,
+        )
+        prior_row = _row(prior, EVIDENCE_FIELDS) or {}
+        if str(prior_row.get("evidence_hash") or "") != digest:
+            raise DataIntegrityError("证据 hash 与既有记录不一致，拒绝覆盖")
+        return prior_row
     return _row(row, EVIDENCE_FIELDS) or {"id": values[0], "evidence_hash": digest}
 
 
@@ -469,7 +495,11 @@ async def _compute_release_gate_decision(
     for evidence in typed_rows:
         evidence_table = str(evidence.get("evidence_table") or "")
         if evidence_table in VIRTUAL_EVIDENCE_TABLES:
-            continue  # 虚拟证据在写入时已由 payload 计算 hash，不存在源表可复核
+            # V1：虚拟证据用不可变快照复核（无快照的历史记录跳过，向后兼容）
+            snapshot = _load(evidence.get("evidence_snapshot"), None)
+            if snapshot is not None and canonical_hash(snapshot) != evidence.get("evidence_hash"):
+                raise DataIntegrityError("虚拟证据快照 hash 与记录不一致")
+            continue
         payload = await load_evidence_payload(
             evidence_table=evidence_table,
             evidence_id=str(evidence.get("evidence_id") or ""),
@@ -589,10 +619,14 @@ async def decide_release_gate(*, gate_id: str, tenant_id: str, conn: Any = None)
     )
     decision = computed["decision"]
     reasons = computed["reasons"]
-    await _execute(
-        "UPDATE release_gates SET decision=%s, reasons=%s, decided_at=%s WHERE id=%s AND tenant_id=%s",
+    # V1 Gate 终态不可变：只有 PENDING 可写判决；终态 Gate 底层写入一律拒绝。
+    changed = await _execute(
+        "UPDATE release_gates SET decision=%s, reasons=%s, decided_at=%s "
+        "WHERE id=%s AND tenant_id=%s AND decision='PENDING'",
         (decision, _dump(reasons), datetime.now(timezone.utc), gate_id, tenant_id), conn=conn,
     )
+    if changed == 0:
+        raise DataIntegrityError("Gate 已有终态判决，不得重新判决；请新建 release_id")
     updated = await get_release_gate(gate_id=gate_id, tenant_id=tenant_id, conn=conn)
     return updated or {"id": gate_id, "decision": decision, "reasons": reasons}
 

@@ -87,6 +87,27 @@ def _evidence_rows(source_hash, *, include_safety=False, include_compare=True):
     ]
 
 
+def test_virtual_evidence_hash_recheck_uses_snapshot(monkeypatch):
+    """反例链：虚拟证据(POLICY)的快照 hash 被篡改 → verify 必须返回 False。"""
+    payload = {"policy_hash": "abc", "version": "v1"}
+    good_hash = service.canonical_hash(payload)
+    row_good = (  # 9 元组，与 EVIDENCE_FIELDS 对齐（含 039 的 evidence_snapshot）
+        "e-policy", "default", "gate-1", "POLICY", "policy", good_hash,
+        good_hash, None, json.dumps(payload, sort_keys=True),
+    )
+    row_tampered = (
+        "e-policy", "default", "gate-1", "POLICY", "policy", good_hash,
+        good_hash, None, json.dumps({"policy_hash": "evil"}, sort_keys=True),
+    )
+    pool = _FakePool(responses=[_Cursor(rows=[row_good])])
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+    assert asyncio.run(service.verify_gate_evidence_sources(gate_id="gate-1", tenant_id="default")) is True
+
+    pool2 = _FakePool(responses=[_Cursor(rows=[row_tampered])])
+    monkeypatch.setattr(service, "get_pool", lambda: pool2)
+    assert asyncio.run(service.verify_gate_evidence_sources(gate_id="gate-1", tenant_id="default")) is False
+
+
 def _trust_deployment(monkeypatch):
     monkeypatch.setattr(
         service,
@@ -137,6 +158,22 @@ def _decide_responses(*, gate_decision="PASS", run_gate_decision="FAIL", compare
         _Cursor(rowcount=1),
         _Cursor(row=_gate_row("FAIL", reasons=["candidate RUN_GATE=PASS", "compare=PASS"])),
     ]
+
+
+def test_decide_rejects_terminal_gate_write(monkeypatch):
+    """反例链：Gate 已终态 → 底层 decide_update 必须拒绝重判。"""
+    pool = _FakePool(responses=[_Cursor(rowcount=0)])
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+
+    # 直接验证 SQL 保护：decide 的 UPDATE 带 decision='PENDING' 且 rowcount=0 时抛错。
+    # 用 compute 的 monkeypatch 隔离，只测写回守卫。
+    async def fake_compute(**kwargs):
+        return {"decision": "PASS", "reasons": []}
+
+    monkeypatch.setattr(service, "_compute_release_gate_decision", fake_compute)
+    with pytest.raises(service.DataIntegrityError, match="终态"):
+        asyncio.run(service.decide_release_gate(gate_id="gate-1", tenant_id="default"))
+    assert any("decision='PENDING'" in call[0] for call in pool.calls)
 
 
 def test_decide_rejects_compare_evidence_field_mismatch(monkeypatch):

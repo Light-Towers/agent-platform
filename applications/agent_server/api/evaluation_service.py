@@ -881,7 +881,11 @@ def validate_run_coverage(
     if not isinstance(expected, list) or not expected:
         result["reason"] = "run has no expected_case_ids snapshot"
         return result
-    expected_set = {str(item) for item in expected}
+    expected_strings = [str(item) for item in expected]
+    if len(expected_strings) != len(set(expected_strings)):
+        result["reason"] = "expected_case_ids contains duplicates"
+        return result
+    expected_set = set(expected_strings)
     result["expected_count"] = len(expected_set)
 
     seen: dict[str, int] = {}
@@ -902,14 +906,20 @@ def validate_run_coverage(
     result["unexpected_case_ids"] = sorted(executed - expected_set)
     result["error_case_ids"] = sorted(set(error_ids))
 
-    # expected hash 绑定（若存在 hash 则校验快照未被篡改）
+    # V1：expected hash 必填且必须 64 位十六进制；缺失即 Invalid（不允许无 hash 通过）
     expected_hash = meta.get("expected_case_ids_hash")
-    if isinstance(expected_hash, str) and expected_hash:
-        import hashlib
-        computed = hashlib.sha256("|".join(sorted(expected_set)).encode("utf-8")).hexdigest()
-        if computed != expected_hash:
-            result["reason"] = "expected_case_ids_hash mismatch"
-            return result
+    if (
+        not isinstance(expected_hash, str)
+        or len(expected_hash) != 64
+        or any(ch not in "0123456789abcdef" for ch in expected_hash.lower())
+    ):
+        result["reason"] = "expected_case_ids_hash missing or invalid"
+        return result
+    import hashlib
+    computed = hashlib.sha256("|".join(sorted(expected_set)).encode("utf-8")).hexdigest()
+    if computed != expected_hash:
+        result["reason"] = "expected_case_ids_hash mismatch"
+        return result
 
     if result["missing_case_ids"] or result["unexpected_case_ids"] or result["duplicate_case_ids"]:
         result["reason"] = "case set mismatch"

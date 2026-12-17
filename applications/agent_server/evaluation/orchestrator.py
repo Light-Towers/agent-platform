@@ -124,7 +124,9 @@ def snapshot(items: list[Mapping[str, Any]]) -> dict[str, Any]:
     """
     canonical = _canonical(list(items))
     ids = [str(item["id"]) for item in items]
-    expected_ids = sorted(set(ids))
+    if len(ids) != len(set(ids)):
+        raise ValueError("golden dataset contains duplicate case ids")
+    expected_ids = sorted(ids)
     return {
         "dataset_sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
         "case_count": len(items),

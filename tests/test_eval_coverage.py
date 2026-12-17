@@ -43,7 +43,18 @@ def test_coverage_invalid_when_run_not_completed_or_hash_mismatch():
     assert validate_run_coverage(_run(["1"], status="RUNNING"), [
         {"dataset_item_id": "1", "case_status": "ok"},
     ])["valid"] is False
-    # hash 是可选增强：无 hash 但 expected set 存在时仍按集合核验通过
+    # V1：hash 必填，缺失即 Coverage Invalid
     assert validate_run_coverage(_run(["1"], with_hash=False), [
         {"dataset_item_id": "1", "case_status": "ok"},
-    ])["valid"] is True
+    ])["valid"] is False
+
+
+def test_coverage_invalid_on_duplicate_expected_ids():
+    run = _run(["1", "2"])
+    run["metadata_snapshot"]["expected_case_ids"] = ["1", "1", "2"]
+    result = validate_run_coverage(run, [
+        {"dataset_item_id": "1", "case_status": "ok"},
+        {"dataset_item_id": "2", "case_status": "ok"},
+    ])
+    assert result["valid"] is False
+    assert "duplicate" in result["reason"]
