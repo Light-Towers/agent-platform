@@ -116,13 +116,23 @@ class RunSpec:
 
 
 def snapshot(items: list[Mapping[str, Any]]) -> dict[str, Any]:
-    """固化样本清单与内容摘要；评估期间不再重读工作区文件。"""
+    """固化样本清单与内容摘要；评估期间不再重读工作区文件。
+
+    expected_case_ids 是 Coverage 复核的权威 expected set：规范化、排序后的
+    完整 Case ID 列表；expected_case_ids_hash 为完整 SHA-256（不截断，
+    case_order_hash 仅保留兼容用途）。二者随 Run 的 metadata_snapshot 固化。
+    """
     canonical = _canonical(list(items))
     ids = [str(item["id"]) for item in items]
+    expected_ids = sorted(set(ids))
     return {
         "dataset_sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
         "case_count": len(items),
         "case_order_hash": hashlib.sha256("|".join(ids).encode("utf-8")).hexdigest()[:16],
+        "expected_case_ids": expected_ids,
+        "expected_case_ids_hash": hashlib.sha256(
+            "|".join(expected_ids).encode("utf-8")
+        ).hexdigest(),
         "schema_version": "golden.v1",
         "parser_version": "orchestrator.v1",
     }
@@ -462,6 +472,9 @@ class EvaluationOrchestrator:
                     "fingerprints": fps,
                     "profile": spec.profile,
                     "forensic_schema_version": FORENSIC_SCHEMA_VERSION,
+                    # Coverage 权威 expected set（Run 创建时固化，Coverage Validator 复核）
+                    "expected_case_ids": snap["expected_case_ids"],
+                    "expected_case_ids_hash": snap["expected_case_ids_hash"],
                 }
             ),
             tenant_id=spec.tenant_id,

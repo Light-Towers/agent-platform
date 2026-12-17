@@ -840,3 +840,87 @@ async def get_gate(*, run_id: str, tenant_id: str) -> dict[str, Any] | None:
         ),
         _GATE_FIELDS,
     )
+
+
+def validate_run_coverage(
+    run: Mapping[str, Any] | None, cases: list[Mapping[str, Any]]
+) -> dict[str, Any]:
+    """V1 Coverage 复核：从 Run 固化的 expected Case ID 集合与实际 Case 记录独立校验。
+
+    纯函数，不读 DB；调用方（P3 Eligibility）负责取 run 与 cases 后传入。
+    expected 来自 Run 的 metadata_snapshot（orchestrator.snapshot 写入的
+    expected_case_ids / expected_case_ids_hash），不信任前端传入的布尔值。
+    """
+    result: dict[str, Any] = {
+        "valid": False,
+        "reason": "",
+        "expected_count": 0,
+        "executed_count": 0,
+        "missing_case_ids": [],
+        "unexpected_case_ids": [],
+        "duplicate_case_ids": [],
+        "error_case_ids": [],
+    }
+    if run is None:
+        result["reason"] = "run not found"
+        return result
+
+    meta_raw = run.get("metadata_snapshot")
+    meta: dict[str, Any] = {}
+    if isinstance(meta_raw, Mapping):
+        meta = dict(meta_raw)
+    elif isinstance(meta_raw, str):
+        try:
+            loaded = json.loads(meta_raw)
+            if isinstance(loaded, dict):
+                meta = loaded
+        except (TypeError, ValueError):
+            pass
+
+    expected = meta.get("expected_case_ids")
+    if not isinstance(expected, list) or not expected:
+        result["reason"] = "run has no expected_case_ids snapshot"
+        return result
+    expected_set = {str(item) for item in expected}
+    result["expected_count"] = len(expected_set)
+
+    seen: dict[str, int] = {}
+    executed: set[str] = set()
+    error_ids: list[str] = []
+    for case in cases:
+        cid = str(case.get("dataset_item_id") or "")
+        if not cid:
+            continue
+        seen[cid] = seen.get(cid, 0) + 1
+        executed.add(cid)
+        if str(case.get("case_status") or "") == "error":
+            error_ids.append(cid)
+
+    result["duplicate_case_ids"] = sorted(cid for cid, n in seen.items() if n > 1)
+    result["executed_count"] = len(executed)
+    result["missing_case_ids"] = sorted(expected_set - executed)
+    result["unexpected_case_ids"] = sorted(executed - expected_set)
+    result["error_case_ids"] = sorted(set(error_ids))
+
+    # expected hash 绑定（若存在 hash 则校验快照未被篡改）
+    expected_hash = meta.get("expected_case_ids_hash")
+    if isinstance(expected_hash, str) and expected_hash:
+        import hashlib
+        computed = hashlib.sha256("|".join(sorted(expected_set)).encode("utf-8")).hexdigest()
+        if computed != expected_hash:
+            result["reason"] = "expected_case_ids_hash mismatch"
+            return result
+
+    if result["missing_case_ids"] or result["unexpected_case_ids"] or result["duplicate_case_ids"]:
+        result["reason"] = "case set mismatch"
+        return result
+    if error_ids:
+        result["reason"] = "case execution errors"
+        return result
+    if str(run.get("run_status") or "") != "COMPLETED":
+        result["reason"] = "run not completed"
+        return result
+
+    result["valid"] = True
+    result["reason"] = "coverage valid"
+    return result

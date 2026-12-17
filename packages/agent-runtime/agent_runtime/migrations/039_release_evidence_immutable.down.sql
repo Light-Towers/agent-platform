@@ -1,0 +1,44 @@
+-- v39 down: 撤销 append-only 保护与 RESTRICT（回到 028/031 的 CASCADE 形态）
+ALTER TABLE release_audit_events DROP COLUMN IF EXISTS payload;
+
+DO $$
+DECLARE
+    rec RECORD;
+    t text;
+BEGIN
+    FOR rec IN
+        SELECT conrelid::regclass AS child, conname
+        FROM pg_constraint
+        WHERE contype = 'f'
+          AND confdeltype = 'r'
+          AND conrelid::regclass::text IN (
+              'release_deployments', 'release_audit_events',
+              'quality_approvals', 'release_gate_evidence'
+          )
+    LOOP
+        EXECUTE format('ALTER TABLE %s DROP CONSTRAINT %I', rec.child, rec.conname);
+        IF rec.child::text = 'quality_approvals' THEN
+            EXECUTE 'ALTER TABLE quality_approvals ADD CONSTRAINT quality_approvals_gate_fkey '
+                 || 'FOREIGN KEY (tenant_id, gate_id) REFERENCES release_gates(tenant_id, id) ON DELETE CASCADE';
+        ELSIF rec.child::text = 'release_gate_evidence' THEN
+            EXECUTE 'ALTER TABLE release_gate_evidence ADD CONSTRAINT release_gate_evidence_gate_fkey '
+                 || 'FOREIGN KEY (tenant_id, gate_id) REFERENCES release_gates(tenant_id, id) ON DELETE CASCADE';
+        ELSE
+            EXECUTE format(
+                'ALTER TABLE %s ADD CONSTRAINT %I '
+                || 'FOREIGN KEY (tenant_id, release_id, environment) '
+                || 'REFERENCES releases(tenant_id, id, environment) ON DELETE CASCADE',
+                rec.child, rec.conname
+            );
+        END IF;
+    END LOOP;
+
+    FOREACH t IN ARRAY ARRAY[
+        'release_audit_events', 'release_deployments',
+        'quality_approvals', 'release_gate_evidence'
+    ] LOOP
+        EXECUTE format('DROP TRIGGER IF EXISTS trg_%I_immutable ON %I', t || '_immutable', t);
+    END LOOP;
+END $$;
+
+DROP FUNCTION IF EXISTS agent_release_fact_immutable();

@@ -25,12 +25,15 @@ def test_release_gate_routes_registered():
         "/quality/release-gates/{gate_id}/evidence",
         "/quality/release-gates/{gate_id}/approvals",
         "/quality/release-gates/{gate_id}/approve",
-        "/quality/release-gates/{gate_id}/accept-risk",
         "/quality/scorecards",
         "/quality/trends",
         "/quality/environments/compare",
     }
     assert expected.issubset(_paths(release_router))
+
+
+def test_accept_risk_route_removed_in_v1():
+    assert "/quality/release-gates/{gate_id}/accept-risk" not in _paths(release_router)
 
 
 def test_release_gate_router_is_included_in_root():

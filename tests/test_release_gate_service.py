@@ -428,34 +428,16 @@ def test_approval_cannot_mark_non_pass_gate_approved(monkeypatch):
     assert len(pool.calls) == 1
 
 
-def test_risk_acceptance_is_separate_from_gate_decision(monkeypatch):
-    pool = _FakePool(
-        responses=[
-            _Cursor(row=_gate_row("FAIL")),
-            _Cursor(rows=[]),
-            _Cursor(row=_approval_row("ACCEPTED_WITH_RISK")),
-        ]
-    )
+def test_v1_rejects_risk_acceptance_even_on_fail_gate(monkeypatch):
+    """V1: 历史 ACCEPTED_WITH_RISK 可读，但不得再新建风险接受审批。"""
+    pool = _FakePool(row=_gate_row("FAIL"))
     monkeypatch.setattr(service, "get_pool", lambda: pool)
 
-    approval = asyncio.run(
-        service.record_approval(
-            gate_id="gate-1", tenant_id="default", actor="server-admin",
-            state="ACCEPTED_WITH_RISK", reason="known regression",
-        )
-    )
-    assert approval["state"] == "ACCEPTED_WITH_RISK"
-
-
-def test_pending_gate_cannot_be_risk_accepted(monkeypatch):
-    pool = _FakePool(row=_gate_row("PENDING"))
-    monkeypatch.setattr(service, "get_pool", lambda: pool)
-
-    with pytest.raises(service.DataIntegrityError, match="FAIL / INCONCLUSIVE"):
+    with pytest.raises(service.DataIntegrityError, match="V1 不再接受风险接受"):
         asyncio.run(
             service.record_approval(
                 gate_id="gate-1", tenant_id="default", actor="server-admin",
-                state="ACCEPTED_WITH_RISK", reason="not decided",
+                state="ACCEPTED_WITH_RISK", reason="known regression",
             )
         )
 

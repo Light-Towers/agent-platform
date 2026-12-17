@@ -45,7 +45,9 @@ EVIDENCE_TABLES = frozenset(
 )
 VIRTUAL_EVIDENCE_TABLES = frozenset({"policy", "deployment"})
 ALLOWED_PROFILES = frozenset({"router_quality_profile", "full_agent_profile"})
-APPROVAL_STATES = frozenset({"PENDING", "APPROVED", "REJECTED", "ACCEPTED_WITH_RISK"})
+# V1: ACCEPTED_WITH_RISK 仍保留在 DB CHECK 中供历史记录读取，但不得再新建。
+APPROVAL_STATES = frozenset({"PENDING", "APPROVED", "REJECTED"})
+LEGACY_APPROVAL_STATES = frozenset({"ACCEPTED_WITH_RISK"})
 _DECISION_RANK = {"PASS": 3, "FAIL": 2, "INCONCLUSIVE": 1, "ERROR": 0, "PENDING": 4}
 
 
@@ -596,10 +598,24 @@ async def decide_release_gate(*, gate_id: str, tenant_id: str, conn: Any = None)
 
 
 async def evaluate_release_gate(*, fields: dict[str, Any]) -> dict[str, Any]:
-    """创建/获取 Gate、写证据、判决在同一事务内完成。"""
+    """创建/获取 Gate、写证据、判决在同一事务内完成。
+
+    V1 Gate 终态不可变：同幂等键已产生终态判决时幂等返回既有 Gate，
+    不写证据、不重判；需新判决必须新建 release_id（新 Gate 身份）。
+    """
     tenant = fields["tenant_id"]
+    fingerprint = fields.get("candidate_fingerprint") or _candidate_fingerprint(fields)
+    profile = fields.get("profile", "router_quality_profile")
     async with _pool().connection() as conn:
         async with conn.transaction():
+            prior = await _fetchone(
+                "SELECT * FROM release_gates "
+                "WHERE tenant_id=%s AND release_id=%s AND profile=%s AND candidate_fingerprint=%s LIMIT 1",
+                (tenant, fields["release_id"], profile, fingerprint), conn=conn,
+            )
+            prior_gate = _row(prior, GATE_FIELDS) or {}
+            if str(prior_gate.get("decision") or "PENDING") != "PENDING":
+                return prior_gate
             gate = await create_release_gate(conn=conn, **fields)
             existing_rows = await _fetchall(
                 "SELECT * FROM release_gate_evidence WHERE gate_id=%s AND tenant_id=%s",
@@ -695,6 +711,8 @@ async def record_approval(
     *, gate_id: str, tenant_id: str, actor: str, state: str, reason: str = ""
 ) -> dict[str, Any]:
     if state not in APPROVAL_STATES:
+        if state in LEGACY_APPROVAL_STATES:
+            raise DataIntegrityError("V1 不再接受风险接受；历史记录仅供审计读取")
         raise DataIntegrityError(f"未知审批状态：{state}")
     async with _pool().connection() as conn:
         async with conn.transaction():
@@ -707,11 +725,6 @@ async def record_approval(
                 raise DataIntegrityError("release gate 不存在")
             if state == "APPROVED" and gate["decision"] != "PASS":
                 raise DataIntegrityError("Gate 非 PASS，不得 APPROVED")
-            if (
-                state == "ACCEPTED_WITH_RISK"
-                and gate["decision"] not in {"FAIL", "INCONCLUSIVE"}
-            ):
-                raise DataIntegrityError("只有 FAIL / INCONCLUSIVE 状态可以风险接受")
 
             evidence_rows = await _fetchall(
                 "SELECT evidence_type, evidence_id, evidence_hash FROM release_gate_evidence "

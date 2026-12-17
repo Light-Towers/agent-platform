@@ -13,6 +13,7 @@ from typing import Any
 from agent_core.logging import get_logger
 from agent_runtime.db import get_pool
 
+from agent_server.api import evaluation_service as eval_service
 from agent_server.api import release_gate_service as gate_service
 
 logger = get_logger(__name__)
@@ -34,6 +35,7 @@ DEPLOYMENT_FIELDS = (
 AUDIT_FIELDS = (
     "id", "tenant_id", "release_id", "environment", "event_type", "actor",
     "payload_hash", "created_at",
+    "payload",  # 039：ADD COLUMN 追加在末尾，SELECT * 的列序必须同步
 )
 VALIDATABLE_STATES = frozenset({"DRAFT", "BLOCKED", "READY"})
 
@@ -123,7 +125,7 @@ async def _audit(
     payload_hash = gate_service.canonical_hash(payload)
     values = (
         _new_id(), tenant_id, release_id, environment, event_type, actor,
-        payload_hash, datetime.now(timezone.utc),
+        payload_hash, datetime.now(timezone.utc), _dump(payload),
     )
     columns = ", ".join(AUDIT_FIELDS)
     placeholders = ", ".join(["%s"] * len(values))
@@ -332,7 +334,7 @@ async def _gate_approval_state(
     approval_row = await _fetchone(
         "SELECT id, state, actor, reason, created_at, evidence_hash "
         "FROM quality_approvals WHERE gate_id=%s AND tenant_id=%s "
-        "ORDER BY created_at DESC LIMIT 1",
+        "ORDER BY created_at DESC, id DESC LIMIT 1",
         (release["gate_id"], tenant_id), conn=conn,
     )
     approval_id = str(approval_row[0]) if approval_row else ""
@@ -367,25 +369,19 @@ async def _gate_approval_state(
         decided_at = _as_utc(gate.get("decided_at"))
         if decided_at is None:
             binding_ok = False
-    state_ok = (
-        (gate_decision == "PASS" and approval_state == "APPROVED")
-        or (
-            gate_decision in {"FAIL", "INCONCLUSIVE"}
-            and approval_state == "ACCEPTED_WITH_RISK"
-        )
-    )
+    # V1: 唯一有效发布决策 = Gate PASS + APPROVED。历史 ACCEPTED_WITH_RISK 记录
+    # 仍可被读取用于审计，但不再构成有效发布凭据。
+    state_ok = gate_decision == "PASS" and approval_state == "APPROVED"
     if not (state_ok and binding_ok):
         reason = (
             "evidence source changed"
             if not evidence_ok
             else "approval binding mismatch"
             if state_ok and not binding_ok
-            else f"gate={gate_decision} approval={approval_state or 'NONE'}"
+            else f"gate={gate_decision} approval={approval_state or 'NONE'} (V1 requires PASS+APPROVED)"
         )
-    elif gate_decision == "PASS":
-        reason = "gate=PASS approval=APPROVED"
     else:
-        reason = f"gate={gate_decision} risk accepted"
+        reason = "gate=PASS approval=APPROVED"
     return {
         "approval_id": approval_id,
         "approval_state": approval_state,
@@ -419,6 +415,18 @@ async def validate_release(*, release_id: str, tenant_id: str, actor: str) -> di
             approval_id = str(binding["approval_id"] or "")
             ready = binding["state_ok"] and binding["binding_ok"]
             reason = str(binding["reason"])
+
+            # V1 Coverage 门禁：Gate 绑定的 Candidate Run 必须覆盖完整 expected Case 集合。
+            coverage = {"valid": False, "reason": "coverage not evaluated"}
+            if ready:
+                run_id = str(gate.get("candidate_run_id") or "")
+                run = await eval_service.get_run(run_id=run_id, tenant_id=tenant_id)
+                cases = await eval_service.get_cases(run_id=run_id, tenant_id=tenant_id)
+                coverage = eval_service.validate_run_coverage(run, cases)
+                if not coverage["valid"]:
+                    ready = False
+                    reason = f"coverage invalid: {coverage['reason']}"
+
             status = "READY" if ready else "BLOCKED"
             await _execute(
                 "UPDATE releases SET status=%s, status_reason=%s, approval_id=%s WHERE id=%s AND tenant_id=%s",
@@ -428,13 +436,18 @@ async def validate_release(*, release_id: str, tenant_id: str, actor: str) -> di
                 conn=conn, tenant_id=tenant_id, release_id=release_id,
                 environment=release["environment"],
                 event_type="RELEASE_VALIDATED", actor=actor,
-                payload={"gate_id": release["gate_id"], "approval_id": approval_id, "status": status},
+                payload={
+                    "gate_id": release["gate_id"], "approval_id": approval_id,
+                    "status": status, "coverage_valid": bool(coverage.get("valid")),
+                    "coverage_reason": str(coverage.get("reason") or ""),
+                },
             )
             return {
                 "id": release_id,
                 "status": status,
                 "status_reason": reason,
                 "approval_id": approval_id,
+                "coverage": coverage,
             }
 
 
@@ -487,6 +500,29 @@ async def start_deployment(*, release_id: str, tenant_id: str, actor: str) -> di
                 raise DataIntegrityError("Release 不存在")
             if release["status"] != "AUTHORIZED":
                 raise DataIntegrityError("只有 AUTHORIZED 的 Release 可以部署")
+
+            # V1 Deploy Guard：在同一事务内锁 Gate 并做最终重校（Release → Gate 锁顺序）。
+            # 防止 T1 授权后证据/审批变化而 T6 仍凭历史 AUTHORIZED 部署。
+            gate = await _get_gate_for_update(
+                gate_id=release["gate_id"], tenant_id=tenant_id, conn=conn,
+            )
+            binding = await _gate_approval_state(
+                release=release, tenant_id=tenant_id, conn=conn, locked_gate=gate,
+            )
+            if not (binding["state_ok"] and binding["binding_ok"]):
+                raise DataIntegrityError(
+                    "Deploy 前 Gate/Approval 证据校验失败：" + str(binding["reason"])
+                )
+            if str(binding["approval_id"] or "") != str(release["approval_id"] or ""):
+                raise DataIntegrityError("Deploy 前 Approval 已变化，拒绝部署")
+
+            # Coverage 最终复核（与 Validate 同一口径）
+            run_id = str(gate.get("candidate_run_id") or "")
+            run = await eval_service.get_run(run_id=run_id, tenant_id=tenant_id)
+            cases = await eval_service.get_cases(run_id=run_id, tenant_id=tenant_id)
+            if not eval_service.validate_run_coverage(run, cases)["valid"]:
+                raise DataIntegrityError("Deploy 前 Coverage 复核失败，拒绝部署")
+
             artifact = _row(
                 await _fetchone(
                     "SELECT * FROM release_artifacts WHERE id=%s AND tenant_id=%s",

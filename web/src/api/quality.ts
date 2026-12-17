@@ -156,20 +156,6 @@ export async function approveGate(
   ) as unknown as GateApproval
 }
 
-export async function acceptGateRisk(
-  token: string,
-  id: string,
-  reason: string,
-  fetchImpl?: typeof fetch,
-): Promise<GateApproval> {
-  return await post(
-    `/quality/release-gates/${encodeURIComponent(id)}/accept-risk`,
-    token,
-    { reason },
-    fetchImpl,
-  ) as unknown as GateApproval
-}
-
 export async function compareEnvironments(
   token: string,
   scopeKey?: string,

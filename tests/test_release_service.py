@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
 import pytest
+from agent_server.api import evaluation_service as eval_service
 from agent_server.api import release_gate_service as gate_service
 from agent_server.api import release_service as service
 
@@ -61,6 +62,18 @@ def _bypass_cross_stage_checks(monkeypatch):
 
     monkeypatch.setattr(service, "_assert_artifact_matches_gate", noop)
     monkeypatch.setattr(gate_service, "verify_gate_evidence_sources", evidence_ok)
+
+    async def fake_get_run(**kwargs):
+        return {"run_status": "COMPLETED", "metadata_snapshot": {"expected_case_ids": ["1", "2"]}}
+
+    async def fake_get_cases(**kwargs):
+        return [
+            {"dataset_item_id": "1", "case_status": "ok"},
+            {"dataset_item_id": "2", "case_status": "ok"},
+        ]
+
+    monkeypatch.setattr(eval_service, "get_run", fake_get_run)
+    monkeypatch.setattr(eval_service, "get_cases", fake_get_cases)
 
 
 def _artifact_row():
@@ -404,5 +417,74 @@ def test_authorize_requires_ready(monkeypatch):
         asyncio.run(
             service.authorize_release(
                 release_id="release-row-1", tenant_id="default", actor="admin", reason=""
+            )
+        )
+
+
+def test_validate_blocks_when_coverage_invalid(monkeypatch):
+    """反例链：Run Case 缺失 → Coverage Validator → Release 不得 READY。"""
+    _bypass_cross_stage_checks(monkeypatch)
+
+    async def fake_get_run(**kwargs):
+        return {"run_status": "COMPLETED", "metadata_snapshot": {"expected_case_ids": ["1", "2", "3"]}}
+
+    async def fake_get_cases(**kwargs):
+        return [{"dataset_item_id": "1", "case_status": "ok"}]  # 缺 2、3
+
+    monkeypatch.setattr(eval_service, "get_run", fake_get_run)
+    monkeypatch.setattr(eval_service, "get_cases", fake_get_cases)
+
+    pool = _FakePool(
+        responses=[
+            _Cursor(row=_release_row("DRAFT")),
+            _Cursor(row=_gate_row("PASS", datetime.now(timezone.utc))),
+            _Cursor(row=_artifact_row()),
+            _Cursor(row=("approval-1", "APPROVED", "admin", "", datetime.now(timezone.utc), "hash")),
+            _Cursor(rows=[]),
+            _Cursor(rowcount=1),
+            _Cursor(rowcount=1),
+        ]
+    )
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+    monkeypatch.setattr(gate_service, "canonical_hash", lambda payload: "hash")
+
+    async def fake_get_gate(**kwargs):
+        return _gate("PASS")
+
+    monkeypatch.setattr(gate_service, "get_release_gate", fake_get_gate)
+
+    result = asyncio.run(
+        service.validate_release(release_id="release-row-1", tenant_id="default", actor="admin")
+    )
+    assert result["status"] == "BLOCKED"
+    assert "coverage invalid" in result["status_reason"]
+
+
+def test_deploy_guard_rejects_after_gate_change(monkeypatch):
+    """反例链：Authorize 后 Gate 变化 → Deploy 必须拒绝。"""
+    _bypass_cross_stage_checks(monkeypatch)
+
+    async def fake_get_run(**kwargs):
+        return {"run_status": "COMPLETED", "metadata_snapshot": {"expected_case_ids": ["1"]}}
+
+    async def fake_get_cases(**kwargs):
+        return [{"dataset_item_id": "1", "case_status": "ok"}]
+
+    monkeypatch.setattr(eval_service, "get_run", fake_get_run)
+    monkeypatch.setattr(eval_service, "get_cases", fake_get_cases)
+
+    pool = _FakePool(
+        responses=[
+            _Cursor(row=_release_row("AUTHORIZED")),
+            _Cursor(row=_gate_row("FAIL", datetime.now(timezone.utc))),  # 授权后 Gate 变 FAIL
+        ]
+    )
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+    monkeypatch.setattr(gate_service, "canonical_hash", lambda payload: "hash")
+
+    with pytest.raises(service.DataIntegrityError, match="Gate/Approval 证据校验失败|Deploy 前"):
+        asyncio.run(
+            service.start_deployment(
+                release_id="release-row-1", tenant_id="default", actor="admin"
             )
         )

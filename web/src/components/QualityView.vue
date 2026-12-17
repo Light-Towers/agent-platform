@@ -6,7 +6,7 @@ import { useSessionStore } from '../stores/session.ts'
 import { confirmDestructive } from '../utils/confirm.ts'
 import { listEvaluations, type EvaluationRun } from '../api/evaluation.ts'
 import {
-  acceptGateRisk, approveGate, compareEnvironments, evaluateReleaseGate,
+  approveGate, compareEnvironments, evaluateReleaseGate,
   getGateApprovals, getGateEvidence, getReleaseGate, listReleaseGates,
   listScorecards, listTrends,
   type EnvironmentComparison, type GateApproval, type GateEvidence,
@@ -59,9 +59,6 @@ function decisionLabel(value?: string): string {
   return value ? DECISION_LABELS[value] ?? value : '待判定'
 }
 const canApprove = computed(() => selectedGate.value?.decision === 'PASS')
-const canAcceptRisk = computed(() =>
-  selectedGate.value?.decision === 'FAIL' || selectedGate.value?.decision === 'INCONCLUSIVE'
-)
 
 async function refresh() {
   error.value = ''
@@ -128,28 +125,6 @@ async function doApprove() {
   })) return
   try {
     await approveGate(token.value, selectedGate.value.id, approvalReason.value)
-    approvalReason.value = ''
-    await loadGate(selectedGate.value.id)
-  } catch (exc) {
-    error.value = exc instanceof Error ? exc.message : String(exc)
-  }
-}
-
-async function doAcceptRisk() {
-  if (!selectedGate.value) return
-  error.value = ''
-  if (approvalReason.value.trim() === '') {
-    error.value = '接受风险必须填写理由。'
-    return
-  }
-  if (!confirmDestructive({
-    action: '接受质量风险',
-    target: selectedGate.value.release_id || short(selectedGate.value.id),
-    consequence: '该 Gate 的非 PASS 判决将被标记为风险接受。',
-    reversible: false,
-  })) return
-  try {
-    await acceptGateRisk(token.value, selectedGate.value.id, approvalReason.value)
     approvalReason.value = ''
     await loadGate(selectedGate.value.id)
   } catch (exc) {
@@ -293,7 +268,7 @@ onMounted(() => { void refresh() })
       </dl>
       <button
         class="ry-btn"
-        :disabled="!canApprove && !canAcceptRisk"
+        :disabled="!canApprove"
         @click="createReleaseFromGate"
       >
         创建 Release
@@ -326,7 +301,7 @@ onMounted(() => { void refresh() })
         placeholder="审批理由"
       >
       <p class="hint">
-        {{ canApprove ? 'PASS Gate 可批准发布。' : canAcceptRisk ? 'FAIL / 证据不足 Gate 可接受风险。' : '当前判决不可执行审批或风险接受。' }}
+        {{ canApprove ? 'PASS Gate 可批准发布。' : 'V1 仅 PASS Gate 可发布；FAIL / 证据不足不可通过风险接受放行。' }}
       </p>
       <button
         class="ry-btn"
@@ -334,13 +309,6 @@ onMounted(() => { void refresh() })
         @click="doApprove"
       >
         批准发布
-      </button>
-      <button
-        class="ry-btn"
-        :disabled="!canAcceptRisk || approvalReason.trim() === ''"
-        @click="doAcceptRisk"
-      >
-        接受风险
       </button>
       <ul>
         <li

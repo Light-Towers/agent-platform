@@ -177,23 +177,6 @@ async def approve_release_gate(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-@router.post("/quality/release-gates/{gate_id}/accept-risk")
-async def accept_release_risk(
-    gate_id: str,
-    req: ReleaseApprovalRequest,
-    _auth=Depends(verify_api_key),
-    _feature=Depends(require_feature("release_gate.accept_risk")),
-):
-    _require_enabled()
-    try:
-        return await service.record_approval(
-            gate_id=gate_id, tenant_id=_tenant(), actor=_actor(),
-            state="ACCEPTED_WITH_RISK", reason=req.reason,
-        )
-    except service.DataIntegrityError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
 @router.post("/quality/scorecards")
 async def build_scorecard(
     req: ScorecardBuildRequest,
