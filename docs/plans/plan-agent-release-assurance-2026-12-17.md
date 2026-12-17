@@ -1,201 +1,269 @@
-# Plan：Agent 发布质量保障（Agent Release Assurance）产品重构 — 2026-12-17（v2 审核修订版）
+# Plan：Agent 发布质量保障（Agent Release Assurance）产品重构 — 2026-12-17（v3 产品与编排修订版）
 
-> 类型：Plan（怎么做）。依赖 Spec：`docs/specs/spec-evaluation-integration-2026-12-04.md`（P1）、`docs/specs/spec-agent-quality-governance-2026-12-07.md`（P2）、`docs/specs/spec-release-management-2026-12-07.md`（P3）。
-> 审计基准：`main` HEAD `86b84d826024`（2026-12-17 Merge company baseline snapshot），与 GitHub `Light-Towers/agent-platform` 当前 main 一致。
-> 审核对象：本文件 v1，Blob `e7c77425ccea22340d4ea9a43fe97bef8404adf6`；审核结论"有条件通过"，提出 4 项 P0 + 3 项 P1 + 3 项工程细节。本 v2 逐条收口。
-> 分支：`feat/agent-release-assurance-2026-12-17`。
-> 定位：**产品组织方式重构，不是领域模型重写**。以 P0～P3 冻结成果为基础，改变用户围绕"一次发布决策"组织信息的方式，不重新制造质量判决和发布状态机。
-> v2 变更摘要：新增 Candidate / Attempt / Release Decision 三层身份映射（P0-1）；C1 从"普通 bugfix"升级为"需 Spec 审查的历史恢复机制 + 实现缺陷"双路径（P0-2）；候选身份区分 ArtifactIdentity 与 BehaviorIdentity=RunFingerprint（P0-3）；D0 增加系统内部 ID 生成职责（P0-4）；补 Candidate 查询接口契约、D1 三源数据、权限按现有三角色、Scorecard 时间语义。
+> 类型：Plan（怎么做）。依赖 Spec：P1 `docs/specs/spec-evaluation-integration-2026-12-04.md`、P2 `docs/specs/spec-agent-quality-governance-2026-12-07.md`、P3 `docs/specs/spec-release-management-2026-12-07.md`。
+> 审计基准：`main` HEAD `86b84d826024`，与 GitHub `Light-Towers/agent-platform` 当前 main 一致。分支 `feat/agent-release-assurance-2026-12-17`。
+> 审核轨迹：v1 Blob `e7c77425…` → v2 Blob `9448b085…`（HEAD `da87e01a`，评分 8.2/10，有条件通过）→ 本 v3 收口 v2 审核的 5 项 P0 + 6 项 P1。
+> 定位：**从"后台功能集合"转为"围绕用户发布决策与任务的产品"，但以 P0～P3 冻结领域为地基**。产品层聚合 + 应用层编排；不合并领域实体、不重造状态机、不改不变量。
+> v3 变更摘要：新增任务驱动的工作台信息层（§2）；统一身份定义——Candidate 不含 BehaviorIdentity、BehaviorManifest 属 Attempt（§4）；引入 BehaviorManifest + BehaviorFingerprint + manifest_status（§4.2）；补 Candidate 双来源发现机制与待评测入口（§5）；新增 Release Assurance Application Service（编排层）与命令 API、幂等/重试/并发/部分失败恢复（§7）；聚合结构改为 Attempt 内嵌 release_decisions（§7.3）；Gate 不可变性、INCONCLUSIVE 处置路径、风险接受上下文、证据完整性语义、用户任务验收（§6/§8/§10）；新增 D0.5 编排基础阶段（§9）。
 
 ## 0. 设计纪律
 
-1. **产品层聚合，领域层不合并**。用户在一个决策对象上完成发布判断；后端 Evaluation / Gate / Approval / Release 继续保持独立生命周期、证据来源、权限与一致性约束。禁止新建一张"大而全候选表"取代它们。
-2. **界面服从已冻结的领域模型**。不得为界面统一改写 Gate 判决不可变、风险接受非 PASS、幂等键、审计 append-only 等不变量。
-3. **代码事实优先于方案设想**。能力标注"代码已支持 / 部分支持 / 需新增 / 设计冲突"。
-4. **先只读聚合，后写路径**。D0.1 用现有 API 前端原型，D0.2 补只读聚合接口；不新增业务表。
-5. **三层治理独立**：执行层（Agent 能不能跑）／质量层（表现是否有可验证证据）／治理层（谁基于什么证据批准了哪个版本、部署到哪）。用户沿一个发布候选贯通理解，但三层不互相覆盖。
+1. **产品层聚合、领域层不合并**：Evaluation / Gate / Approval / Release 保持独立生命周期、证据、权限与一致性；候选/尝试/发布决策是**产品视图 + 应用层编排**，不是新大一统表。
+2. **界面服从冻结领域模型**：不改 Gate 判决不可变、风险接受非 PASS、幂等键、审计 append-only、Profile 绑定等不变量。
+3. **代码事实优先**：全部断言基于当前 main 核查；不把设想当能力（见 §11 代码基线）。
+4. **任务驱动，不是状态罗列**：系统根据状态告诉用户"发生了什么、为何在此状态、能做什么、不能做什么、下一步做什么"。
+5. **复杂性留在系统内**：用户表达工作意图（选候选/确认尝试/授权），ID 关联、证据组织、状态流转由编排层可靠完成。
+6. **三层治理独立**：执行层（能否运行）／质量层（表现是否有可验证证据）／治理层（谁基于什么证据批准了哪个版本、部署到哪）。
 
-## 1. 价值定位与命名
+## 1. 价值定位：从管理者视角扩展到使用者任务
 
-对外概念统一为 **Agent 发布质量保障（Agent Release Assurance）**，不再以"评测管理 / 质量治理 / 发布管理"三个后台名词组织入口。它回答：**我准备发布的这个 Agent 版本，经过了什么验证，发现了什么风险，谁做了什么决策，最终发布到了哪里？**
+v2 的问题定义"我准备发布的版本经过了什么验证、有什么风险、谁做了决策、发布到哪"正确，但偏管理者视角。产品必须同时回答**不同使用者真正想完成的工作**：
+
+| 任务角色（非权限角色） | 真正想完成的事 |
+|---|---|
+| Agent 开发者 | 我改了 Agent，怎么知道有没有引入问题？ |
+| 质量负责人 | 哪些版本有风险？哪些证据不足？需要我处理什么？ |
+| 发布负责人 | 这个版本能不能发？不能的话卡在哪里？ |
+| 审批人 | 我要批准什么？依据充分吗？风险谁承担？ |
+| 运维人员 | 实际部署了什么？成功了吗？要不要回滚？ |
+
+> 任务角色只是信息架构依据，**不是权限模型**。权限仍按现有 admin/editor/viewer + capability（§8.5）。
+
+## 2. 任务驱动的工作台信息层（新增，v3 核心产品改动）
+
+v2 的四区信息架构（三维结论 / 三层对比 / 证据时间线 / 审批历史 / 技术详情）全部保留，但它们主要回答"当前状态是什么"。v3 增加一层贯穿产品的**任务层**：
+
+```text
+Release Assurance 工作台
+├─ 待处理任务（系统按状态生成，不是静态菜单）
+│   ├─ 待评测版本   [需要执行] 新制品无有效评测记录
+│   ├─ 待处理质量问题 [需要处理] 证据不完整 / INCONCLUSIVE
+│   ├─ 待审批发布   [等待审批] Gate 通过，等待授权
+│   └─ 待验证制品   [需要校验] 无可信 Artifact 来源
+└─ 选中候选 → 当前状态摘要 + 下一步建议
+    ├─ 版本身份：已验证 / 待验证
+    ├─ 评测结果：较基线提升 / 退化 / 不可比
+    ├─ 证据完整性：必需证据是否满足（语义化，非百分比）
+    ├─ 审批状态：待审批 / 已批准 / 风险接受
+    ├─ 发布状态：尚未授权 / 已部署
+    └─ 建议动作：提交发布审批（可执行）｜直接部署（当前不可执行，缺授权）
+```
+
+关键变化：用户不再自己判断该进哪个模块。系统告知"现在发生了什么 / 为什么处于此状态 / 哪些操作可执行 / 哪些不可执行 / 下一步做什么"。这是产品价值，不是视图装饰。
+
+## 3. 三个决策问题（保留）
 
 | 问题 | 用户意图 | 对应领域能力 |
 |---|---|---|
-| Q1 改了什么 | 确认发布身份 | Artifact 指纹 + 行为指纹 + 环境 + Profile |
-| Q2 变好了还是变差了 | 验证效果 | Evaluation Run / Compare / 逐题证据 |
-| Q3 能不能发 | 放行决策 | Gate 判决 / Approval / Release 状态机 |
+| Q1 改了什么 | 确认发布身份与行为配置 | ArtifactIdentity + BehaviorManifest（§4） + 环境 + Profile |
+| Q2 变好了还是变差了 | 验证效果 | Run / Compare / 逐题证据（三源，§6.2） |
+| Q3 能不能发 | 放行决策 | Gate / Approval / Release 状态机 |
 
-## 2. 矛盾裁定表
+## 4. 身份体系统一（P0-1 / P0-2 核心）
 
-| # | 争议点 | 裁定（v2） | 理由 |
-|---|---|---|---|
-| C1 | 旧数据集版本分数不可比 | **双路径**：① "历史 V1/V1 被当前 golden 误伤"是实现缺陷，修可比性判定；② "历史 Dataset 内容恢复与版本管理"是新增机制，**须立 Spec/ADR 审查，不得借 bugfix 名义绕过** | `evaluation_router.py:183-191,220-235` 不只比对 SHA256，还要求 `expected_case_ids` / `expected_scored_ids` 等于当前 golden；`orchestrator.snapshot()` 只固化摘要不存题目内容，P1 Spec §3/§4 明确真值在 git、不做平台 Dataset CRUD |
-| C2 | 把放行结论写进候选身份 | **推翻**。审批属独立业务决策维度 | `QualityDecision ≠ BusinessApproval ≠ ReleaseStatus` |
-| C3 | 版本身份全部自动采集 | **两阶段**：当前从 Gate / Run 回填；后续接可信 CI/CD。不取消后端校验，前端 SHA 不作可信来源 | 记录指纹 ≠ 可信获取 |
-| C4 | 发布结果自动回填 Scorecard | **补可信链**：必须经 Verified Provenance，不能因 DEPLOYED 认定关联 Run 有效 | `build_scorecard()` 有 `provenance='VERIFIED'` 门槛 |
-| C5 | 页面数量问题 | 修正是三个业务入口 + 工作台；真问题是跨上下文手工关联 | — |
-| C6 | 聚合被误读为合并 | **禁止领域合并**，聚合为只读视图层 | 保持 P0～P3 冻结成果 |
-| C7 | 对比能力缺失 | 后端 `compare` 已有九项可比性校验；缺的是前端呈现与题目证据接口 | — |
-| C8 | 拦截次数衡量成功 | 须同时看有效 / 误 / 漏拦截 | — |
-| C9 | 一页 = 权限解决 | **不成立**。按 capability 字段级裁剪；且当前无四类业务角色（见 §8） | `authorization.py` 仅 admin/editor/viewer |
-| C10 | 一个候选多 Attempt 可共用 release_id | **推翻**。新 Attempt 必须新建 release_id；Gate 幂等键 `(tenant, release_id, profile, fingerprint)` 下换 fingerprint 会 409，Release 幂等键 `(tenant, release_id, environment)` 下 artifact/gate 不一致拒绝静默复用 | `release_gate_service.py:216-222`、`release_service.py:251-259` |
-| C11 | 候选身份只看三件套 | **补充**行为身份 `RunFingerprint`；配置/prompt 变化未必改变 Artifact，但必须新 Attempt、重新 Gate，不沿用旧 PASS | `orchestrator._fingerprints()` 的 `settings` 子集与 `config_fingerprint` 服务端生成 |
+### 4.1 四类身份（消除 v2 §3.1 与 §3.2 的定义矛盾）
 
-## 3. 核心对象与身份映射（P0-1 / P0-3）
+v2 的缺陷：§3.1 说"Candidate = 两类身份 + Environment + Profile"，§3.2 又说"Candidate = ArtifactIdentity + Environment + Profile"——不等价。v3 统一定为：
 
-### 3.1 三类身份，两类指纹
+| 对象 | 定义 | 是否含评测结果/行为 |
+|---|---|---|
+| **ArtifactIdentity** | `GitRev + ImageDigest + ConfigVersion` | 只确定"准备发布什么制品"，不含任何评测 |
+| **Release Candidate** | `ArtifactIdentity + Environment + Profile` | 代表具体发布目标，**不含某次评测结果，也不含 BehaviorIdentity** |
+| **Attempt** | `Run + Baseline + DatasetVersion + BehaviorManifest + Evaluator + Policy` | 对该候选的一次具体验证，含行为配置 |
+| **Release Decision** | `Gate + Approval + Release` | 基于某次验证作出的独立发布决策 |
 
-- **ArtifactIdentity（发布制品身份）** = `(GitRev, ImageDigest, ConfigVersion)`。决定"发的是什么制品"。
-- **BehaviorIdentity（行为配置身份）** = `RunFingerprint`（服务端生成，纳入 git_rev / settings 子集 / dataset_sha256 / dataset_version / evaluator_version / agent_version / image_digest / policy_hash / parser_version / timeout_minutes）。决定"这次评测实际测的是哪套行为配置"。
-- **候选（Release Candidate）** 是上述两类身份 + Environment + Profile 的**产品视图**，不是新表。它相对稳定；行为配置变化但 Artifact 未变 → **新 Attempt**（重新评测、重新建 Gate，不沿用旧 PASS）；Artifact 变化 → **新 Candidate**。
+身份变化规则：Artifact 变化 → 新 Candidate；环境/Profile 变化 → 新 Candidate；Prompt / 模型参数 / RAG / Skill / Dataset / Baseline / Policy 变化 → **新 Attempt**（在原 Candidate 下），禁止沿用旧 Gate 的 PASS。
 
-### 3.2 三层 ID 职责与唯一映射（P0-1 核心裁定）
+### 4.2 BehaviorManifest：不把 RunFingerprint 当行为身份（P0-2）
 
-| 对象 | 身份来源 | 生命周期 | 复用规则 |
-|---|---|---|---|
-| Candidate | ArtifactIdentity + Environment + Profile（规范化哈希，服务端计算） | 相对稳定 | 同身份复用；不落库，由规范化身份计算或查询视图标识 |
-| Attempt | `(Candidate, RunID, BaselineRunID, DatasetVersion, RunFingerprint)` | 每次评测独立 | 每次评测新建；不覆盖旧 Attempt |
-| Release Decision | `release_id`（业务 ID）+ GateID + ApprovalID + ReleaseID | 每次准入决策独立 | **每个 Attempt 对应独立 release_id，禁止复用**；旧 Gate/Approval/Release 完整保留 |
+代码事实：`orchestrator._SETTINGS_WHITELIST` 仅 7 项（runtime_mode / default_tenant_id / memory_enabled / memory_extraction_enabled / image_qa_force_deterministic / llm_fallback_model / embedding_mode），**不含 model_id / prompt / temperature / knowledge snapshot / skill / tool / 外部模型服务版本**。`forensic_snapshot` 虽有部分 model/planner/capability/runtime/config_hash，但不是完整行为快照。因此当前 RunFingerprint 不能证明完整行为配置未变。
 
-强制规则：
+v3 引入显式 **BehaviorManifest**（每次 Run 启动时解析**实际生效值**形成不可变快照）：
 
-1. 候选可有多个 Attempt；每个 Attempt 最多一个**当前有效** Gate。
-2. 每个 Attempt 独立 Release Decision ID；新 Attempt 不得复用旧 `release_id`（否则 Gate 409：`release_id 已绑定另一份候选指纹`）。
-3. `create_release` 对同幂等键 artifact_hash / gate_id / gate_fingerprint 不一致直接拒绝（代码已实现，界面不得诱导触发）。
-4. 新 Attempt 不得覆盖旧 Attempt 的质量结论；失败记录永久保留。
-5. 审批理由修改不改变任何身份（C2）。
+```text
+BehaviorManifest {
+  agent_version, prompt_manifest, model_manifest, model_parameters,
+  routing_manifest, rag_manifest, knowledge_snapshot, skill_manifest,
+  tool_manifest, runtime_manifest, policy_manifest, evaluator_manifest
+}
+BehaviorFingerprint = SHA256(Canonical(BehaviorManifest))
+manifest_status ∈ { COMPLETE, PARTIAL, UNVERIFIABLE }
+```
 
-本层映射是**应用层规则**，不新增三张同名数据库表；Candidate ID 由服务端按规范化身份计算并绑定多租户，Attempt / Release Decision 通过现有 RunID / GateID / release_id 关联表达。
+硬规则：只记录实际生效值，不记期望值；密钥不参与指纹也不进快照（`_SECRET_KEY_HINTS` 口径）；无法采集的项显式标记；`manifest_status != COMPLETE` 时**不得宣称行为身份可信**，界面与 Gate 证据必须体现该状态。不通过简单扩大 settings 白名单规避此问题。
 
-### 3.3 核心关系图（产品聚合关系，非数据库表）
+### 4.3 三层 ID 与唯一映射（承接 v2 P0-1）
+
+| 对象 | 身份来源 | 复用规则 |
+|---|---|---|
+| Candidate | 规范化身份哈希（服务端计算；算法与版本见 §10 门 1） | 同身份复用；不落业务表 |
+| Attempt | `(CandidateID, RunID, BaselineRunID, DatasetVersion, BehaviorFingerprint)`，须定义稳定 Attempt ID 算法与版本 | 每次验证新建，不覆盖 |
+| Release Decision | `release_id`（业务 ID）+ GateID + ApprovalID + ReleaseID | 每个 Attempt 独立 release_id，禁止复用（否则 Gate 409 / Release 拒绝静默复用） |
+
+强制规则：候选可多 Attempt；每个 Attempt 最多一个**当前有效** Gate；每个 Attempt 独立 Release Decision ID；新 Attempt 不覆盖旧结论；审批理由不改身份。
+
+核心关系图（产品聚合，非数据库表）：
 
 ```text
 ArtifactIdentity ─┐
-BehaviorIdentity ─┼─> Release Candidate (产品视图, 服务端规范化身份)
-Environment/Profile┘         │
-                             ├── Attempt 1 ─ Run-001 ─ Baseline-001 ─ Compare-001
-                             │       └─ Gate-001 ─ Approval-001 ─ Release Decision-001 (release_id-A)
-                             │                                      └─ Deployment + Audit
-                             └── Attempt 2 ─ Run-002 ─ Baseline-001 ─ Compare-002
-                                     └─ Gate-002 ─ Approval-002 ─ Release Decision-002 (release_id-B)
-                                                                    └─ Deployment + Audit
+Environment/Profile┴─> Candidate（不含评测结果）
+                        ├─ Attempt A ─ Run/Baseline/Compare/BehaviorManifest
+                        │    └─ Release Decision A ─ Gate/Approval/Release
+                        │         └─ Deployment + Audit
+                        └─ Attempt B ─ Run/Baseline/Compare/BehaviorManifest
+                             └─ Release Decision B ─ Gate/Approval/Release
+                                  └─ Deployment + Audit
 ```
 
-### 3.4 T1：基线归属（维持 v1 裁定）
+### 4.4 Gate 不可变性与当前有效状态（P1）
 
-基线属 Attempt 的对比上下文，**不属候选身份**。换基线 = 新 Attempt（须重新建 Gate / 重新判定 / 留审计），不是新候选。四类基线语义见 §8.2。
+代码事实：`release_gate_service.py:242` 用 `ON CONFLICT (...) DO UPDATE SET`，同幂等键**会覆盖**，不能凭 Plan 文字声称"旧记录永久不可变"。v3 规定：
 
-### 3.5 T2：C1 双路径修订
+- 相同幂等键的重复请求**返回原始结果**，不因重复请求覆盖历史判决或证据（需针对性测试，不只是 UI 规则）；
+- 需要重算时形成**新 Attempt 或显式新版本**，不在原记录上改判；
+- Gate 证据与 Approval 绑定具体 Gate 快照；历史 Release 绑定的 Approval 不得被新审批替换；
+- 必须确定性选出"当前有效 Gate / 当前有效 Approval"；历史事实与当前有效状态分离；Policy 变化使原 Gate 失效时，原 Gate 仍作为历史保留，新判定在新 Attempt 上做。
 
-- **路径一（实现缺陷，D2 修）**：可比性判定从"等于当前 golden"改为"由两次 Run 自身的 dataset 身份决定 + 原版本恢复的完整样本集校验"。修后 V1/V1 恢复可比、V1/V2 不可比；不改状态机/判决枚举/不变量。
-- **路径二（新增机制，须 Spec/ADR）**：历史 Dataset 内容恢复与版本管理。P1 Spec 已冻结"真值在 git"——采用 **Git-backed Dataset Version**：版本由 `git_rev + path + sha256 + case_order_hash` 索引，题目内容从对应 Git revision 恢复；Git 对象不可恢复、内容 hash 不匹配、版本缺失分别 fail-closed，返回明确"不可恢复"状态，不假装历史可复现。
-- 历史 V1 的详情（题目原文、期望结果）查看时**必须取 V1 内容**，不得随当前 golden 变化（P1-2）。
-- 不同 Dataset Version 不允许直接 Compare；`expected_scored_ids` 由恢复出的版本内容重新计算，不取当前工作区。
+### 4.5 T1/T2（承接 v2）
 
-### 3.6 身份变化规则（修订）
+- T1 基线属 Attempt 对比上下文，不属候选身份；四类基线语义见 §8.2。
+- T2 双路径：可比性判定修复（实现缺陷）取两次 Run 自身 dataset 身份 + 原版本恢复样本集；历史 Dataset 恢复走 Git-backed（Spec/ADR 门槛）。V1 升级 V2 后历史 V1/V1 仍可比、V1/V2 不可比；不可恢复 fail-closed。
 
-| 场景 | 新候选 | 新 Attempt | 说明 |
-|---|---|---|---|
-| 相同 Artifact/环境/Profile，重复评测 | 否 | 是 | 历史不覆盖 |
-| GitRev / ImageDigest / ConfigVersion 变化 | 是 | 是 | Artifact 不同 |
-| 环境或 Profile 变化 | 是 | 是 | 身份维度不同 |
-| Prompt / 模型参数 / 路由策略 / RAG / Skill / 工具配置变化，但 Artifact 未变 | 否 | 是 | **P0-3**：RunFingerprint 变化，必须重新评测与准入，禁止沿用旧 PASS |
-| 评测集版本变化 | 否 | 是 | 尺子变化，旧分数不跨版本比 |
-| 更换对照基线 | 否 | 是 | T1，须重新准入 |
-| 修改审批理由 | 否 | 否 | C2，不改任何身份 |
+## 5. Candidate 发现机制与待评测入口（P0-3，v3 新增）
 
-## 4. 决策详情信息架构（D0 目标形态）
+v2 的流程循环：Candidate 由 Run 聚合 → 但用户要先建 Run 才有 Candidate → 产品没有解决原工作流问题。v3 明确两种来源：
 
-1. **顶部三维结论区**（硬隔离）：质量判决（五态人话，INCONCLUSIVE 不得折叠成红色"不通过"）／业务决策（APPROVED / ACCEPTED_WITH_RISK / REJECTED，风险接受显式标注"不改变质量判决"）／发布状态（READY 明确为"已满足业务授权前置，尚未授权/部署"）。
-2. **Q2 三层对比区**：L1 决策结论；L2 指标变化；L3 逐题归因（输入 / 期望 / 实际输出 / 评分依据 / 状态 / Trace）。L3 的数据来自三个源：Dataset Version 提供输入与期望、Case/Score 提供实际输出与评分、Langfuse Trace 提供执行链（P1-2）；`forensic_snapshot` 只含 planner/model/capability/runtime/config_hash，**不含题目原文**，不得当作题目快照。
+| 来源 | 作用 | 可信度 |
+|---|---|---|
+| CI/CD 或可信制品注册表 | **发现新 Artifact，创建待评测候选**（尚未评测也可见） | 由可信来源决定；无来源时标记"待验证"而非伪装可信 |
+| 现有 Evaluation Run | 补充历史候选与评测记录，反向恢复候选 | 按 Run 证据校验 |
+
+- 入口是**待发布版本**，不是已评测版本。新增待评测候选可见于工作台"待评测版本"任务。
+- 当前阶段无可信 Artifact 来源时，Candidate 以只读投影呈现、标记 `待验证`，不新增业务表；是否物化视图按查询性能决策。
+- Candidate 生命周期：发现（待验证）→ 绑定 Attempt（已评测）→ 有 Effective Gate（已判定）→ 授权/部署（已发布）→ 历史归档；各阶段均保留，不覆盖。
+
+## 6. 决策详情信息架构（任务驱动版）
+
+1. **顶部三维结论区**（硬隔离）：质量判决（五态人话）／业务决策（APPROVED / ACCEPTED_WITH_RISK / REJECTED，风险接受显式"不改变质量判决"）／发布状态（READY = 已满足业务授权前置，尚未授权/部署）。
+2. **Q2 三层对比区**：L1 决策结论；L2 指标变化；L3 逐题归因。L3 三源：Dataset Version 提供输入与期望、Case/Score 提供实际输出与评分、Langfuse Trace 提供执行链；`forensic_snapshot` 非题目源。
 3. **证据链时间线**：Run → Gate → Approval → Release → Deployment → Audit，只读聚合。
-4. **审批历史与当前生效审批分别展示**（工程细节 2）：显示当前生效审批、历史审批、是否失效、失效原因、Release 绑定的 ApprovalID。后端 validate 取最新 approval，界面不得让用户把旧 APPROVED 当成当前授权。
-5. **证据状态枚举**（工程细节 1）：关联链路可不完整，用 `已关联 / 待生成 / 不适用 / 关联失败 / 无法验证` 五态表达，严格区分"没有发生"与"系统没有找到"。缺环不阻断 Candidate 展示，但对应结论标 INCONCLUSIVE/不可验证。
-6. **技术详情**：关键指纹（Dataset SHA256、Candidate Fingerprint、Image Digest、Config Version、Evaluator Version、Policy Hash、Deployment Provenance）默认展示**短值 + 人话解释 + 复制按钮**，点击展开完整值；原始 JSON 放高级折叠区，不全藏（工程细节 3）。
+4. **审批历史与当前生效审批分离**：显示生效审批、历史审批、是否失效、失效原因、Release 绑定的 ApprovalID（后端 validate 取最新 approval，界面不得误导）。
+5. **证据状态五值**：`已关联 / 待生成 / 不适用 / 关联失败 / 无法验证`；缺环不阻断展示，但结论标不可验证。
+6. **关键指纹**：默认短值 + 人话 + 复制按钮，完整值点击展开；原始 JSON 放高级折叠区，不全藏。
 
-## 5. 冻结不变量与禁止修改边界
+### 6.1 INCONCLUSIVE 与阻塞状态处置路径（P1）
 
-- Gate PASS / FAIL / INCONCLUSIVE / ERROR 不可被人工审批改写；ACCEPTED_WITH_RISK 不修改 Gate 判决；ERROR Gate 不得风险接受。
-- Approval 状态与 Gate 独立；非 PASS 不得 APPROVED；Approval 时间不得早于 Gate 判决；必须与 Gate 判决和证据绑定。
-- Gate Candidate Fingerprint 必须与 Release 绑定一致；Authorize 按 Release → Gate 加锁重校；Approval ID 变化须重新 Validate。
-- 幂等键 `(tenant, release_id, profile, candidate_fingerprint)` / `(tenant, release_id, environment)`；同 release 指纹变化 409；artifact/gate 不一致拒绝静默复用。
-- 审计 append-only；Profile 绑定候选 Run 真实 Profile；部署/回滚只记录事实。
-- `scorecard` 只统计 `COMPLETED & evidence COMPLETE & provenance=VERIFIED`，环境来自 scope。
-- C1 路径一只改"可比性判定取两次 Run 自身身份"，不触碰以上任何一条；路径二走 Spec/ADR。
+不能只说"证据不足"，每种阻塞给"原因 / 影响 / 责任对象 / 处理建议 / 是否允许继续 / 是否需重评"：
 
-## 6. API 复用清单与缺口（P1-1 / P1-2）
+| 系统状态 | 用户看到的原因 | 处理方向 |
+|---|---|---|
+| Dataset 不可恢复 | 历史评测集版本不存在 | 恢复原始 Git 版本 |
+| Score 不完整 | 部分样本缺评分证据 | 重试评分 / 检查外部关联 |
+| Compare 不可比 | 两次 Run 用不同评测集 | 选正确基线 / 重新评测 |
+| Trace 缺失 | 无法查看执行链 | 检查 Trace 关联 |
+| BehaviorManifest 不完整 | 实际生效配置无法完整确认 | 补充配置采集 |
+| Artifact 未验证 | 无法确认真实部署制品 | 从可信制品来源重新校验 |
 
-**代码已支持**：`/evaluations` 系列（列表/详情/cases/scores/gate/compare/baseline/cancel）；`/quality/release-gates` 系列（列表/详情/evidence/approvals/approve/accept-risk/replay/scorecards/trends/environments/compare）；`/releases` 生命周期 + deployment-result + rollback-intent + audit。
+### 6.2 风险接受上下文（P1）
 
-**部分支持**：`evaluation_cases.output` / `forensic_snapshot` 已存但无题目模型；Release 的 git_rev/image_digest/config_version 已从 Gate 回填但未接可信 CI/CD；`replay` 后端已有、`web/src/api/quality.ts` 未封装。
+点击"接受风险"不能只弹输入框。必须展示：针对哪个 Candidate / 哪次 Attempt / 哪个 Gate / 违反了哪些要求 / 为何不能 PASS / 该操作影响 / 当前审批人。并明确风险接受 ≠ 质量 PASS，不隐藏质量问题。
 
-**需新增**：
+### 6.3 证据完整性语义化（P1）
 
-- **D0.1 前端原型**：用现有 API，限定在明确选择的 Run/Gate/Release 上验证信息架构；不把分页第一页当完整历史。
-- **D0.2 只读聚合接口**（不新增业务表）：
-  - `GET /release-assurance/candidates`（按身份筛选，分页）
-  - `GET /release-assurance/candidates/{candidate_id}` 聚合结构：
-    ```text
-    Candidate { identity, attempts:[
-      { evaluation, baseline, compare, gate { approvals[] } }
-    ], releases:[ { artifact, deployments[], audit[] } ] }
-    ```
-  - 必须明确：Candidate ID 规范化规则与 hash 算法版本、多租户隔离、分页参数与上限、历史数据兼容、不完整关联表达（§4.5）、查询时数据一致性口径。候选 ID 服务端按规范化身份计算，不让前端拼多个分页列表冒充完整历史。
-- **D1 三源只读接口**：Dataset Version 内容（Git-backed）、逐题 Case/Score 证据、Langfuse Trace 跳转；历史 Run 详情按原 Dataset Version 取内容。
-- **D2**：Git-backed Dataset Version 索引与内容读取；历史可比性修复；基线管理（见 §8.2）。
-- **D3**：Verified Provenance 关联（Deployment ↔ Run），Scorecard 更新。
+不是 `8/9 = 88.9%`。同时展示：① 必需证据是否满足；② 非必需证据是否完整；③ 是否存在**无法验证的关键证据**。Artifact 身份缺失不能被其他 8 项稀释成"接近完成"。
 
-## 7. 分期实施（D0～D4，v2 调整）
+## 7. Candidate 与聚合查询（代码基线）
 
-| 阶段 | 目标 | 前端独立度 | 后端工作 | 验收 |
-|---|---|---|---|---|
-| **D0 决策工作台** | 先低 fidelity 原型 + 真实数据验证；候选详情聚合；三维结论分离；完整时间线；系统自动生成内部 ID，用户零搬运 | 中（D0.1 现有 API 原型 → D0.2 聚合接口） | D0.2 只读聚合 API；不新增业务表 | 一页答 Q1/Q2/Q3；三维结论不混；用户零 ID 输入；按 capability 裁剪；部分 403 不整页失败 |
-| **D1 证据可归因** | 三层对比；逐题三源归因；错误/失败/评分不确定区分 | 中 | 三源只读接口；核对 `forensic_snapshot` 非题目源 | 任一分数可下钻到原题与 Trace；历史 Run 看到原版本题目 |
-| **D2 评测集版本化** | **Git-backed Dataset Version 优先**；版本不可变；历史按原版本复现；路径一可比性修复 + 路径二 Spec/ADR；基线管理 | 低 | Dataset 版本索引/读取；compare 恢复原版本样本集；基线管理 | V1 升级 V2 后历史 V1/V1 仍可比、V1/V2 不可比；不可恢复 fail-closed；历史不可篡改 |
-| **D3 自动证据流转** | 服务端自动关联 Run/Compare/Gate；Artifact 可信来源；Verified Provenance；Scorecard；发布后审计链 | 低 | 可信身份；Deployment↔Run 可信关联；时间语义（§8.5） | 不能因 DEPLOYED 认定所有关联 Run 可信；缺链 fail-closed |
-| **D4 持续质量治理** | Badcase 收集/复核/回灌/回归/趋势 | 低 | Badcase 与持续评测机制 | 线上问题沉淀为回归题并在下次门禁拦住 |
+**已支持**：`/evaluations` 系列；`/quality/release-gates` 系列（列表/详情/evidence/approvals/approve/accept-risk/replay/scorecards/trends/environments/compare）；`/releases` 生命周期 + deployment-result + rollback-intent + audit。
 
-**P0-4 的 D0 硬约束**：用户只选择候选与 Attempt；系统负责创建/恢复 Gate 关联、获取 Compare、获取 Artifact、**生成唯一 release_id**、关联现有审批与发布。所有有副作用的操作仍走后端原有 API 与权限校验。目标是消灭**用户的数据搬运**，不是消灭系统内部 ID。
+**部分支持**：`evaluation_cases.output` / `forensic_snapshot` 已存但无题目模型；Release 三件套从 Gate 回填但未接可信 CI/CD；`replay` 后端有、`quality.ts` 未封装。
 
-D0 的低保真信息架构（哪个结论最重要、哪些证据优先、哪些操作受限、什么状态告警）是产品本身，先做原型与真实数据验证；精细视觉美化仍统一后置。
+**需新增（只读）**：`GET /release-assurance/candidates`（按身份筛选、分页）、`GET /release-assurance/candidates/{candidate_id}`（聚合详情）。必须定：Candidate ID 规范化规则与 hash 算法版本、多租户隔离、分页参数与上限、历史兼容、不完整关联表达、查询一致性口径。不让前端拼多个分页列表冒充完整历史。
 
-## 8. 必须保留的业务边界
+**Gate 不可变性（P1）**：代码用 `ON CONFLICT ... DO UPDATE SET`（`release_gate_service.py:240-245`），同幂等键的重复请求会覆盖历史。v3 规定：相同幂等键重复请求**返回原始结果，不覆盖历史判决**；需重算则形成新版本/新 Attempt；Gate 证据与 Approval 绑定具体 Gate 快照；历史 Release 绑定的 Approval 不得被新审批替换。此条为**后端契约变更**，须在 D0.5 单独立 Spec/ADR，不改 P2 状态枚举。
 
-1. **多 Attempt 与幂等**：见 §3.2 五条强制规则；新 Attempt 独立 release_id，旧结论永久保留。
-2. **基线四类语义**：当前生产版本 / 上次通过准入版本 / 人工认可基线 / 数据集升级后重测基线。详情页写明"本次对比基线是哪个版本、哪次 Run、哪个 Dataset Version、为什么"；切换留审计。`is_baseline` 单字段不足，D2 补基线管理。
-3. **缺失证据 ≠ 质量不合格**：五态人话分离；INCONCLUSIVE 多种成因分别给处置入口；证据状态五值见 §4.5。
-4. **发布后观察属 D4**：P3 明确不做自动灰度/部署/回滚/在线 Trace 反馈。
-5. **权限按现有模型**（P1-3 修订）：`authorization.py` 当前只有 `admin / editor / viewer` 三角色，七个能力码（`evaluation.view`、`release_gate.approve`、`release_gate.accept_risk`、`release.view`、`release.deploy`、`release.deployment_callback`、`release.rollback`）全部仅 admin 持有；**不引入未批准的开发/质量/业务/审计四类角色假设**。D0 保持现有权限不变；角色与 capability 映射属后续权限专项。注意 Gate 读取接口依赖 `evaluation.view`——若未来某角色有 `release_gate.accept_risk` 但无 `evaluation.view`，将无法读取 Gate 详情，须在权限专项中解决。聚合页按 capability 字段裁剪；任一子接口 403 只隐藏对应字段，不整页失败；不得前端绕过后端校验。
-6. **Scorecard 时间语义**（P1-4）：离线评测质量趋势用 Run 创建时间；发布成功率用 Release/Deployment 完成时间；上线版本质量表现用 Deployment 生效时间 + 对应可信评测；回滚率用 Rollback 完成时间。不得把 Scorecard 的离线评测统计解释成线上运行质量。
-7. **审批历史**：见 §4.4；当前生效审批与历史审批分离展示。
+## 8. 应用层编排：零 ID 的真正实现（P0-4 核心）
 
-## 9. 衡量指标（治本验收）
+v2 只安排只读聚合 API，无法完成"系统生成 release_id / 建 Gate / 取 Compare / 取 Artifact / 关联审批发布"这些写操作。v3 新增 **Release Assurance Application Service**——不合并领域、不新增大一统表，只协调现有领域服务：
 
-| 指标 | 口径 |
-|---|---|
-| 决策时间 | 发起候选到完成发布决策的 P50 / P95 |
-| 页面跳转 | 完成一次决策所需页面数与跨页面操作数 |
-| 数据搬运 | 人工输入 ID / 复制版本信息次数（目标 0） |
-| 可回答性 | 用户能否准确说明判决及证据来源（"3 秒"为可用性目标非生产 KPI） |
-| 证据完整性 | 必需证据完整且可验证的比例 |
-| 准入有效性 | 有效拦截 / 误拦截 / 漏拦截同时统计，不以拦截总量论成败 |
-| 风险接受 | 次数、原因、审批人及后续结果 |
-| 评测集健康度 | 题目版本覆盖率、逐题证据完整率、标注质量 |
+```text
+Release Assurance Application Service
+├─ discover_candidate()          从可信制品来源 / 历史 Run 发现候选
+├─ create_attempt()              绑定 Run/Baseline/Dataset/BehaviorManifest
+├─ resolve_evaluation_evidence() 取 Compare、逐题证据
+├─ create_or_resolve_gate()      幂等建 Gate，恢复既有
+├─ create_release_decision()     生成 release_id，Attempt↔Decision 唯一映射
+├─ resolve_current_approval()    确定性选出当前生效审批
+├─ create_release()              调用 P3 领域服务
+└─ query_decision_timeline()     只读聚合
+```
 
-## 10. 冻结条件与两扇门
+写调用关系：用户选 Candidate/Attempt → 编排层生成或恢复 release_id → 取 Run/Baseline/Compare → 建或恢复 Gate → 审批流程 → 建 Release → Validate/Authorize/Deploy/DeploymentCallback。三条硬要求：
 
-本 Plan 经 v2 收口 P0/P1 后可冻结。仍保留两扇业务确认门（不影响 D0.1 原型）：
+1. 用户不需要知道 release_id / gate_id / approval_id。
+2. 所有写入仍调用原领域服务，保留原权限与状态机。
+3. 编排层必须定义：**Command Idempotency Key**、Attempt→Release Decision 唯一映射、跨领域事务边界、部分成功恢复策略（Gate 成功但 Release 失败时重试应恢复原 Gate 与 release_id，不生成孤立 Gate）、并发下不产生两个 Release Decision、重试时区分已有对象与新对象。
 
-1. **Candidate ID 规范化规则**（P0-2 衍生）：服务端按身份计算 ID 的 hash 算法与版本、多租户隔离、历史兼容口径，须在 D0.2 实现前定稿。
-2. **Git-backed Dataset 可恢复性承诺**（C1 路径二）：历史 Git revision 不可恢复时的 fail-closed 文案与 SOP，须在 D2 立 Spec/ADR 时确认。
+### 8.1 聚合 API 结构修正（P0-5）
 
-D0.1 不受两门影响，可先行。
+v2 的 `attempts[]` 与 `releases[]` 平级，前端需自行按 release_id/gate_id 再关联——把手工搬运从用户转嫁给前端。v3 改为 Attempt 内嵌发布决策：
 
-## 11. 明确不做
+```text
+Candidate {
+  identity,
+  attempts: [{
+    attempt_id, evaluation, baseline, compare,
+    release_decisions: [{
+      release_id, gate, approvals, release, deployments, audit
+    }]
+  }]
+}
+```
 
-- 不新增"候选"业务表取代现有实体；不改 P0～P3 冻结不变量。
-- 不实现自动发布 / 自动回滚 / 自动灰度决策。
-- 不在 D0～D2 引入在线 Trace 采样、用户反馈、Badcase 回灌（属 D4）。
-- 不为界面统一造第二套评分器或质量门禁。
-- 不在本轮做精细视觉美化（低保真信息架构验证属 D0，见 §7）。
-- 不引入未批准的四类业务角色（见 §8.5）。
+`attempt_id` 需明确规范化算法与版本。若业务收敛为"一个 Attempt 仅一个 Release Decision"，则数组退化为对象并写入应用层唯一约束（非 DB 新表）。
+
+## 9. 分期实施（v3 调整：新增 D0.5）
+
+| 阶段 | 目标 | 验收 |
+|---|---|---|
+| **D0 任务与信息架构验证** | 明确用户任务与关键路径；识别 Candidate；展示 Attempt/Gate/Approval/Release；验证状态分离与下一步操作；真实数据验证（非静态原型） | 用户不看其他模块能答 §10 六问；三维结论不混 |
+| **D0.5 关联与编排基础** | 服务端生成/恢复 ID；Attempt↔Decision 关联；幂等/重试/并发/部分失败恢复；只读聚合 API + 必要命令 API；Gate 不可变性 Spec/ADR | 连续两次创建不产生两个 Decision；Gate 成功 Release 失败后重试恢复原对象；零手工 ID |
+| **D1 可信证据与行为身份** | BehaviorManifest；逐题三源归因；历史 Dataset 恢复；证据状态与处置建议 | 模型/prompt 变化触发新 Attempt；分数可下钻原题与 Trace；历史 Run 看原版本题目 |
+| **D2 评测集与基线治理** | Git-backed Dataset Version；历史可比性；基线分类/切换/审计 | V1→V2 后历史 V1/V1 仍可比、V1/V2 不可比；不可恢复 fail-closed |
+| **D3 自动证据流转** | CI/CD 可信 Artifact；Deployment↔Run 关联；Verified Provenance；Scorecard 时间语义 | 不因 DEPLOYED 认定所有关联 Run 可信；缺链 fail-closed |
+| **D4 持续质量闭环** | 线上问题收集；Badcase 复核；回归集回灌；持续评测与趋势 | 线上问题沉淀为回归题并在下次门禁拦住 |
+
+D0 的低保真信息架构是产品本身，先做原型 + 真实数据验证；精细视觉美化仍后置。
+
+## 10. 用户任务验收（P1）
+
+找实际使用者，在不查看其他模块的情况下回答：① 当前 Candidate 是什么版本？② 本次评测相对哪个基线？③ 质量结论是什么？④ 是否有无法验证的证据？⑤ 当前能否授权发布？⑥ 不能的话下一步做什么？若还需回原三个模块查信息，则重构未达标。"3 秒可回答性"仅为体验目标，须经用户测试，不作为已成立 KPI。
+
+## 11. 冻结不变量、业务边界与指标
+
+**冻结不变量**：Gate 判决不可被审批改写；ACCEPTED_WITH_RISK 不改判决；ERROR 不得风险接受；Approval 与 Gate 独立且绑定证据、时间不早于判决；Fingerprint 与 Release 一致；Authorize 加顺序锁重校；幂等键 `(tenant, release_id, profile, fingerprint)` / `(tenant, release_id, environment)`；审计 append-only；Profile 绑定真实 Run；部署/回滚只记事实；Scorecard 只统计 `COMPLETED & evidence COMPLETE & provenance=VERIFIED`。
+
+**业务边界**：基线四类（当前生产 / 上次准入 / 人工认可 / 数据集升级重测），详情页写明对比对象并留审计；发布后观察属 D4；权限按现有 admin/editor/viewer + 七能力码（**不引入四类任务角色作为权限**），Gate 读取依赖 `evaluation.view` 的缺口在权限专项解决；聚合页按 capability 字段裁剪，子接口 403 只隐藏字段不整页失败。
+
+**指标**：决策时间 P50/P95、页面跳转数、**一次完整发布决策的人工操作数**、数据搬运转数（目标 0）、用户正确解释三态的比例、自动关联成功率/人工补录率、必需证据完整且可验证比例、有效/误/漏拦截、风险接受后结果、问题处置 P50/P95、评测集健康度。
+
+## 12. 代码基线与代码事实（本轮核对）
+
+- `orchestrator.py:53-62` `_SETTINGS_WHITELIST` 仅 7 项，无 model/prompt/temperature/knowledge/skill/tool → 支撑 §4.2 BehaviorManifest 必要性。
+- `orchestrator.py:142-158` RunFingerprint 纳入 git_rev/settings 子集/dataset/evaluator/policy/timeout → 非完整行为身份。
+- `schemas.py:265-275` Gate evaluate 契约 `release_id` + `candidate_run_id` 必填；`schemas.py:288-293` ReleaseCreate 需 release_id/environment/gate_id → 支撑 §8 编排层。
+- `release_gate_service.py:216-222,240-245` Gate 幂等键与 `ON CONFLICT DO UPDATE` → 支撑 §3.2 与 §7 Gate 不可变性。
+- `release_service.py:251-259` 同幂等键 artifact/gate 不一致拒绝静默复用 → 支撑 Attempt 独立 release_id。
+- `evaluation_router.py:183-191,220-235` compare 依赖当前 golden 的 SHA/样本集 → 支撑 D2 历史版本恢复。
+- `authorization.py:49-100` 三角色、七能力码全在 admin → 支撑 §11 权限边界。
+
+## 13. 冻结条件
+
+v3 已按 v2 审核的 5 项 P0 收口。冻结前确认三扇门（不阻断 D0）：① Candidate ID 规范化 hash 算法与版本（D0.5 前定）；② Gate 不可变性属契约变更，须立 Spec/ADR（D0.5 前定）；③ Git-backed Dataset 不可恢复时的 fail-closed SOP（D2 前定）。
+
+## 14. 明确不做
+
+- 不新增候选业务表取代实体；不改 P0～P3 不变量；不自动发布/回滚/灰度。
+- 不在 D0～D2 引入在线 Trace 采样、用户反馈、Badcase 回灌（D4）。
+- 不造第二套评分器或质量门禁；不引入未批准的四类权限角色；本轮不做精细视觉美化。
+- 不把任务角色当权限角色；不把 RunFingerprint 当完整行为身份；不让前端拼接分页列表冒充完整历史。
