@@ -1,10 +1,11 @@
 # ADR-0022: Agent Release Eligibility 边界——P2 Gate 判决与 P3 发布资格分离
 
-- Status: **Proposed**（未批准；属于 v4.4 决策）
+- Status: **Proposed**（未批准；属于 v4.5 决策）
 - Date: 2026-12-17
-- Related: `docs/plans/plan-agent-release-assurance-2026-12-17.md`（v4.4）、ADR-0019/0020/0021、P2/P3 Spec
+- Related: `docs/plans/plan-agent-release-assurance-2026-12-17.md`（v4.5）、ADR-0019/0020/0021、P2/P3 Spec
 - v4.3 修订：分离 Eligibility 与 Authorize Guard；定义 Risk Acceptance 与 Release Authorization 职责及范围/有效期绑定；区分质量判决与发布结果统计。
 - v4.4 修订：明确 Coverage 校验入口（引用 ADR-0021 权威数据流）；风险接受字段的 D0.5 Migration 与验收归属；部署前/部署后行为一致性时点联动；外部证据失效时 Eligibility/Guard 的 fail-closed 行为。
+- v4.5 收缩：Deployment Succeeded 与 Promotion Completed 分离为两种事实（不改 Release 状态机）；Promotion 复用现有 `release_deployments.kind='PROMOTE'`；Coverage 当前版本复核 D1 完成、不依赖历史恢复。
 
 ## Context
 
@@ -92,6 +93,8 @@ AND RISK_ACCEPTED 路径下 scope 匹配当前环境且未过期
 - **部署后（Promotion 完成前）**：采集实际生效值与声明值比对；不一致 → 阻断 Promotion 完成、标记行为身份不一致、必要时新 Attempt；旧环境 PASS 不得作为目标环境行为一致的证明。
 - 这两个检查分别属于 Eligibility（部署前）与 Promotion 完成门禁（部署后），不合并为单一时点，也不要求部署前取得运行时事实。
 
+**Deployment ≠ Promotion（v4.5）**：代码事实 `record_deployment_result()` 成功即置 Release `DEPLOYED`（`release_service.py:608-618`），只表示"部署系统确认部署动作成功"；**Promotion Completed** 是独立事实——"目标环境实际行为与已批准行为身份一致"。v4.5 明确：① 不修改冻结的 Release 状态机，DEPLOYED 语义不变；② Promotion 完成情况用**现有 `release_deployments.kind='PROMOTE'`**（031 migration:62）记录 + 独立的行为一致性验证事件承载，**不新建重复状态机或 Promotion 执行系统**；③ 观测不一致 → PROMOTE 记录为未完成/行为身份不一致事件，Release 仍为 DEPLOYED，是否继续服务或回滚属部署策略，本平台不自动决定；④ 实际观测链在 D1 定义契约、D3 实现（ADR-0021），D0.5 只保证声明式预检。
+
 **外部证据失效时的 Eligibility / Guard 行为（v4.4，联动 ADR-0020）**：Gate 判决所依赖的源证据、Deployment Registry 登记、Manifest/Case Set 变为不可验证时，Eligibility 重新计算为 Invalid；已 READY 的 Release 按 ADR-0020 转 BLOCKED；已 AUTHORIZED 的不回写历史，通过"授权失效事件 + Deploy 前 Guard 重校"阻断部署。所有处置 fail-closed 并留审计。
 
 ### Risk Acceptance 与 Release Authorization 的职责分离（v4.3）
@@ -147,7 +150,7 @@ AND RISK_ACCEPTED 路径下 scope 匹配当前环境且未过期
 ## Consequences
 
 - P3 需要新增 Eligibility 组合判定与发布记录路径标记（STANDARD / RISK_ACCEPTED）；风险接受字段的 Migration 与服务端校验在 **D0.5 完成**（不后评估）。
-- 生产发布治理要求"有效 admin ≥ 2"作为硬前置（ADR-0020），不满足时 Eligibility/Authorize 入口 fail-closed。
+- 生产发布治理要求"双人职责分离"由实时身份比较强制（ADR-0020 v4.5）；部署前做审批人配置预检，不实现运行时有效 admin 动态计数。
 - Scorecard 的风险接受发布统计在 D3；风险接受安全约束本身在 D0.5。
 - 前端在工作台与发布详情区分两条路径；风险接受上下文展示完整信息（ADR-0020）。
 - 不改变 P2 的任何表、判决函数与 API 语义。
@@ -167,12 +170,12 @@ AND RISK_ACCEPTED 路径下 scope 匹配当前环境且未过期
 - ERROR Gate → 不可风险接受。
 - 授权人身份只在 Authorize Guard 校验：Eligibility 阶段不读取 `authorized_by`，READY 不因"尚无授权人"被阻塞。
 - RISK_ACCEPTED 的 scope 为 staging 时，production 授权被拒；expiry 超期后授权被拒；evidence_hash 变化后风险接受失效。
-- Coverage：篡改前端/ Gate 传入的 coverage 布尔值仍被 P3 按权威 Manifest 复核为 Invalid；不可恢复 / 缺 Run / hash 不匹配 → fail-closed。
-- 跨环境：部署前声明式不一致 → 要求新 Attempt、Eligibility 不通过；部署后观测与声明不一致 → 阻断 Promotion 完成。
+- Coverage：**D1 即对当前版本完整复核**（不依赖 D2）；篡改前端/ Gate 传入的 coverage 布尔值仍被 P3 按权威 Manifest 复核为 Invalid；不可恢复 / 正式 Run 缺失 / hash 不匹配 → fail-closed（V1 单 Run，无分片并集）。
+- 跨环境：部署前声明式不一致 → 要求新 Attempt、Eligibility 不通过；部署后观测与声明不一致 → PROMOTE 记录为未完成/不一致事件，Release 仍 DEPLOYED，不自动回滚。
 - 证据失效：READY→BLOCKED；AUTHORIZED→授权失效事件+Deploy 被拒；旧 PASS 不作新环境证明。
 - 风险接受发布不改写 Gate 判决，Scorecard 中 PASS/FAIL/INCONCLUSIVE 与 STANDARD/RISK_ACCEPTED 分别统计。
 - 历史 Gate replay 判决不因本 ADR 实施而改变。
 
 ## Related Documents
 
-- Plan v4.4 §2/§3/§5；ADR-0019（身份）、ADR-0020（审批独立性）、ADR-0021（证据与覆盖）；P2/P3 Spec。
+- Plan v4.5 §2/§3/§5；ADR-0019（身份）、ADR-0020（审批独立性）、ADR-0021（证据与覆盖）；P2/P3 Spec。

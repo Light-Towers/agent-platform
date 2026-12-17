@@ -1,10 +1,11 @@
 # ADR-0021: Agent Release 证据可信等级与 Dataset Coverage 权威来源
 
-- Status: **Proposed**（未批准；属于 v4.4 决策）
+- Status: **Proposed**（未批准；属于 v4.5 决策）
 - Date: 2026-12-17
-- Related: `docs/plans/plan-agent-release-assurance-2026-12-17.md`（v4.4）、ADR-0019/0020/0022、ADR-0018（评测基础设施）、P1/P2 Spec
+- Related: `docs/plans/plan-agent-release-assurance-2026-12-17.md`（v4.5）、ADR-0019/0020/0022、ADR-0018（评测基础设施）、P1/P2 Spec
 - v4.3 修订：Manifest 字段 PRESENT/NOT_APPLICABLE/UNKNOWN 三态；Dataset Case 集合级核验；Dataset Version ↔ Manifest Hash 不可变绑定。
 - v4.4 修订：补 Attempt → Manifest → Case Set → P3 Eligibility 的权威数据流（闭合 P0-B）；区分部署前声明式配置与部署后实际观测的行为取值（配合 ADR-0019）。
+- v4.5 收缩：Coverage 当前版本复核在 D1 完成（不等 D2 历史恢复）；Merkle Root 降为可选优化（规范化 Case ID 集合 hash 即可）；实际行为观测的采集链在 D1 定义数据契约、D3 实现，D0.5 不建观测平台。
 
 ## Context
 
@@ -68,7 +69,7 @@
 
 关键不是标签，而是能验证：应执行哪些 Case、实际执行哪些、有无遗漏/跳过、结果是否对应 Manifest。仅写 FULL、或仅比较数量都不能证明跑完整集（Expected `A B C D` vs Executed `A B C E` 数量相等却漏了 D）。
 
-**集合级核验（v4.3）**：保存可验证的 Case ID 集合及其 Merkle Root；判定条件至少为 `Expected Case Set == Executed Case Set`、`Missing Case Set == Empty`、`Skipped Case Set == Empty`、`All required execution results complete`；重复执行的 Case 不得计入有效覆盖数量。
+**集合级核验（v4.3，v4.5 降 Merkle）**：保存可验证的 Case ID 集合及其规范化 hash；判定条件至少为 `Expected Case Set == Executed Case Set`、`Missing Case Set == Empty`、`Skipped Case Set == Empty`、`All required execution results complete`；重复执行的 Case 不得计入有效覆盖数量。v4.4 曾写"Merkle Root"，v4.5 降级：当前只需证明集合相等，`canonical_hash(sorted(expected_case_ids)) == canonical_hash(sorted(executed_case_ids))` 已足够；Merkle Tree 只在确有局部证明/增量校验需求时作为可选优化引入（另立决策），不进入 D0.5/D1 必需实现。
 
 **不可变绑定（v4.3）**：`Dataset Version → Immutable Manifest → Manifest Hash → Case Set`。同一 Dataset Version 不能重新绑定到另一个 Manifest Hash；内容变更必须创建新 Dataset Version。`golden.v2` 这类名称本身不保证不可变，必须由 hash + 版本 registry 约束（D2）。
 
@@ -118,10 +119,12 @@ Attempt (attempt_id + dataset_version_id)
 
 ## Consequences
 
-- D1 实现 Manifest 契约/hash/Full-Sample 判定/实际执行 Case 集合核验；D2 才实现 Git-backed Dataset Version 与历史恢复（依赖顺序见 Plan v4.4 §5）。
-- 在 D2 验收前，不得宣称历史 Full Dataset 证据具备完整可复现性；只能承诺当前版本完整评测。
-- Coverage 的 P3 Eligibility 复核入口（Attempt→Manifest→Case Set 数据流）在 D1 定义接口、D2 接入 Git-backed 恢复后完整可用；D2 前只承诺当前版本复核。
+- **D1 完成当前版本的完整 Coverage 复核**：Manifest 契约/hash/Full-Sample 判定、当前 Attempt 的 Case 集合核验、P3 对当前版本的独立复核全部在 D1 可用——**不依赖 D2 历史恢复**，发布资格系统无需等到 D2 才能运行。
+- **D2 扩展历史能力**：Git-backed Dataset Version、历史版本恢复与跨版本复现。D2 验收前不宣称历史 Full Dataset 证据具备完整可复现性。
+- 实际行为观测：D1 定义数据契约与可信来源边界（谁采集、如何绑定 Deployment、防伪造要求）；完整自动采集在 D3，**D0.5 不建观测平台**。
 - 后续接 CI/CD Attestation 时新增独立证据类型，不改现有 required_evidence_types（P2 冻结区）。
+
+**实际行为观测的可信来源边界（v4.5）**：普通部署回调 `record_deployment_result()` 的 `detail` JSON（`release_service.py:608-618`）**不是可信的运行时事实**；不得把其中自报的配置当作实际生效值。完整观测链（采集者身份认证、采集时间绑定 Deployment、多实例/滚动更新覆盖范围、防伪造）在 D1 定义契约、D3 实现；D0.5 只保证"声明式预检"可用，不承诺运行时观测已完成。
 
 ## Implementation Mapping
 
@@ -135,10 +138,10 @@ Attempt (attempt_id + dataset_version_id)
 - deployment_id 不在可信注册表 / 摘要或配置或环境不匹配 → provenance=UNVERIFIED，判决降为 INCONCLUSIVE。
 - Manifest hash 与 Case 集合核验：缺 Case / 跳过 Case / 数量不符时 coverage invalid，Sample Run 不可进入正式 Release。
 - P3 Eligibility 独立复核：篡改前端 coverage 值为 true 仍被服务端按权威 Manifest/执行记录判为 Invalid；Gate 定位不到 Attempt / 执行记录未绑定 manifest_hash → fail-closed。
-- 分片 Run 并集覆盖 expected set 才 Valid；缺分片 → Invalid。
-- BehaviorManifest PARTIAL/UNVERIFIABLE 的 Attempt 不能作为正式 Gate 证据；密钥不出现在快照或 hash 输入。
-- 历史 V1/V1 恢复比较在 D2 后可用；D1 阶段不宣称历史可复现。
+- V1 单一正式 Run 的 expected set == executed set 才 Valid（无多 Run 并集判定；分片延期）。
+- D1 当前版本 Coverage 复核可用且完整（不依赖 D2）；历史 V1/V1 恢复比较在 D2 后可用，D1 不宣称历史可复现。
+- 部署回调自报配置不作为实际生效值；D0.5 不承诺运行时观测完成。
 
 ## Related Documents
 
-- Plan v4.4 §3/§4/§5；ADR-0018（Langfuse 基础设施）、ADR-0019（身份模型）、ADR-0022（发布资格边界）。
+- Plan v4.5 §3/§4/§5；ADR-0018（Langfuse 基础设施）、ADR-0019（身份模型）、ADR-0022（发布资格边界）。
