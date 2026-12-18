@@ -8,20 +8,21 @@ DECLARE
     t text;
 BEGIN
     FOR rec IN
-        SELECT conrelid::regclass AS child, conname
+        SELECT conrelid::regclass AS child, conname,
+               split_part(conrelid::regclass::text, '.', 2) AS child_name
         FROM pg_constraint
         WHERE contype = 'f'
           AND confdeltype = 'r'
-          AND conrelid::regclass::text IN (
+          AND split_part(conrelid::regclass::text, '.', 2) IN (
               'release_deployments', 'release_audit_events',
               'quality_approvals', 'release_gate_evidence'
           )
     LOOP
         EXECUTE format('ALTER TABLE %s DROP CONSTRAINT %I', rec.child, rec.conname);
-        IF rec.child::text = 'quality_approvals' THEN
+        IF rec.child_name = 'quality_approvals' THEN
             EXECUTE 'ALTER TABLE quality_approvals ADD CONSTRAINT quality_approvals_gate_fkey '
                  || 'FOREIGN KEY (tenant_id, gate_id) REFERENCES release_gates(tenant_id, id) ON DELETE CASCADE';
-        ELSIF rec.child::text = 'release_gate_evidence' THEN
+        ELSIF rec.child_name = 'release_gate_evidence' THEN
             EXECUTE 'ALTER TABLE release_gate_evidence ADD CONSTRAINT release_gate_evidence_gate_fkey '
                  || 'FOREIGN KEY (tenant_id, gate_id) REFERENCES release_gates(tenant_id, id) ON DELETE CASCADE';
         ELSE
