@@ -19,7 +19,7 @@ jobs:
     uses: ./.github/workflows/agent-platform-ci.yml
 
   ha:
-    uses: ./.github/workflows/agent-platform-ha.yml
+    uses: ./.github/workflows/ha.yml
 
   assembly:
     uses: ./.github/workflows/ha-assembly.yml
