@@ -84,7 +84,9 @@ BEGIN
     END LOOP;
 
     -- 部署事实：只禁止删除，保留状态流转能力
+    -- 两个名字都 DROP：旧名兼容历史，新名保证 up 重跑幂等（真 PG 实测曾因漏 drop 报 DuplicateObject）
     EXECUTE 'DROP TRIGGER IF EXISTS trg_release_deployments_immutable ON release_deployments';
+    EXECUTE 'DROP TRIGGER IF EXISTS trg_release_deployments_no_delete ON release_deployments';
     EXECUTE 'CREATE TRIGGER trg_release_deployments_no_delete BEFORE DELETE ON release_deployments '
          || 'FOR EACH ROW EXECUTE FUNCTION agent_release_no_delete()';
 END $$;
