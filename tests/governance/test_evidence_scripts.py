@@ -162,8 +162,17 @@ def test_real_workflows_deployment_change_expects_assembly():
 def test_freeze_check_reuses_ci_ha_and_assembly():
     text = (REPO_ROOT / ".github/workflows/freeze-check.yml").read_text(encoding="utf-8")
     assert "./.github/workflows/agent-platform-ci.yml" in text
-    assert "./.github/workflows/agent-platform-ha.yml" in text
+    # 实际文件名为 ha.yml；旧路径 agent-platform-ha.yml 不存在，禁止回退
+    assert "./.github/workflows/ha.yml" in text
     assert "./.github/workflows/ha-assembly.yml" in text
+    assert "./.github/workflows/agent-platform-ha.yml" not in text
+    # 三条门禁 job 必须全部被复用，不得只保留字面路径
+    for job in ("  ci:", "  ha:", "  assembly:"):
+        assert job in text
+    for ref in ("uses: ./.github/workflows/agent-platform-ci.yml",
+                "uses: ./.github/workflows/ha.yml",
+                "uses: ./.github/workflows/ha-assembly.yml"):
+        assert ref in text
 
 
 def test_missing_workflow_dir_raises_not_silently_empty(tmp_path):
