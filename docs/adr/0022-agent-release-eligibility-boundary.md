@@ -1,8 +1,9 @@
 # ADR-0022: Release Assurance V1 发布资格——只允许 Gate PASS，P2/P3 边界保留
 
-- Status: **Proposed**（未批准；V1 Minimal v5 决策）
+- Status: **Accepted**（2026-12-18 用户批准，Agent Release Assurance V1 冻结决策）
 - Date: 2026-12-17
-- Related: `docs/plans/plan-agent-release-assurance-2026-12-17.md`（v5）、ADR-0019/0020/0021、P2/P3 Spec
+- Accepted: 2026-12-18
+- Related: `docs/plans/plan-agent-release-assurance-2026-12-17.md`（v5.1）、ADR-0019/0020/0021、P2/P3 Spec
 - v5 重写：**删除风险接受双路径**（FAIL/INCONCLUSIVE + ACCEPTED_WITH_RISK）。V1 发布资格 = Gate PASS + 单 Admin APPROVED + Coverage Valid + Artifact Identity Complete + 三个确定性检查点重校；P2 Gate 判决语义冻结不改。
 
 ## Context

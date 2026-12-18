@@ -1,8 +1,9 @@
 # ADR-0019: Release Assurance V1 身份模型——以 Evaluation Run 为评测事实权威
 
-- Status: **Proposed**（未批准；V1 Minimal v5 决策，批准前不得按 Accepted 引用）
+- Status: **Accepted**（2026-12-18 用户批准，Agent Release Assurance V1 冻结决策）
 - Date: 2026-12-17
-- Related: `docs/plans/plan-agent-release-assurance-2026-12-17.md`（v5）、ADR-0020/0021/0022、P1/P2/P3 Spec
+- Accepted: 2026-12-18
+- Related: `docs/plans/plan-agent-release-assurance-2026-12-17.md`（v5.1）、ADR-0020/0021/0022、P1/P2/P3 Spec
 - v5 重写：**删除 Attempt 实体**（V1 一个正式 Run 与评测事实一对一，Run 已承载 Dataset/Evaluator/Policy/Config/Case 集合）；保留 Candidate 逻辑视图（不建表）；跨环境各自独立 Gate/Approval/Release（无 Promotion 状态管理）。
 
 ## Context

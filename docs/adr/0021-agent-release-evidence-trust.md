@@ -1,8 +1,9 @@
 # ADR-0021: Release Assurance V1 证据可信与 Coverage——从 Run / Case 直接复核
 
-- Status: **Proposed**（未批准；V1 Minimal v5 决策）
+- Status: **Accepted**（2026-12-18 用户批准，Agent Release Assurance V1 冻结决策）
 - Date: 2026-12-17
-- Related: `docs/plans/plan-agent-release-assurance-2026-12-17.md`（v5）、ADR-0019/0020/0022、ADR-0018（评测基础设施）、P1/P2/P3 Spec
+- Accepted: 2026-12-18
+- Related: `docs/plans/plan-agent-release-assurance-2026-12-17.md`（v5.1）、ADR-0019/0020/0022、ADR-0018（评测基础设施）、P1/P2/P3 Spec
 - v5 重写：**删除独立 Dataset Version Registry、BehaviorManifest 注册系统、Merkle Tree、行为观测平台**。V1 以现有 `evaluation_runs` 快照 + `evaluation_cases` 为权威，Gate 绑定 Run，P3 Eligibility 从 Run/Case 复核 Coverage；Artifact 三等级概念保留为口径，不做注册中心。
 
 ## Context

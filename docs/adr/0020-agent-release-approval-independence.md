@@ -1,8 +1,9 @@
 # ADR-0020: Release Assurance V1 审批规则——单 Admin 审批，保留审计
 
-- Status: **Proposed**（未批准；V1 Minimal v5 决策）
+- Status: **Accepted**（2026-12-18 用户批准，Agent Release Assurance V1 冻结决策）
 - Date: 2026-12-17
-- Related: `docs/plans/plan-agent-release-assurance-2026-12-17.md`（v5）、ADR-0019/0022、P2/P3 Spec
+- Accepted: 2026-12-18
+- Related: `docs/plans/plan-agent-release-assurance-2026-12-17.md`（v5.1）、ADR-0019/0022、P2/P3 Spec
 - v5 重写：**删除**双人职责分离、自审禁止、双 admin 检查、Approval 当前指针、撤销状态机、Approval Type。V1 仅 Admin 审批、1 人即可、允许发起人与审批人相同；审批事实、Evidence Hash 绑定与不可变历史保留。
 
 ## Context
