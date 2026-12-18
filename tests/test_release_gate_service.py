@@ -335,6 +335,57 @@ def test_replay_tampered_policy_snapshot_is_invalid(monkeypatch):
     assert result["matches"] is False
 
 
+@pytest.mark.parametrize("enabled,baseline_required,expect_inconclusive", [
+    (False, True, False),   # enabled=false → 不强制 baseline，PASS 保持
+    (True, False, False),   # baseline_required=false → 不强制
+    (True, True, True),     # 两者都 true → 缺 Compare 判 INCONCLUSIVE
+])
+def test_replay_uses_same_baseline_formula_as_decide(
+    monkeypatch, enabled, baseline_required, expect_inconclusive
+):
+    """R1 公式一致性：Replay 必须复用 DECIDE 的 enabled AND baseline_required。"""
+    source_row = _gate_row("PASS")
+    source_hash = service.canonical_hash(list(source_row))
+    rows = _evidence_rows(source_hash, include_compare=False)
+    patched = []
+    for row in rows:
+        if row[3] == "POLICY":
+            payload = {
+                "policy_hash": POLICY_HASH,
+                "regression_enabled": enabled,
+                "baseline_required": baseline_required,
+            }
+            # 索引 6 是 evidence_hash（索引 5 是 evidence_id）；必须与新快照一致
+            patched.append(row[:6] + (service.canonical_hash(payload),) + row[7:8] + (json.dumps(payload, sort_keys=True),))
+        else:
+            patched.append(row)
+    # gate=PASS、RUN_GATE=PASS、无 Compare；gate 绑定 compare_result_id 为空
+    pool = _FakePool(
+        responses=[
+            _Cursor(row=_gate_row("PASS", compare_result_id="")),
+            _Cursor(rows=patched),
+            _Cursor(row=source_row),
+            _Cursor(row=source_row),
+            _Cursor(row=source_row),
+            _Cursor(row=source_row),
+            _Cursor(row=("COMPLETED", "COMPLETE", "router_quality_profile")),
+            _Cursor(row=("PASS", "{}")),
+        ]
+    )
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+    _trust_deployment(monkeypatch)
+    result = asyncio.run(service.replay_release_gate_decision(
+        gate_id="gate-1", tenant_id="default"
+    ))
+    assert result["replay_decision"] != "", f"replay failed: verdict={result['verdict']}"
+    if expect_inconclusive:
+        assert result["replay_decision"] == "INCONCLUSIVE"
+        assert result["verdict"] == "EVIDENCE_INVALID"
+    else:
+        assert result["replay_decision"] == "PASS"
+        assert result["verdict"] == "MATCH"
+
+
 def test_replay_unexpected_error_verdict(monkeypatch):
     async def _boom(**_kwargs):
         raise RuntimeError("unexpected")

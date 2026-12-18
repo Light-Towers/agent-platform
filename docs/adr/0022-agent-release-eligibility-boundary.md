@@ -51,7 +51,7 @@ Deploy 重校步骤（在现有事务内，不新增服务）：① 锁 Release�
 
 ### P2/P3 边界
 
-- P2 Gate 判决枚举与证据契约冻结不改；**replay 的"历史可验证性"语义已收紧**（dcb6e9cd：缺虚拟证据快照返回 EVIDENCE_INVALID，不再返回可信 MATCH），但判决规则本身未变。
+- P2 Gate 判决枚举与证据契约冻结不改；**R1 已实现历史快照复算**：Replay 使用持久化 Policy（hash/regression_enabled/baseline_required）与 Deployment（provenance）快照，不读当前策略文件或可信注册表；缺快照、hash 不匹配或必要字段缺失（`LEGACY_UNVERIFIABLE`）时拒绝可信复算。判决规则本身未变；Replay 的 `baseline_required` 与 DECIDE 使用同一公式 `regression_enabled AND baseline_required`。
 - **三种证据验证语义（B1 收口，不强行统一）**：
   - `DECIDE`（`decide_release_gate`，`strict_virtual=False`）：基于**当前**可信事实重判——重新加载 Policy、重跑 `deployment_provenance`；有快照时校验 hash，无快照时允许用当前事实重算。产出的是"当前判决"，不是历史重放。
   - `VERIFY`（`verify_gate_evidence_sources`）：确认已有证据**仍然可信**——虚拟证据缺快照 fail-closed。

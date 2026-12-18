@@ -590,12 +590,20 @@ async def _compute_release_gate_decision(
     if replay:
         # 历史重放：只用持久化的 Policy 快照，绝不读当前策略文件。
         policy_snapshot = _load(policy_evidence.get("evidence_snapshot"), None) or {}
-        if not policy_snapshot.get("policy_hash") or "baseline_required" not in policy_snapshot:
+        if (
+            not policy_snapshot.get("policy_hash")
+            or "regression_enabled" not in policy_snapshot
+            or "baseline_required" not in policy_snapshot
+        ):
             raise DataIntegrityError(
-                "POLICY 快照缺少 policy_hash/baseline_required（LEGACY_UNVERIFIABLE），无法 replay 验证",
+                "POLICY 快照缺少 policy_hash/regression_enabled/baseline_required（LEGACY_UNVERIFIABLE），无法 replay 验证",
                 code="EVIDENCE_INVALID",
             )
-        baseline_required = bool(policy_snapshot["baseline_required"])
+        # 与 DECIDE 使用完全相同的公式：enabled AND baseline_required。
+        # 两个字段独立，缺一不可（enabled=false + baseline_required=true 时不得误判）。
+        baseline_required = bool(
+            policy_snapshot["regression_enabled"] and policy_snapshot["baseline_required"]
+        )
         # hash 一致性已由上方虚拟证据快照校验（505-506）保证
     else:
         policy, policy_hash = load_policy("eval/gate_policy.json")
