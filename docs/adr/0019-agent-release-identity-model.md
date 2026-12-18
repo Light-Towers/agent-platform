@@ -27,7 +27,7 @@ V4.x 引入 Attempt 作为"评测归集单元"，但 V1 已收缩为单一正式
 ### Run 与证据规则
 
 1. 一次评测 = 一个 Run；重试产生**新 Run**，旧 Run 证据保留，不被覆盖。
-2. Gate 创建时**静态绑定**正式 Run；已审批的 Gate 不得原地改变 Run 绑定、判决与证据身份（当前 `create_release_gate()` 用 `ON CONFLICT DO UPDATE`，需在代码层补保护，见 Plan 代码修复项）。
+2. Gate 创建时**静态绑定**正式 Run；已审批/已终态的 Gate 不得原地改变 Run 绑定、判决与证据身份（**已实现**：`create_release_gate()` upsert 带 `WHERE decision='PENDING'`、`decide_release_gate()` 条件更新、039 DB 触发器兜底）。
 3. 同一 Candidate 两次独立评测 = 两个 Run，各自可建 Gate；Gate 的 release_id 幂等冲突（409）保持现有语义。
 4. Artifact 变化 / Profile 变化 → 新 Candidate；环境变化 → 新 Candidate 的同制品另一次发布（新 release_id + 新 Gate + 新 Approval），**Candidate 不变**。
 5. ConfigVersion 三类语义保留为概念（制品配置 / 行为配置 / 环境部署配置），但 V1 只把"制品身份"写入 Candidate，"行为配置"写入 Run 的 `metadata_snapshot` 并计算 hash，不建注册中心。
@@ -49,7 +49,7 @@ V4.x 引入 Attempt 作为"评测归集单元"，但 V1 已收缩为单一正式
 
 - 前端/工作台以 Run 展示"一次评测"，不展示 Attempt 概念。
 - Candidate ID 只需稳定身份字段与唯一约束，不预先冻结复杂 hash 算法。
-- Gate 与 Run 的不可变绑定需在代码层补 protect（见 Plan 修复项 CFG-2）。
+- Gate 终态不可变绑定与 Run 身份/快照冻结已由服务层 + 039 DB 触发器实现（CFG-2 已落地）。
 
 ## Implementation Mapping
 

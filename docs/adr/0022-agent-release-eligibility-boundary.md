@@ -7,7 +7,7 @@
 
 ## Context
 
-P2 Gate 冻结质量判决（PASS/FAIL/INCONCLUSIVE/ERROR），P3 Release 管发布状态机。现有 `release_service.py:370-376` 的 `state_ok` 允许 `FAIL/INCONCLUSIVE + ACCEPTED_WITH_RISK → READY`。V1 用户决定聚焦"可信发布闭环"，风险接受例外路径不是必需品，删除其产品入口与复杂度（P3 底层 `state_ok` 属既有契约，V1 不通过产品流程消费该分支；是否改服务层属后续决策）。
+P2 Gate 冻结质量判决（PASS/FAIL/INCONCLUSIVE/ERROR），P3 Release 管发布状态机。历史上 `state_ok` 曾允许 `FAIL/INCONCLUSIVE + ACCEPTED_WITH_RISK → READY`；V1 聚焦"可信发布闭环"，风险接受例外路径不是必需品——**已实现**：Router / Service / `state_ok` / 前端全链路删除风险接受，`state_ok = PASS and APPROVED`（`release_service.py:374`），历史 `ACCEPTED_WITH_RISK` 记录仅供审计读取，不再构成有效发布凭据。
 
 ## Decision
 
@@ -38,7 +38,7 @@ Gate PASS
 |---|---|
 | Validate | 复核 Gate 判决 + Approval 绑定 + Evidence Hash + Artifact + Coverage |
 | Authorize | 再次校验，确认 Gate/Approval/Artifact 未变化、approval_id 与 Release 绑定一致（现有 `authorize_release` 已做） |
-| **Deploy** | **在 `start_deployment()` 事务内最终重校**（当前缺失，见 Plan CFG-1） |
+| **Deploy** | **已在 `start_deployment()` 事务内实现最终重校**（CFG-1）：锁 Release→Gate → `_gate_approval_state()` → approval_id 一致 → Artifact/Evidence/Coverage → 才建 Deployment Intent |
 
 Deploy 重校步骤（在现有事务内，不新增服务）：① 锁 Release；② 锁 Gate；③ 调 `_gate_approval_state()`；④ 校验 approval_id 一致；⑤ 校验 Artifact/Evidence；⑥ 全部通过才创建 Deployment Intent。失败直接拒绝并记录原因/审计。
 
@@ -51,7 +51,12 @@ Deploy 重校步骤（在现有事务内，不新增服务）：① 锁 Release�
 
 ### P2/P3 边界
 
-- P2 Gate 判决、证据契约、replay 语义冻结不改。
+- P2 Gate 判决枚举与证据契约冻结不改；**replay 的"历史可验证性"语义已收紧**（dcb6e9cd：缺虚拟证据快照返回 EVIDENCE_INVALID，不再返回可信 MATCH），但判决规则本身未变。
+- **三种证据验证语义（B1 收口，不强行统一）**：
+  - `DECIDE`（`decide_release_gate`，`strict_virtual=False`）：基于**当前**可信事实重判——重新加载 Policy、重跑 `deployment_provenance`；有快照时校验 hash，无快照时允许用当前事实重算。产出的是"当前判决"，不是历史重放。
+  - `VERIFY`（`verify_gate_evidence_sources`）：确认已有证据**仍然可信**——虚拟证据缺快照 fail-closed。
+  - `REPLAY`（`replay_release_gate_decision`，`strict_virtual=True`）：仅基于**历史持久化快照**重放——缺快照即 `EVIDENCE_INVALID`/`LEGACY_UNVERIFIABLE`，绝不给可信 MATCH。
+  - 约束：新 Gate 必须保存完整快照；Decide 结果不得冒充历史重放；Authorize/Deploy 不接受缺快照的虚拟证据。用 `verification_mode` 或拆分小函数替代布尔参数可读性更好，属后续小重构，不改业务预期。
 - Release Eligibility 是 P3 组合判定，不塞进 Gate 判决。
 - 不得因部署成功反向改 Gate 判决；不得把 FAIL/INCONCLUSIVE 算成 PASS。
 - 本 ADR 取代 v4.x 所有"双发布路径"表述；V1 以单路径为准。
@@ -65,12 +70,12 @@ Deploy 重校步骤（在现有事务内，不新增服务）：① 锁 Release�
 ## Consequences
 
 - 工作台只显示标准发布路径；FAIL/INCONCLUSIVE 显示"阻止发布 + 原因"。
-- 代码修复：Deploy 入口重校、审计级联删除保护、Gate 重评保护（Plan CFG-1/2/4）。
-- P3 `state_ok` 中 ACCEPTED_WITH_RISK 分支保留但 V1 产品不触发。
+- 代码修复已完成：Deploy 入口重校（CFG-1）、审计级联删除保护（039/040）、Gate 重评保护（CFG-2）。
+- P3 `state_ok` 已删除 ACCEPTED_WITH_RISK 发布分支，仅 `PASS + APPROVED` 有效；历史记录仅供审计。
 
 ## Implementation Mapping
 
-- `release_service.py:308-396`（_gate_approval_state）、441-475（authorize）、478-508（start_deployment：需补重校）。
+- `release_service.py:308-396`（_gate_approval_state）、441-475（authorize）、478-508（start_deployment：已实现事务内重校）。
 - `release_gate_service.py:165-196,370-396`（provenance / decision）、216-245（Gate 幂等）。
 - 不新增：风险接受字段、Event Bus、Promotion 状态管理。
 

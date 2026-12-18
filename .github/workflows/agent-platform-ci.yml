@@ -93,8 +93,10 @@ jobs:
         # 一个版本号入仓是比少一个步骤更贵的东西。runner 自带 node + corepack，
         # corepack 读 web/package.json 的 packageManager 取 pnpm 版本（不在此双写），
         # 机制已于 2026-11-02 在 node:24-alpine 里实跑验证（corepack 0.36.0 → pnpm 10.33.0）。
-        # ⚠ 本步在真 runner 上未跑过（本机与内网均不可达 GitHub）——属登记的未验证项，
-        #   不是已验证能力；node 版本不够时 engines 那行会在 pnpm install 处报出来。
+        # 本步已在 GitHub Runner 实跑验证（2026-12-18，run 50212045367 success）：
+        # pnpm frozen install / check:tokens / check:events / check:ui-consistency /
+        # eslint / typecheck / verify:sse / build 全部通过。node 版本不够时 engines
+        # 那行会在 pnpm install 处报出来。
         run: |
           node --version
           corepack enable

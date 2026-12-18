@@ -31,8 +31,8 @@ V4.x 按多角色治理设计了"Gate 发起人≠审批人""Release 请求人�
 
 - 保留：`quality_approvals` 作为审批历史；审批时绑定 Gate + 证据 hash；Release 记录 `approval_id`；Validate/Authorize/Deploy 重校。
 - 删除：Gate 当前 Approval 指针、审批优先级、复杂撤销事件、重审流程引擎、独立 Approval Service、STANDARD/RISK_ACCEPTANCE 双类型共用引用。
-- 若允许重新审批：`_gate_approval_state()` 当前取 `created_at DESC LIMIT 1`；V1 代码修复项 CFG-3 增加稳定次级排序（如 `id DESC`）避免同时间不确定选择；不引入完整撤销状态机。
-- 已审批 Gate 的原地 evaluate 保护见 ADR-0019 / Plan CFG-2；审批历史不可因 Gate 删除而级联丢失（Plan CFG-4 审计保护）。
+- 若存在同时间审批：`_gate_approval_state()` **已实现** `ORDER BY created_at DESC, id DESC`（CFG-3），避免不确定选择；不引入完整撤销状态机。
+- 已审批/终态 Gate 的原地 evaluate 保护见 ADR-0019（CFG-2 已实现）；审批历史不可因 Gate 删除而级联丢失——039 已把 `quality_approvals` FK 改 RESTRICT + append-only 触发器（CFG-4 子表部分）。
 
 ### 风险接受
 
@@ -48,7 +48,7 @@ V1 **不启用** `ACCEPTED_WITH_RISK` 作为发布路径（见 ADR-0022）；`re
 
 - 工作台只显示"管理员审批"一步，不显示"发起人/审批人分离"等概念。
 - P2/P3 的审批与授权端点、权限码保持不变；V1 不使用 accept-risk。
-- 审计 append-only 依赖 DB 约束修复（Plan CFG-4），不能只靠服务层约定。
+- 审计 append-only 已由 039 DB 触发器落实（CFG-4）：`release_audit_events` / `quality_approvals` 禁止 UPDATE/DELETE，`release_deployments` 禁删但允许状态流转；Artifact→Release 的 CASCADE 由 040 补 RESTRICT + 禁删。
 
 ## Implementation Mapping
 

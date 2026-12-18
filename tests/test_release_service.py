@@ -72,8 +72,8 @@ def _bypass_cross_stage_checks(monkeypatch):
 
     async def fake_get_cases(**kwargs):
         return [
-            {"dataset_item_id": "1", "case_status": "ok"},
-            {"dataset_item_id": "2", "case_status": "ok"},
+            {"dataset_item_id": "1", "case_status": "success"},
+            {"dataset_item_id": "2", "case_status": "success"},
         ]
 
     monkeypatch.setattr(eval_service, "get_run", fake_get_run)
@@ -435,7 +435,7 @@ def test_validate_blocks_when_coverage_invalid(monkeypatch):
         return {"run_status": "COMPLETED", "metadata_snapshot": {"expected_case_ids": ["1", "2", "3"], "expected_case_ids_hash": _h3}}
 
     async def fake_get_cases(**kwargs):
-        return [{"dataset_item_id": "1", "case_status": "ok"}]  # 缺 2、3
+        return [{"dataset_item_id": "1", "case_status": "success"}]  # 缺 2、3
 
     monkeypatch.setattr(eval_service, "get_run", fake_get_run)
     monkeypatch.setattr(eval_service, "get_cases", fake_get_cases)
@@ -476,7 +476,7 @@ def test_deploy_guard_rejects_after_gate_change(monkeypatch):
         return {"run_status": "COMPLETED", "metadata_snapshot": {"expected_case_ids": ["1"], "expected_case_ids_hash": _h1}}
 
     async def fake_get_cases(**kwargs):
-        return [{"dataset_item_id": "1", "case_status": "ok"}]
+        return [{"dataset_item_id": "1", "case_status": "success"}]
 
     monkeypatch.setattr(eval_service, "get_run", fake_get_run)
     monkeypatch.setattr(eval_service, "get_cases", fake_get_cases)

@@ -212,3 +212,51 @@ async def test_v39_up_down_up_on_real_pg(scratch_pool, pg_gate):
     assert await _scalar(
         scratch_pool, "SELECT count(*) FROM pg_trigger WHERE tgname='trg_release_gates_terminal_immutable'"
     ) == 1
+
+
+async def test_v40_release_artifact_delete_guard_on_real_pg(scratch_pool, pg_gate):
+    """040 真 PG 验证：Artifact 不得级联删 Release；Release 状态流转仍允许。"""
+    from agent_runtime.migrations import runner
+
+    if sys.platform == "win32":
+        pg_gate(
+            fail_reason="Windows CI 不支持 HA 测试（psycopg ProactorEventLoop）",
+            skip_reason="Windows 本地跳过（psycopg ProactorEventLoop），由 Linux CI 覆盖",
+        )
+
+    await runner.run_migrations(scratch_pool)  # 全链到 040
+    await _exec_script(scratch_pool, """
+        INSERT INTO release_artifacts (id, tenant_id, release_id, git_rev, image_digest, config_version, artifact_hash)
+            VALUES ('art-040', 't2', 'rel-040', 'g', 'sha256:i', 'c', 'ah-040')
+            ON CONFLICT DO NOTHING;
+        INSERT INTO releases (id, tenant_id, release_id, environment, status, artifact_id, gate_id)
+            VALUES ('rel-040', 't2', 'rel-040', 'staging', 'DRAFT', 'art-040', 'gate-040')
+            ON CONFLICT DO NOTHING;
+    """)
+
+    # Artifact 删除被 RESTRICT 拒绝，Release 仍在
+    with pytest.raises(Exception):
+        await _exec_script(scratch_pool, "DELETE FROM release_artifacts WHERE id='art-040'")
+    assert await _scalar(scratch_pool, "SELECT count(*) FROM releases WHERE id='rel-040'") == 1
+
+    # Release 直接 DELETE 被触发器拒绝；状态 UPDATE 仍允许
+    with pytest.raises(Exception):
+        await _exec_script(scratch_pool, "DELETE FROM releases WHERE id='rel-040'")
+    await _exec_script(scratch_pool, "UPDATE releases SET status='READY' WHERE id='rel-040'")
+    assert await _scalar(scratch_pool, "SELECT status FROM releases WHERE id='rel-040'") == "READY"
+
+    # down/up 幂等
+    up_sql = (MIGRATIONS / "040_release_fact_delete_guard.up.sql").read_text(encoding="utf-8")
+    down_sql = (MIGRATIONS / "040_release_fact_delete_guard.down.sql").read_text(encoding="utf-8")
+    await _exec_script(scratch_pool, down_sql)
+    cascade = await _scalar(
+        scratch_pool,
+        "SELECT count(*) FROM pg_constraint WHERE contype='f' AND confdeltype='c' "
+        "AND conrelid='public.releases'::regclass AND confrelid='public.release_artifacts'::regclass",
+    )
+    assert cascade == 1
+    await _exec_script(scratch_pool, up_sql)
+    await _exec_script(scratch_pool, up_sql)
+    assert await _scalar(
+        scratch_pool, "SELECT count(*) FROM pg_trigger WHERE tgname='trg_releases_no_delete'"
+    ) == 1

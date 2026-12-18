@@ -67,7 +67,7 @@ V1 把 prompt/model/RAG/skill/tool 等实际生效配置写入 Run 的 `config_f
 
 - `orchestrator.py:118-128`（snapshot）、`evaluation_runs` / `evaluation_cases` 表（023/024/025 migration）。
 - `release_gate_service.py:165-196,560-564`（deployment_provenance）。
-- 新：P3 Coverage Validator 函数（从 Run/Case 复核），不新增表。
+- 已实现：`evaluation_service.validate_run_coverage()`（从 Run/Case 复核，仅 `success` 计入 executed；skipped/error/未知 fail-closed），不新增表。
 
 ## Verification
 

@@ -860,6 +860,7 @@ def validate_run_coverage(
         "unexpected_case_ids": [],
         "duplicate_case_ids": [],
         "error_case_ids": [],
+        "non_success_case_ids": [],
     }
     if run is None:
         result["reason"] = "run not found"
@@ -891,20 +892,28 @@ def validate_run_coverage(
     seen: dict[str, int] = {}
     executed: set[str] = set()
     error_ids: list[str] = []
+    non_success_ids: list[str] = []
     for case in cases:
         cid = str(case.get("dataset_item_id") or "")
         if not cid:
             continue
         seen[cid] = seen.get(cid, 0) + 1
-        executed.add(cid)
-        if str(case.get("case_status") or "") == "error":
-            error_ids.append(cid)
+        status = str(case.get("case_status") or "")
+        # V1 fail-closed：只有明确 success 才算有效执行；skipped/error/未知
+        # 一律不得计入 executed，否则 skipped 会把 Coverage 从 Invalid 抬成 Valid。
+        if status == "success":
+            executed.add(cid)
+        else:
+            non_success_ids.append(cid)
+            if status == "error":
+                error_ids.append(cid)
 
     result["duplicate_case_ids"] = sorted(cid for cid, n in seen.items() if n > 1)
     result["executed_count"] = len(executed)
     result["missing_case_ids"] = sorted(expected_set - executed)
     result["unexpected_case_ids"] = sorted(executed - expected_set)
     result["error_case_ids"] = sorted(set(error_ids))
+    result["non_success_case_ids"] = sorted(set(non_success_ids))
 
     # V1：expected hash 必填且必须 64 位十六进制；缺失即 Invalid（不允许无 hash 通过）
     expected_hash = meta.get("expected_case_ids_hash")
@@ -924,8 +933,8 @@ def validate_run_coverage(
     if result["missing_case_ids"] or result["unexpected_case_ids"] or result["duplicate_case_ids"]:
         result["reason"] = "case set mismatch"
         return result
-    if error_ids:
-        result["reason"] = "case execution errors"
+    if non_success_ids:
+        result["reason"] = "non-success case statuses (skipped/error/unknown)"
         return result
     if str(run.get("run_status") or "") != "COMPLETED":
         result["reason"] = "run not completed"
