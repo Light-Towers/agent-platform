@@ -4,6 +4,10 @@
 > 所有命令均为只读，不修改数据；在目标环境（126/生产库）执行。
 > 关联：`docs/plans/plan-agent-release-assurance-2026-12-17.md` §7.1。
 
+## 已知待优化（不阻塞 V1，用户决定后续处理）
+
+`agent-platform-ha-assembly`（装配门禁）在 HEAD `3db58cb6` 的运行 `50246200170` 因境外 GitHub Runner 拉 aliyun pip 源仅 70–80 kB/s、镜像构建超过 45 分钟 job 上限被取消，非功能失败。CI（50246177153）与 HA 真 PG（50246194825）在同一 HEAD 均 success。用户决定 **ha-assembly 暂不处理，后续有时间再优化**。可选优化方向（仅记录，不实施）：在 workflow 的 `docker compose build` 传 `--build-arg PIP_INDEX_URL=https://pypi.org/simple/` 使用 Runner 就近源（Dockerfile 已支持该 build-arg），或按需调整 job 超时。
+
 ## 检查 1：旧算法 `expected_case_ids_hash` 的历史 Run
 
 V1 Coverage Validator 使用 `scoring.expected_case_ids_hash()`（规范化 JSON 数组）。旧算法为 `"|".join(sorted(ids))` 的 SHA-256，两者结果不同。旧 Run 若被 V1 复核会判 `expected_case_ids_hash mismatch`。

@@ -96,6 +96,7 @@ Gate 判决不可被审批改写；只有 Gate PASS 可进入发布（V1 产品�
 ## 7. 冻结状态与实际验收
 
 - **冻结结论**：2026-12-18 V1 FROZEN。代码层 P0～P3 无未修缺陷；四份 ADR 全部 Accepted。
+- **装配门禁（ha-assembly）**：同一 HEAD 的运行 `50246200170` 因境外 Runner 拉 aliyun pip 源过慢、镜像构建超过 45 分钟 job 上限被取消，非功能失败；用户决定暂不处理、后续优化，详见 `docs/operations/release-assurance-predeploy-checks-2026-12-18.md` 顶部记录。CI（50246177153）与 HA 真 PG（50246194825）在同一 HEAD 均 success。
 - **CI 证据**：`agent-platform-ci`（run 50235397856）与 `agent-platform-ha`（run 50235397854）在冻结审计基准 `f1e69d61` 上 success；R1 修复后在最新 SHA 手动触发 HA（run 50242590198，workflow_dispatch）success，真 PG 42 passed + Federation PG 1 passed。
 - **Replay 历史复现**（R1 修复后）：Policy 快照存 `policy_hash/regression_enabled/baseline_required`，Deployment 快照存 `provenance`；replay 只读历史快照复算、不读当前 Policy/Registry，`baseline_required` 与 DECIDE 同公式（`enabled AND baseline_required`）；缺快照 fail-closed；三种配置组合回归测试见 `tests/test_release_gate_service.py`。
 - **真 PG**：039 up/down/up 幂等、Case INSERT 保护、Snapshot 保护、Artifact→Release 保护（040）均已实测。
