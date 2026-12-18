@@ -31,15 +31,16 @@ BEGIN
     END LOOP;
 END $$;
 
-CREATE OR REPLACE FUNCTION agent_release_no_delete() RETURNS trigger AS $$
+-- 独立函数：不复用 039 的 agent_release_no_delete()，否则 039 down 的
+-- DROP FUNCTION 会因 040 触发器依赖而失败（真 PG CI 50235122367 实测）。
+CREATE OR REPLACE FUNCTION agent_release_fact_no_delete() RETURNS trigger AS $$
 BEGIN
     RAISE EXCEPTION 'V1: % records must not be deleted', TG_TABLE_NAME
         USING ERRCODE = 'insufficient_privilege';
 END;
 $$ LANGUAGE plpgsql;
 
--- 若 039 已创建同名函数，CREATE OR REPLACE 幂等；本文件只挂 releases 触发器。
 DROP TRIGGER IF EXISTS trg_releases_no_delete ON releases;
 CREATE TRIGGER trg_releases_no_delete
     BEFORE DELETE ON releases
-    FOR EACH ROW EXECUTE FUNCTION agent_release_no_delete();
+    FOR EACH ROW EXECUTE FUNCTION agent_release_fact_no_delete();

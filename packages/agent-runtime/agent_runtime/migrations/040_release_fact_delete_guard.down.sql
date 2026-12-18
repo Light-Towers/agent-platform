@@ -22,3 +22,4 @@ BEGIN
 END $$;
 
 DROP TRIGGER IF EXISTS trg_releases_no_delete ON releases;
+DROP FUNCTION IF EXISTS agent_release_fact_no_delete();
