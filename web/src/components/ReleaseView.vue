@@ -277,6 +277,12 @@ watch(() => form.value.gate_id, (id) => { void loadGateContext(id) })
             >
               详情
             </button>
+            <RouterLink
+              class="ry-btn ry-btn--text"
+              :to="`/releases/trace/${encodeURIComponent(release.id)}`"
+            >
+              追踪
+            </RouterLink>
           </td>
         </tr>
       </tbody>
