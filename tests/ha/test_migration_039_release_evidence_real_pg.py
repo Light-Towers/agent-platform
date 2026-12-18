@@ -93,7 +93,7 @@ async def _insert_fixture_rows(pool) -> None:
     """插入最小可删除链路：Gate → Evidence/Approval；Release → Deployment/Audit。"""
     await _exec_script(pool, """
         INSERT INTO evaluation_runs (id, tenant_id, run_status)
-            VALUES ('run-039', 't1', 'COMPLETED')
+            VALUES ('run-039', 't1', 'RUNNING')
             ON CONFLICT DO NOTHING;
         INSERT INTO evaluation_cases (id, tenant_id, run_id, dataset_item_id, case_status)
             VALUES ('case-039', 't1', 'run-039', 'item-1', 'ok')
@@ -154,11 +154,31 @@ async def test_v39_up_down_up_on_real_pg(scratch_pool, pg_gate):
     assert await _scalar(scratch_pool, "SELECT count(*) FROM release_audit_events WHERE id='aud-039'") == 1
     assert await _scalar(scratch_pool, "SELECT count(*) FROM release_deployments WHERE id='dep-039'") == 1
 
-    # 4) 终态 Gate 禁止 UPDATE/DELETE；完成态 Run 的 Case 禁止 UPDATE/DELETE
+    # 4) 终态 Gate 禁止 UPDATE/DELETE；Run 完成后 Case 禁止 INSERT/UPDATE/DELETE
     with pytest.raises(Exception):
         await _exec_script(scratch_pool, "UPDATE release_gates SET decision='FAIL' WHERE id='gate-039'")
     with pytest.raises(Exception):
         await _exec_script(scratch_pool, "DELETE FROM release_gates WHERE id='gate-039'")
+
+    # 新反例 1：COMPLETED Run → INSERT 新 Case 必须拒绝
+    await _exec_script(scratch_pool, "UPDATE evaluation_runs SET run_status='COMPLETED' WHERE id='run-039'")
+    with pytest.raises(Exception):
+        await _exec_script(scratch_pool, """
+            INSERT INTO evaluation_cases (id, tenant_id, run_id, dataset_item_id, case_status)
+            VALUES ('case-039-injected', 't1', 'run-039', 'item-2', 'ok')
+        """)
+    # 新反例 2：COMPLETED Run → UPDATE metadata_snapshot（身份字段）必须拒绝
+    with pytest.raises(Exception):
+        await _exec_script(scratch_pool, """
+            UPDATE evaluation_runs SET metadata_snapshot='{"expected_case_ids":["evil"]}'::jsonb
+            WHERE id='run-039'
+        """)
+    # run_status/completed_at 等运行时字段仍可更新（不得误伤状态机）
+    await _exec_script(
+        scratch_pool,
+        "UPDATE evaluation_runs SET completed_at=now() WHERE id='run-039'",
+    )
+
     with pytest.raises(Exception):
         await _exec_script(scratch_pool, "UPDATE evaluation_cases SET case_status='error' WHERE id='case-039'")
     with pytest.raises(Exception):

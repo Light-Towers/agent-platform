@@ -436,7 +436,7 @@ async def replay_release_gate_decision(
     """纯只读复算：从证据链重算判决，不写 gate，不调用外部部署。"""
     try:
         computed = await _compute_release_gate_decision(
-            gate_id=gate_id, tenant_id=tenant_id, conn=conn
+            gate_id=gate_id, tenant_id=tenant_id, conn=conn, strict_virtual=True
         )
     except DataIntegrityError as exc:
         return {
@@ -479,7 +479,7 @@ async def replay_release_gate_decision(
 
 
 async def _compute_release_gate_decision(
-    *, gate_id: str, tenant_id: str, conn: Any = None
+    *, gate_id: str, tenant_id: str, conn: Any = None, strict_virtual: bool = False
 ) -> dict[str, Any]:
     gate = await get_release_gate(gate_id=gate_id, tenant_id=tenant_id, conn=conn)
     if gate is None:
@@ -495,8 +495,13 @@ async def _compute_release_gate_decision(
     for evidence in typed_rows:
         evidence_table = str(evidence.get("evidence_table") or "")
         if evidence_table in VIRTUAL_EVIDENCE_TABLES:
-            # V1：虚拟证据用不可变快照复核（无快照的历史记录跳过，向后兼容）
+            # V1：replay 必须与 verify/Deploy 一致 fail-closed（无快照不得返回 MATCH）。
+            # decide 时 policy/deployment 由当场加载并单独校验，故仅 replay 严格模式检查快照。
             snapshot = _load(evidence.get("evidence_snapshot"), None)
+            if strict_virtual and snapshot is None:
+                raise DataIntegrityError(
+                    "虚拟证据缺少快照（LEGACY_UNVERIFIABLE），无法 replay 验证"
+                )
             if snapshot is not None and canonical_hash(snapshot) != evidence.get("evidence_hash"):
                 raise DataIntegrityError("虚拟证据快照 hash 与记录不一致")
             continue

@@ -212,6 +212,12 @@ def _collect_refs(sql: str) -> set[str]:
             name = m.group(1).lower()
             if name in _NOT_RELATIONS:
                 continue
+            # PL/pgSQL 的 `IS DISTINCT FROM x` / `IS NOT DISTINCT FROM x` 是布尔比较，
+            # x 是值而非关系（039 的 OLD/NEW 触发器变量即此形态）。此前把 OLD 当表名
+            # 报 M-1 假阳性——修量具本身，而不是把 SQL 改写成更难读的等价式。
+            prefix = sql[max(0, m.start() - 24):m.start()].upper()
+            if "DISTINCT " in prefix[-12:]:
+                continue
             if sql[m.end(): m.end() + 2].lstrip().startswith("("):  # FROM fn(...) 非关系
                 continue
             refs.add(name)
@@ -470,6 +476,10 @@ def _selftest() -> list[str]:
         problems.append("SELFTEST M-1: 注释里的表名被当成引用 ⇒ 假阳性源")
     if "set" in _collect_refs("INSERT INTO t (a) VALUES (%s) ON CONFLICT (a) DO UPDATE SET a = 1"):
         problems.append("SELFTEST M-1: `DO UPDATE SET` 的关键字被当关系名 ⇒ 假阳性源")
+    if "old" in _collect_refs("IF NEW.x IS DISTINCT FROM OLD.x THEN RETURN NEW; END IF;"):
+        problems.append("SELFTEST M-1: `IS DISTINCT FROM OLD.x` 的值被当关系名 ⇒ 假阳性源")
+    if "nl2sql_ghost" not in _collect_refs("WHERE a IS DISTINCT FROM b UNION SELECT 1 FROM nl2sql_ghost"):
+        problems.append("SELFTEST M-1:  DISTINCT FROM 过滤吞掉了真 FROM 关系 ⇒ 判据被绕过")
 
     multi = "id bigserial primary key,\n question text not null,\n PRIMARY KEY (a, b),\n CONSTRAINT uq_x UNIQUE (c, d)"
     vals = set(_slots_of_body(multi).values())

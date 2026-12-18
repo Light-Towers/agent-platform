@@ -6,10 +6,21 @@ SKIP/WARN 与退出码语义留在 eval/run_eval.py。
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
 from typing import Any
+
+
+def expected_case_ids_hash(case_ids: list[str] | set[str]) -> str:
+    """V1 Coverage 权威 expected Case ID 集合的规范化 SHA-256。
+
+    单一算法源：orchestrator.snapshot 写入、evaluation_service.validate_run_coverage
+    复核必须共用本函数，禁止各自用 '|' 拼接（存在 a|b/c 与 a/b|c 编码歧义）。
+    """
+    canonical = json.dumps(sorted(set(str(item) for item in case_ids)), ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def _default_golden() -> Path:

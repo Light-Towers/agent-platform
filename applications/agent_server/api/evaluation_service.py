@@ -915,8 +915,8 @@ def validate_run_coverage(
     ):
         result["reason"] = "expected_case_ids_hash missing or invalid"
         return result
-    import hashlib
-    computed = hashlib.sha256("|".join(sorted(expected_set)).encode("utf-8")).hexdigest()
+    from agent_server.evaluation.scoring import expected_case_ids_hash
+    computed = expected_case_ids_hash(expected_set)
     if computed != expected_hash:
         result["reason"] = "expected_case_ids_hash mismatch"
         return result

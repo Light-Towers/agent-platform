@@ -78,13 +78,27 @@ def _evidence_rows(source_hash, *, include_safety=False, include_compare=True):
         specs.append(("SAFETY", "evaluation_gate_results"))
     if include_compare:
         specs.append(("COMPARE", "evaluation_gate_results"))
-    return [
-        ("e-" + evidence_type, "default", "gate-1", evidence_type, table,
-         "cmp-1" if evidence_type == "COMPARE" else "ref-" + evidence_type,
-         service.canonical_hash({"policy_hash": POLICY_HASH}) if evidence_type == "POLICY" else source_hash,
-         None)
-        for evidence_type, table in specs
-    ]
+    def _virtual_payload(etype: str):
+        if etype == "POLICY":
+            return {"policy_hash": POLICY_HASH}
+        if etype == "DEPLOYMENT":
+            return {"deployment_id": "dep-1", "environment": "staging"}
+        return None
+
+    rows = []
+    for evidence_type, table in specs:
+        payload = _virtual_payload(evidence_type)
+        if payload is not None:
+            digest = service.canonical_hash(payload)
+            snapshot = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+        else:
+            digest, snapshot = source_hash, None
+        rows.append((
+            "e-" + evidence_type, "default", "gate-1", evidence_type, table,
+            "cmp-1" if evidence_type == "COMPARE" else "ref-" + evidence_type,
+            digest, None, snapshot,  # 9 列：末列 evidence_snapshot
+        ))
+    return rows
 
 
 def test_virtual_evidence_hash_recheck_uses_snapshot(monkeypatch):
@@ -182,8 +196,8 @@ def test_decide_rejects_compare_evidence_field_mismatch(monkeypatch):
     rows = _evidence_rows(source_hash)
     rows = [
         (eid, tenant, gid, etype, etable, "cmp-2" if etype == "COMPARE" else evid,
-         ehash, created)
-        for eid, tenant, gid, etype, etable, evid, ehash, created in rows
+         ehash, created, snapshot)
+        for eid, tenant, gid, etype, etable, evid, ehash, created, snapshot in rows
     ]
     pool = _FakePool(
         responses=[
@@ -232,6 +246,29 @@ def test_replay_is_read_only_and_reports_mismatch(monkeypatch):
     assert result["matches"] is False
     assert result["verdict"] == "DECISION_MISMATCH"
     assert all("UPDATE" not in call[0] and "INSERT" not in call[0] for call in pool.calls)
+
+
+def test_replay_fail_closed_when_virtual_evidence_snapshot_missing(monkeypatch):
+    """反例链：历史 Gate 缺 evidence_snapshot → Replay 不得返回可信 MATCH。"""
+    source_row = _gate_row("FAIL")
+    source_hash = service.canonical_hash(list(source_row))
+    # _evidence_rows 是 8 元组，POLICY 无第 9 列 snapshot → _row 映射为 None
+    rows = _evidence_rows(source_hash, include_compare=False)
+    pool = _FakePool(
+        responses=[
+            _Cursor(row=_gate_row("PASS", compare_result_id="")),
+            _Cursor(rows=rows),
+        ]
+    )
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+    _trust_deployment(monkeypatch)
+    _trust_policy(monkeypatch)
+
+    result = asyncio.run(service.replay_release_gate_decision(
+        gate_id="gate-1", tenant_id="default"
+    ))
+    assert result["verdict"] != "MATCH"
+    assert result["verdict"] in {"EVIDENCE_INVALID", "REPLAY_ERROR"}
 
 
 def test_replay_policy_version_mismatch_verdict(monkeypatch):

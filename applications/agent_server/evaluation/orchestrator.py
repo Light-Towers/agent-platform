@@ -34,6 +34,7 @@ from agent_server.evaluation.gate import (
 )
 from agent_server.evaluation.policy import GatePolicy, load_policy
 from agent_server.evaluation.provider import EvaluationProvider
+from agent_server.evaluation.scoring import expected_case_ids_hash
 
 PolicyLoader = Callable[[str | Path], tuple[GatePolicy, str]]
 OwnershipGuard = Callable[[], Awaitable[None]]
@@ -132,9 +133,7 @@ def snapshot(items: list[Mapping[str, Any]]) -> dict[str, Any]:
         "case_count": len(items),
         "case_order_hash": hashlib.sha256("|".join(ids).encode("utf-8")).hexdigest()[:16],
         "expected_case_ids": expected_ids,
-        "expected_case_ids_hash": hashlib.sha256(
-            "|".join(expected_ids).encode("utf-8")
-        ).hexdigest(),
+        "expected_case_ids_hash": expected_case_ids_hash(expected_ids),
         "schema_version": "golden.v1",
         "parser_version": "orchestrator.v1",
     }

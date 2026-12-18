@@ -47,5 +47,7 @@ DROP TRIGGER IF EXISTS trg_release_gates_terminal_immutable ON release_gates;
 DROP FUNCTION IF EXISTS agent_release_gate_terminal_immutable();
 DROP TRIGGER IF EXISTS trg_eval_case_immutable ON evaluation_cases;
 DROP FUNCTION IF EXISTS agent_eval_case_immutable();
+DROP TRIGGER IF EXISTS trg_eval_run_identity_immutable ON evaluation_runs;
+DROP FUNCTION IF EXISTS agent_eval_run_identity_immutable();
 DROP FUNCTION IF EXISTS agent_release_fact_immutable();
 DROP FUNCTION IF EXISTS agent_release_no_delete();

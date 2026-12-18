@@ -108,21 +108,61 @@ CREATE TRIGGER trg_release_gates_terminal_immutable
     BEFORE UPDATE OR DELETE ON release_gates
     FOR EACH ROW EXECUTE FUNCTION agent_release_gate_terminal_immutable();
 
--- 4) 完成态 Run 的 Case 集合是不可变评测事实：Coverage 复核依赖它，禁止完成后篡改。
+-- 4) 完成态 Run 的 Case 集合是不可变评测事实：Coverage 复核依赖它。
+--    INSERT/UPDATE/DELETE 全部覆盖；UPDATE 检查 OLD+NEW run_id，防改 run_id 绕过。
+--    FOR SHARE 锁与 update_run_status 的 FOR UPDATE 形成有序：Case 写入期间 Run 无法完成，
+--    避免"检查时非终态 → 随后 Run 完成 → Case 仍写入"的竞态。
 CREATE OR REPLACE FUNCTION agent_eval_case_immutable() RETURNS trigger AS $$
 DECLARE
     st text;
 BEGIN
-    SELECT run_status INTO st FROM evaluation_runs WHERE id = OLD.run_id;
-    IF st IN ('COMPLETED','CANCELLED') THEN
-        RAISE EXCEPTION 'V1: evaluation cases of % Run % are immutable', st, OLD.run_id
-            USING ERRCODE = 'insufficient_privilege';
+    IF TG_OP IN ('UPDATE','DELETE') THEN
+        SELECT run_status INTO st FROM evaluation_runs WHERE id = OLD.run_id FOR SHARE;
+        IF st IN ('COMPLETED','ERROR','INCOMPLETE','CANCELLED','TIMEOUT') THEN
+            RAISE EXCEPTION 'V1: evaluation cases of % Run % are immutable', st, OLD.run_id
+                USING ERRCODE = 'insufficient_privilege';
+        END IF;
     END IF;
+    IF TG_OP IN ('INSERT','UPDATE') THEN
+        SELECT run_status INTO st FROM evaluation_runs WHERE id = NEW.run_id FOR SHARE;
+        IF st IN ('COMPLETED','ERROR','INCOMPLETE','CANCELLED','TIMEOUT') THEN
+            RAISE EXCEPTION 'V1: evaluation cases of % Run % are immutable', st, NEW.run_id
+                USING ERRCODE = 'insufficient_privilege';
+        END IF;
+    END IF;
+    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
 
 DROP TRIGGER IF EXISTS trg_eval_case_immutable ON evaluation_cases;
 CREATE TRIGGER trg_eval_case_immutable
-    BEFORE UPDATE OR DELETE ON evaluation_cases
+    BEFORE INSERT OR UPDATE OR DELETE ON evaluation_cases
     FOR EACH ROW EXECUTE FUNCTION agent_eval_case_immutable();
+
+-- 5) 完成态 Run 的"身份与 Coverage 快照"不可变（metadata_snapshot 中的
+--    expected_case_ids / hash 与 dataset_sha256 / case_count 等身份字段）。
+--    只保护身份列，不阻止 run_status/completed_at/lease 等运行时字段更新。
+CREATE OR REPLACE FUNCTION agent_eval_run_identity_immutable() RETURNS trigger AS $$
+BEGIN
+    IF OLD.run_status IN ('COMPLETED','ERROR','INCOMPLETE','CANCELLED','TIMEOUT') THEN
+        IF NEW.metadata_snapshot IS DISTINCT FROM OLD.metadata_snapshot
+           OR NEW.dataset_sha256 IS DISTINCT FROM OLD.dataset_sha256
+           OR NEW.case_count IS DISTINCT FROM OLD.case_count
+           OR NEW.case_order_hash IS DISTINCT FROM OLD.case_order_hash
+           OR NEW.dataset_version IS DISTINCT FROM OLD.dataset_version
+           OR NEW.evaluator_version IS DISTINCT FROM OLD.evaluator_version
+           OR NEW.config_fingerprint IS DISTINCT FROM OLD.config_fingerprint
+           OR NEW.policy_hash IS DISTINCT FROM OLD.policy_hash THEN
+            RAISE EXCEPTION 'V1: identity/snapshot fields of terminal Run % are immutable', OLD.id
+                USING ERRCODE = 'insufficient_privilege';
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_eval_run_identity_immutable ON evaluation_runs;
+CREATE TRIGGER trg_eval_run_identity_immutable
+    BEFORE UPDATE ON evaluation_runs
+    FOR EACH ROW EXECUTE FUNCTION agent_eval_run_identity_immutable();

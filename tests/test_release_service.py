@@ -8,6 +8,7 @@ import pytest
 from agent_server.api import evaluation_service as eval_service
 from agent_server.api import release_gate_service as gate_service
 from agent_server.api import release_service as service
+from agent_server.evaluation.scoring import expected_case_ids_hash
 
 
 class _Cursor:
@@ -63,9 +64,8 @@ def _bypass_cross_stage_checks(monkeypatch):
     monkeypatch.setattr(service, "_assert_artifact_matches_gate", noop)
     monkeypatch.setattr(gate_service, "verify_gate_evidence_sources", evidence_ok)
 
-    import hashlib
     _ids = ["1", "2"]
-    _h = hashlib.sha256("|".join(_ids).encode()).hexdigest()
+    _h = expected_case_ids_hash(_ids)
 
     async def fake_get_run(**kwargs):
         return {"run_status": "COMPLETED", "metadata_snapshot": {"expected_case_ids": _ids, "expected_case_ids_hash": _h}}
@@ -429,8 +429,7 @@ def test_validate_blocks_when_coverage_invalid(monkeypatch):
     """反例链：Run Case 缺失 → Coverage Validator → Release 不得 READY。"""
     _bypass_cross_stage_checks(monkeypatch)
 
-    import hashlib
-    _h3 = hashlib.sha256("|".join(["1", "2", "3"]).encode()).hexdigest()
+    _h3 = expected_case_ids_hash(["1", "2", "3"])
 
     async def fake_get_run(**kwargs):
         return {"run_status": "COMPLETED", "metadata_snapshot": {"expected_case_ids": ["1", "2", "3"], "expected_case_ids_hash": _h3}}
@@ -471,8 +470,7 @@ def test_deploy_guard_rejects_after_gate_change(monkeypatch):
     """反例链：Authorize 后 Gate 变化 → Deploy 必须拒绝。"""
     _bypass_cross_stage_checks(monkeypatch)
 
-    import hashlib
-    _h1 = hashlib.sha256("1".encode()).hexdigest()
+    _h1 = expected_case_ids_hash(["1"])
 
     async def fake_get_run(**kwargs):
         return {"run_status": "COMPLETED", "metadata_snapshot": {"expected_case_ids": ["1"], "expected_case_ids_hash": _h1}}

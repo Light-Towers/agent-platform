@@ -1,14 +1,14 @@
 """V1 Coverage Validator：Run 固化 expected set vs 实际 Case 集合的独立复核。"""
 
 from agent_server.api.evaluation_service import validate_run_coverage
+from agent_server.evaluation.scoring import expected_case_ids_hash
 
 
 def _run(case_ids, *, status="COMPLETED", with_hash=True):
-    import hashlib
     ids = sorted(set(case_ids))
     meta = {"expected_case_ids": ids}
     if with_hash:
-        meta["expected_case_ids_hash"] = hashlib.sha256("|".join(ids).encode()).hexdigest()
+        meta["expected_case_ids_hash"] = expected_case_ids_hash(ids)
     return {"run_status": status, "metadata_snapshot": meta}
 
 
