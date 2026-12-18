@@ -1,7 +1,7 @@
 # Plan：Agent Release Assurance — V1 实施与验收记录（v5.1）
 
 > 类型：Plan（实施顺序、验收、剩余项）。架构决策引用四份 ADR（仍为 Proposed，待批准）。
-> 审计基准：`main` HEAD `86b84d826024`；**分支 HEAD `dcb6e9cd`**（`fix(release-assurance): freeze Coverage facts and unify evidence verification`）。
+> 审计基准：`main` HEAD `86b84d826024`；**本 Plan 内容对应分支提交 `f1e69d61`**（Replay 历史快照修复前的冻结审计基准）。后续提交以实际 git HEAD 为准，本文件只记录设计/验收状态，不追踪每次提交。
 > 轨迹：v1~v4.5（设计）→ v5（V1 Minimal 设计）→ v5.1（实施后记录）。v5 的设计背景保留，但"待实现"类陈述已按当前代码更新。
 > 定位：把已有 Evaluation / Gate / Approval / Release 串成**最小可信发布闭环**；不建新领域模型、不改 P2/P3 冻结判决语义。
 > 核心原则：新实体只有在现有实体无法表达其事实/生命周期/约束时才引入；新状态只有在真实可观察时才存在；新服务只有在职责边界确实独立时才拆分。
@@ -93,7 +93,8 @@ Gate 判决不可被审批改写；只有 Gate PASS 可进入发布（V1 产品�
 
 ## 7. 冻结状态与实际验收
 
-- **CI**：`agent-platform-ci`（run 50212045367）与 `agent-platform-ha`（run 50212045423）均 success；10 个 pytest session、eval、前端 ci-web、真 PG migration 测试全部执行。
+- **CI**（最近一次冻结审计基准，commit `f1e69d61`）：`agent-platform-ci`（run 50235397856）与 `agent-platform-ha`（run 50235397854）均 success；10 个 pytest session、eval、前端 ci-web、真 PG migration 测试（42 passed）全部执行。
+- **Replay 历史复现**（R1 修复后）：Policy 快照存 `policy_hash/regression_enabled/baseline_required`，Deployment 快照存 `provenance`；replay 只读历史快照复算，不读当前 Policy/Registry；缺快照 fail-closed；相关回归测试见 `tests/test_release_gate_service.py`。
 - **真 PG**：039 up/down/up 幂等、Case INSERT 保护、Snapshot 保护、Artifact→Release 保护（040）均已实测。
 - **剩余前置**：① 四份 ADR 由用户批准转 Accepted（当前 Proposed）；② 上线前核对是否存在旧算法 hash 的 Run 与已执行旧版 039 的持久化环境（B2）；③ 3 个 Critical dependabot 告警作为生产部署门禁单独排查（C2）；④ Decide/Verify/Replay 三语义在 ADR-0022 写清（B1）。
 

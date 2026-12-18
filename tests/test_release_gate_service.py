@@ -80,9 +80,9 @@ def _evidence_rows(source_hash, *, include_safety=False, include_compare=True):
         specs.append(("COMPARE", "evaluation_gate_results"))
     def _virtual_payload(etype: str):
         if etype == "POLICY":
-            return {"policy_hash": POLICY_HASH}
+            return {"policy_hash": POLICY_HASH, "regression_enabled": False, "baseline_required": False}
         if etype == "DEPLOYMENT":
-            return {"deployment_id": "dep-1", "environment": "staging"}
+            return {"deployment_id": "dep-1", "environment": "staging", "provenance": "VERIFIED"}
         return None
 
     rows = []
@@ -271,7 +271,7 @@ def test_replay_fail_closed_when_virtual_evidence_snapshot_missing(monkeypatch):
     assert result["verdict"] in {"EVIDENCE_INVALID", "REPLAY_ERROR"}
 
 
-def test_replay_policy_version_mismatch_verdict(monkeypatch):
+def test_replay_current_config_change_does_not_affect_verdict(monkeypatch):
     source_row = _gate_row("FAIL")
     source_hash = service.canonical_hash(list(source_row))
     pool = _FakePool(
@@ -295,13 +295,44 @@ def test_replay_policy_version_mismatch_verdict(monkeypatch):
         )
         return policy, "different-policy-hash"
 
+    # R1：replay 只用历史快照，当前 policy/registry 变化不得影响历史判决复现。
     monkeypatch.setattr(service, "load_policy", _wrong_policy)
+    monkeypatch.setattr(service, "deployment_provenance", lambda fields: ("UNVERIFIED", ["current registry changed"]))
     result = asyncio.run(service.replay_release_gate_decision(
         gate_id="gate-1", tenant_id="default"
     ))
-    assert result["verdict"] == "POLICY_VERSION_MISMATCH"
-    assert result["matches"] is False
+    # 历史快照算出 FAIL（RUN_GATE 绑定 FAIL），stored=PASS → DECISION_MISMATCH；
+    # 证明复算基于历史快照，而非当前 policy/registry（否则会是 POLICY_VERSION_MISMATCH / UNVERIFIED）。
+    assert result["verdict"] == "DECISION_MISMATCH"
+    assert result["replay_decision"] == "FAIL"
     assert all("UPDATE" not in call[0] and "INSERT" not in call[0] for call in pool.calls)
+
+
+def test_replay_tampered_policy_snapshot_is_invalid(monkeypatch):
+    """反例链：篡改历史 POLICY 快照 → Replay 不得返回可信 MATCH。"""
+    source_row = _gate_row("FAIL")
+    source_hash = service.canonical_hash(list(source_row))
+    rows = _evidence_rows(source_hash, include_compare=False)
+    tampered = []
+    for row in rows:
+        if row[3] == "POLICY":
+            payload = json.loads(row[8])
+            payload["baseline_required"] = True
+            tampered.append(row[:8] + (json.dumps(payload, sort_keys=True),))
+        else:
+            tampered.append(row)
+    pool = _FakePool(
+        responses=[
+            _Cursor(row=_gate_row("PASS", compare_result_id="")),
+            _Cursor(rows=tampered),
+        ]
+    )
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+    result = asyncio.run(service.replay_release_gate_decision(
+        gate_id="gate-1", tenant_id="default"
+    ))
+    assert result["verdict"] == "EVIDENCE_INVALID"
+    assert result["matches"] is False
 
 
 def test_replay_unexpected_error_verdict(monkeypatch):

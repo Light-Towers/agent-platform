@@ -3,6 +3,7 @@
 > 类型：Spec（P3 做什么 / 对外契约 / 不变量）。
 > 对应 Plan：`docs/plans/plan-release-management-p3-2026-12-07.md`。
 > 状态：Final Hardening 2 完成本地审核、CI 与真环境复核；P3 重新冻结。`RELEASE_MANAGEMENT_ENABLED` 默认 False。
+> **V1 覆盖关系（2026-12-18）**：本 Spec 为历史冻结契约，其中"FAIL/INCONCLUSIVE 可风险接受后发布"属于历史设计。Agent Release Assurance V1 由 `docs/adr/0022-agent-release-eligibility-boundary.md` 覆盖：V1 只保留 Gate PASS + APPROVED 标准发布路径，风险接受分支不启用（代码层 `state_ok` 已删除）；Release 状态机、Validate/Authorize/Deploy 锁顺序与幂等不变量不变，历史风险接受验收用例不作为 V1 验收条件。
 
 ## 1. 职责
 

@@ -3,6 +3,7 @@
 > 类型：Spec（P2 做什么 / 对外契约 / 不变量）。
 > 对应 Plan：`docs/plans/plan-agent-quality-governance-release-gate-p2-2026-12-07.md`。
 > 状态：Final Audit 2 完成本地审核、CI 与真环境复核；P2 正式冻结。`RELEASE_GATE_ENABLED` 默认 False，部署态显式开启后再消费 Gate。
+> **V1 覆盖关系（2026-12-18）**：本 Spec 为历史冻结契约，其中 `ACCEPTED_WITH_RISK` 风险接受 API / 不变量属于历史设计。Agent Release Assurance V1 由 `docs/adr/0022-agent-release-eligibility-boundary.md` 覆盖：V1 不暴露 accept-risk 接口、不允许新建风险接受，只有 Gate PASS + APPROVED 可发布；历史 `ACCEPTED_WITH_RISK` 记录仅供审计读取。历史风险接受验收用例不作为 V1 验收条件。冻结的 Gate 判决语义、证据契约与幂等不变量不变。
 
 ## 1. 职责边界
 

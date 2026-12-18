@@ -436,7 +436,7 @@ async def replay_release_gate_decision(
     """纯只读复算：从证据链重算判决，不写 gate，不调用外部部署。"""
     try:
         computed = await _compute_release_gate_decision(
-            gate_id=gate_id, tenant_id=tenant_id, conn=conn, strict_virtual=True
+            gate_id=gate_id, tenant_id=tenant_id, conn=conn, strict_virtual=True, replay=True
         )
     except DataIntegrityError as exc:
         return {
@@ -479,8 +479,10 @@ async def replay_release_gate_decision(
 
 
 async def _compute_release_gate_decision(
-    *, gate_id: str, tenant_id: str, conn: Any = None, strict_virtual: bool = False
+    *, gate_id: str, tenant_id: str, conn: Any = None,
+    strict_virtual: bool = False, replay: bool = False,
 ) -> dict[str, Any]:
+    """replay=True 时只用历史证据快照复算，禁止读取当前 Policy/Registry。"""
     gate = await get_release_gate(gate_id=gate_id, tenant_id=tenant_id, conn=conn)
     if gate is None:
         raise DataIntegrityError("release gate 不存在")
@@ -579,22 +581,51 @@ async def _compute_release_gate_decision(
         gate=gate, tenant_id=tenant_id, conn=conn, compare_id=bound_compare_id
     )
 
-    policy, policy_hash = load_policy("eval/gate_policy.json")
     policy_evidence = next(
         (row for row in typed_rows if row.get("evidence_type") == "POLICY"), None
     )
-    if policy_evidence is None or policy_evidence.get("evidence_hash") != canonical_hash(
-        {"policy_hash": policy_hash}
-    ):
-        raise DataIntegrityError(
-            "Release Gate 的 Policy Hash 与当前策略不一致",
-            code="POLICY_VERSION_MISMATCH",
-        )
-    baseline_required = bool(policy.regression.enabled and policy.regression.baseline_required)
+    if policy_evidence is None:
+        raise DataIntegrityError("Release Gate 缺少 POLICY 证据")
+
+    if replay:
+        # 历史重放：只用持久化的 Policy 快照，绝不读当前策略文件。
+        policy_snapshot = _load(policy_evidence.get("evidence_snapshot"), None) or {}
+        if not policy_snapshot.get("policy_hash") or "baseline_required" not in policy_snapshot:
+            raise DataIntegrityError(
+                "POLICY 快照缺少 policy_hash/baseline_required（LEGACY_UNVERIFIABLE），无法 replay 验证",
+                code="EVIDENCE_INVALID",
+            )
+        baseline_required = bool(policy_snapshot["baseline_required"])
+        # hash 一致性已由上方虚拟证据快照校验（505-506）保证
+    else:
+        policy, policy_hash = load_policy("eval/gate_policy.json")
+        current_snapshot = _load(policy_evidence.get("evidence_snapshot"), None) or {}
+        bound_policy_hash = str(current_snapshot.get("policy_hash") or "")
+        if not bound_policy_hash:
+            raise DataIntegrityError("POLICY 证据缺少 policy_hash，无法校验", code="EVIDENCE_INVALID")
+        if bound_policy_hash != policy_hash:
+            raise DataIntegrityError(
+                "Release Gate 的 Policy Hash 与当前策略不一致",
+                code="POLICY_VERSION_MISMATCH",
+            )
+        baseline_required = bool(policy.regression.enabled and policy.regression.baseline_required)
 
     decision = str(run_gate[0])
     reasons = ["candidate RUN_GATE=" + decision]
-    provenance, provenance_reasons = deployment_provenance(fields=gate)
+    if replay:
+        # 历史重放：只用持久化的 Deployment 快照，不读当前可信注册表。
+        deployment_evidence = next(
+            (row for row in typed_rows if row.get("evidence_type") == "DEPLOYMENT"), None
+        )
+        deployment_snapshot = _load(
+            (deployment_evidence or {}).get("evidence_snapshot"), None
+        ) or {}
+        provenance = str(deployment_snapshot.get("provenance") or "")
+        if not provenance:
+            raise DataIntegrityError("DEPLOYMENT 快照缺少 provenance，无法 replay 验证", code="EVIDENCE_INVALID")
+        provenance_reasons = ["replayed from historical deployment snapshot"]
+    else:
+        provenance, provenance_reasons = deployment_provenance(fields=gate)
     reasons.append(f"deployment_provenance={provenance}")
     reasons.extend(provenance_reasons)
     if provenance == "UNVERIFIED" and _DECISION_RANK["INCONCLUSIVE"] < _DECISION_RANK.get(decision, 0):
@@ -720,9 +751,17 @@ async def evaluate_release_gate(*, fields: dict[str, Any]) -> dict[str, Any]:
                         gate_id=gate["id"], tenant_id=tenant, evidence_type="SCORE",
                         evidence_table="evaluation_scores", evidence_id=score_id, conn=conn,
                     )
+                # V1 replay 需要历史判决真正使用的 Policy 配置，不只 hash。
+                # 只存影响 P2 判决的最小字段集，不复制整个系统配置。
+                _policy, _policy_hash = load_policy("eval/gate_policy.json")
                 await add_evidence(
                     gate_id=gate["id"], tenant_id=tenant, evidence_type="POLICY",
-                    evidence_table="policy", evidence_payload={"policy_hash": fields.get("policy_hash", "")},
+                    evidence_table="policy",
+                    evidence_payload={
+                        "policy_hash": _policy_hash,
+                        "regression_enabled": _policy.regression.enabled,
+                        "baseline_required": _policy.regression.baseline_required,
+                    },
                     conn=conn,
                 )
                 await add_evidence(

@@ -55,7 +55,7 @@ Deploy 重校步骤（在现有事务内，不新增服务）：① 锁 Release�
 - **三种证据验证语义（B1 收口，不强行统一）**：
   - `DECIDE`（`decide_release_gate`，`strict_virtual=False`）：基于**当前**可信事实重判——重新加载 Policy、重跑 `deployment_provenance`；有快照时校验 hash，无快照时允许用当前事实重算。产出的是"当前判决"，不是历史重放。
   - `VERIFY`（`verify_gate_evidence_sources`）：确认已有证据**仍然可信**——虚拟证据缺快照 fail-closed。
-  - `REPLAY`（`replay_release_gate_decision`，`strict_virtual=True`）：仅基于**历史持久化快照**重放——缺快照即 `EVIDENCE_INVALID`/`LEGACY_UNVERIFIABLE`，绝不给可信 MATCH。
+  - `REPLAY`（`replay_release_gate_decision`，`strict_virtual=True, replay=True`）：仅基于**历史持久化快照**重放——**已实现**：Policy 快照（hash/regression_enabled/baseline_required）与 Deployment 快照（provenance）参与复算，不再读取当前 Policy/Registry；缺快照即 `EVIDENCE_INVALID`/`LEGACY_UNVERIFIABLE`，绝不给可信 MATCH。
   - 约束：新 Gate 必须保存完整快照；Decide 结果不得冒充历史重放；Authorize/Deploy 不接受缺快照的虚拟证据。用 `verification_mode` 或拆分小函数替代布尔参数可读性更好，属后续小重构，不改业务预期。
 - Release Eligibility 是 P3 组合判定，不塞进 Gate 判决。
 - 不得因部署成功反向改 Gate 判决；不得把 FAIL/INCONCLUSIVE 算成 PASS。
@@ -84,7 +84,7 @@ Deploy 重校步骤（在现有事务内，不新增服务）：① 锁 Release�
 - Gate FAIL / INCONCLUSIVE / ERROR → 不可发布（无风险接受入口）。
 - AUTHORIZED 后篡改 Gate/Approval/Evidence → Deploy 被拒。
 - AUTHORIZED 后无变化 → Deploy 成功并落不可变审计。
-- 历史 Gate replay 判决不因 V1 实施改变。
+- Gate 原始判决规则不因 V1 改变；**历史 Replay 的可验证性规则已收紧**（R1 修复后：Policy/Deployment 快照参与复算，缺快照的 Gate 不再获得可信 MATCH）。
 
 ## Related Documents
 
