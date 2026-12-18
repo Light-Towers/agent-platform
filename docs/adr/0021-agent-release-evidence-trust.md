@@ -47,7 +47,7 @@ Evaluation Run（Gate 绑定的 candidate_run_id）
 | Deployment Registered | 部署信息与可信部署注册表一致 | 已有（`deployment_provenance()`，含 UNVERIFIED 降 INCONCLUSIVE） |
 | Artifact Attested | 可信 CI/CD 构建、签名、源码→摘要关联 | 未实现；外部集成，V1 不承诺 |
 
-V1 Eligibility 只要求 `Artifact Identity Complete`，不写 `Artifact Trusted`，不宣称 Attested。
+V1 Eligibility 要求 **`Artifact Identity Complete` + `Deployment Registered`（`deployment_provenance = VERIFIED`）** 两项——代码在 `UNVERIFIED` 时把判决降为 `INCONCLUSIVE`（`release_gate_service.py:639-640`），因此部署登记可信是发布资格的必要条件，与 ADR-0022 中"Gateway 环境证据有效"一致。**不要求、也不宣称 `Artifact Attested`**（签名 / 可信构建链，属外部 CI/CD 集成）。不使用笼统的 `Artifact Trusted` 一词，避免与前两项混淆。
 
 ### 行为配置证据（简化）
 
