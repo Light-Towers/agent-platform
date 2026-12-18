@@ -11,6 +11,7 @@ export interface ReleaseGate {
   candidate_git_rev?: string
   image_digest?: string
   service_config_version?: string
+  candidate_fingerprint?: string
   profile?: string
   environment?: string
   decision?: string
@@ -25,6 +26,28 @@ export interface GateEvidence {
   evidence_table?: string
   evidence_id?: string
   evidence_hash?: string
+  /* 虚拟证据（policy/deployment）的历史快照原文（JSON 字符串）；普通证据无此列。 */
+  evidence_snapshot?: string | null
+  created_at?: string
+}
+
+/* Replay 只读复算结果：verdict ∈ MATCH / DECISION_MISMATCH / EVIDENCE_INVALID /
+ * LEGACY_UNVERIFIABLE / POLICY_VERSION_MISMATCH / REPLAY_ERROR（与后端
+ * release_gate_service.replay_release_gate_decision 返回结构对齐）。 */
+export interface GateReplayResult {
+  gate_id?: string
+  stored_decision?: string
+  replay_decision?: string
+  replay_reasons?: string[]
+  matches?: boolean
+  verdict?: string
+}
+
+/* 虚拟证据表集合（与后端 VIRTUAL_EVIDENCE_TABLES 一致）：其可信性依赖随 Gate 固化的快照。 */
+export const VIRTUAL_EVIDENCE_TABLES = ['policy', 'deployment'] as const
+
+export function isVirtualEvidence(item: GateEvidence): boolean {
+  return VIRTUAL_EVIDENCE_TABLES.includes((item.evidence_table ?? '').toLowerCase() as typeof VIRTUAL_EVIDENCE_TABLES[number])
 }
 
 export interface GateApproval {
@@ -32,6 +55,7 @@ export interface GateApproval {
   actor?: string
   state?: string
   reason?: string
+  evidence_hash?: string
   created_at?: string
 }
 
@@ -154,6 +178,19 @@ export async function approveGate(
     { reason },
     fetchImpl,
   ) as unknown as GateApproval
+}
+
+/* 只读复算 Gate 判决：基于历史证据快照，不读取当前 Policy/Registry；不写回、不改变 Gate 判决。 */
+export async function replayGate(
+  token: string,
+  gateId: string,
+  fetchImpl?: typeof fetch,
+): Promise<GateReplayResult> {
+  return await get(
+    `/quality/release-gates/${encodeURIComponent(gateId)}/replay`,
+    token,
+    fetchImpl,
+  )
 }
 
 export async function compareEnvironments(

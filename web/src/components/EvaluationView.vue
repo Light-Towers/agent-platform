@@ -9,6 +9,8 @@ import {
   type CompareResult, type EvaluationCase, type EvaluationRun, type EvaluationScore,
   type GateResult,
 } from '../api/evaluation.ts'
+import { listReleaseGates } from '../api/quality.ts'
+import { listReleases } from '../api/release.ts'
 
 const route = useRoute()
 const router = useRouter()
@@ -88,6 +90,55 @@ function goCompare() {
 
 function requestRelease(id: string) {
   void router.push({ path: '/quality', query: { candidate_run_id: id } })
+}
+
+/* 发布追踪：从该 Run 跳到绑定它的 Release Gate / Release（不新增后端聚合端点，
+ * 用现有 Gate 列表的 candidate_run_id 与 Release 的 gate_id 在前端关联）。 */
+const tracing = ref(false)
+const traceHint = ref('')
+async function traceRelease() {
+  const runId = String(run.value?.id ?? '')
+  if (!runId) return
+  traceHint.value = ''
+  tracing.value = true
+  try {
+    const [gateRows, releaseRows] = await Promise.all([
+      listReleaseGates(token.value), listReleases(token.value),
+    ])
+    const boundGates = gateRows.filter((gate) => gate.candidate_run_id === runId)
+    const gateIdSet = new Set(boundGates.map((gate) => gate.id))
+    const boundReleases = releaseRows.filter(
+      (release) => release.gate_id && gateIdSet.has(release.gate_id),
+    )
+    const firstRelease = boundReleases[0]
+    const firstGate = boundGates[0]
+    if (firstRelease !== undefined) {
+      await router.push(`/releases/trace/${encodeURIComponent(firstRelease.id)}`)
+      return
+    }
+    if (firstGate !== undefined) {
+      await router.push({ path: '/quality', query: { gate_id: firstGate.id } })
+      return
+    }
+    traceHint.value = '该 Run 尚未绑定 Release Gate / Release；可在质量治理页用它创建准入。'
+  } catch (exc) {
+    error.value = exc instanceof Error ? exc.message : String(exc)
+  } finally {
+    tracing.value = false
+  }
+}
+
+/* Case 状态分类：V1 fail-closed —— 只有明确 success 计入有效执行（Coverage），
+ * skipped / error / 未知状态一律不计入（与后端 validate_run_coverage 口径一致）。 */
+const CASE_STATUS_META: Record<string, { label: string; tag: string }> = {
+  success: { label: '成功（计入 Coverage）', tag: 'ry-tag ry-tag--success' },
+  error: { label: '出错（不计入）', tag: 'ry-tag ry-tag--danger' },
+  skipped: { label: '跳过（不计入）', tag: 'ry-tag ry-tag--warning' },
+}
+function caseStatusMeta(status?: string): { label: string; tag: string } {
+  return status
+    ? CASE_STATUS_META[status] ?? { label: `未知：${status}（不计入）`, tag: 'ry-tag' }
+    : { label: '未知（不计入）', tag: 'ry-tag' }
 }
 
 function requestReleaseFromCompare() {
@@ -326,6 +377,13 @@ async function refresh() {
         </button>
         <button
           class="ry-btn"
+          :disabled="!run?.id || tracing"
+          @click="traceRelease"
+        >
+          {{ tracing ? '定位中…' : '发布追踪' }}
+        </button>
+        <button
+          class="ry-btn"
           :disabled="!run?.id || run?.is_baseline"
           @click="markBaseline(String(run?.id ?? ''))"
         >
@@ -342,6 +400,12 @@ async function refresh() {
           {{ run.profile }} · {{ run.evaluator_version }} · 基线：{{ run.is_baseline ? '是' : '否' }}
         </label>
       </div>
+      <p
+        v-if="traceHint"
+        class="hint"
+      >
+        {{ traceHint }}
+      </p>
       <h3>运行元数据</h3>
       <pre>{{ pretty(run?.metadata_snapshot) }}</pre>
       <h3>指标分数</h3>
@@ -358,6 +422,9 @@ async function refresh() {
         </tbody>
       </table>
       <h3>样本明细</h3>
+      <p class="hint">
+        Coverage 口径：只有 case_status=success 计入有效执行；skipped / error / 未知状态一律不计入。
+      </p>
       <label>
         <input
           v-model="failedOnly"
@@ -372,7 +439,10 @@ async function refresh() {
             v-for="item in cases"
             :key="item.id"
           >
-            <td>{{ item.dataset_item_id }}</td><td>{{ item.case_status }}</td>
+            <td>{{ item.dataset_item_id }}</td>
+            <td>
+              <span :class="caseStatusMeta(item.case_status).tag">{{ caseStatusMeta(item.case_status).label }}</span>
+            </td>
             <td>{{ item.error_code }}</td><td>{{ item.latency_ms }}</td>
             <td>
               <a

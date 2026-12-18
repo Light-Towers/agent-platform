@@ -8,9 +8,9 @@ import { listEvaluations, type EvaluationRun } from '../api/evaluation.ts'
 import {
   approveGate, compareEnvironments, evaluateReleaseGate,
   getGateApprovals, getGateEvidence, getReleaseGate, listReleaseGates,
-  listScorecards, listTrends,
+  listScorecards, listTrends, replayGate, isVirtualEvidence,
   type EnvironmentComparison, type GateApproval, type GateEvidence,
-  type ReleaseGate, type Scorecard,
+  type GateReplayResult, type ReleaseGate, type Scorecard,
 } from '../api/quality.ts'
 
 const store = useSessionStore()
@@ -26,6 +26,8 @@ const detailRef = ref<HTMLElement | null>(null)
 const detailLoading = ref(false)
 const evidence = ref<GateEvidence[]>([])
 const approvals = ref<GateApproval[]>([])
+const replayResult = ref<GateReplayResult | null>(null)
+const replayLoading = ref(false)
 const environmentComparison = ref<EnvironmentComparison | null>(null)
 const approvalReason = ref('')
 const error = ref('')
@@ -60,6 +62,48 @@ function decisionLabel(value?: string): string {
 }
 const canApprove = computed(() => selectedGate.value?.decision === 'PASS')
 
+/* 失败状态解释（设计原则 4）：原因来自后端 reasons 字段，文案只 mapping，不前端推导。 */
+function gateFailureExplanation(decision?: string): string {
+  if (decision === 'FAIL') {
+    return '质量未达标：Gate 判决未通过，原因见下方列表。未通过的 Gate 不可审批、不可创建 Release。'
+      + '下一步：修复退化项后重新评测，再创建新的 Gate。'
+  }
+  if (decision === 'INCONCLUSIVE') {
+    return '证据不足：缺少可比对（常见：缺 Baseline Run、Compare 结果不可比、证据引用缺失）。'
+      + '下一步：补齐缺失证据或重新评测后再创建 Gate。'
+  }
+  if (decision === 'ERROR') {
+    return '判决出错：复算或取证据时发生异常。下一步：检查评测与证据链是否完整后重试。'
+  }
+  if (decision === 'PENDING') {
+    return '尚未判定：Gate 创建后等待判决。下一步：刷新或检查评测是否完成。'
+  }
+  return ''
+}
+
+/* Replay verdict 解释（六种，与后端 release_gate_service 的分类对齐）。 */
+const REPLAY_VERDICT_EXPLANATIONS: Record<string, string> = {
+  MATCH: '一致：基于历史快照复算出的判决与当时的存储判决相同，该 Gate 的证据链可复核。',
+  DECISION_MISMATCH: '判决不一致：复算结果与存储判决不同，说明判决之后证据或绑定关系发生了变化。'
+    + '下一步：核对证据列表与审批绑定；该 Gate 不应作为放行依据。',
+  EVIDENCE_INVALID: '证据无效：历史快照缺失、hash 与源记录不一致或引用不存在，无法完成可信复算（fail-closed）。'
+    + '下一步：重新评测并创建新 Gate；不可凭此放行。',
+  LEGACY_UNVERIFIABLE: '历史不可验证：该 Gate 的证据产生于快照机制之前（缺 POLICY/DEPLOYMENT 快照），无法验证。'
+    + '注意：无法验证 ≠ 通过；下一步：按新流程重新评测。',
+  POLICY_VERSION_MISMATCH: '策略版本不一致：Gate 绑定的 Policy Hash 与证据快照中的策略不一致，复算中断。'
+    + '下一步：确认策略变更记录，必要时重新评测。',
+  REPLAY_ERROR: '复算出错：复算过程中发生未知异常。下一步：稍后重试；若持续出现请联系管理员。',
+}
+function replayVerdictExplanation(verdict?: string): string {
+  return verdict ? REPLAY_VERDICT_EXPLANATIONS[verdict] ?? '' : ''
+}
+function replayVerdictTagClass(verdict?: string): string {
+  if (verdict === 'MATCH') return 'ry-tag ry-tag--success'
+  if (verdict === 'REPLAY_ERROR' || verdict === 'POLICY_VERSION_MISMATCH') return 'ry-tag ry-tag--warning'
+  if (verdict) return 'ry-tag ry-tag--danger'
+  return 'ry-tag'
+}
+
 async function refresh() {
   error.value = ''
   try {
@@ -91,6 +135,7 @@ async function createGate() {
 async function loadGate(id: string) {
   error.value = ''
   detailLoading.value = true
+  replayResult.value = null
   try {
     const [gate, evidenceRows, approvalRows] = await Promise.all([
       getReleaseGate(token.value, id),
@@ -107,6 +152,22 @@ async function loadGate(id: string) {
     error.value = exc instanceof Error ? exc.message : String(exc)
   } finally {
     detailLoading.value = false
+  }
+}
+
+/* 只读复算：调 GET /quality/release-gates/{id}/replay。复算基于历史快照，
+ * 不读取当前 Policy/Registry，不写回、不改变 Gate 判决（后端 fail-closed）。 */
+async function doReplay() {
+  if (!selectedGate.value) return
+  error.value = ''
+  replayLoading.value = true
+  try {
+    replayResult.value = await replayGate(token.value, selectedGate.value.id)
+  } catch (exc) {
+    replayResult.value = null
+    error.value = exc instanceof Error ? exc.message : String(exc)
+  } finally {
+    replayLoading.value = false
   }
 }
 
@@ -146,7 +207,12 @@ async function loadEnvironmentComparison() {
   }
 }
 
-onMounted(() => { void refresh() })
+/* 支持从评估记录「发布追踪」入口深链：?gate_id= 自动打开该 Gate 详情。 */
+onMounted(() => {
+  void refresh()
+  const gateId = String(route.query.gate_id ?? '')
+  if (gateId) void loadGate(gateId)
+})
 </script>
 
 <template>
@@ -266,6 +332,23 @@ onMounted(() => { void refresh() })
         <dt>环境</dt><dd>{{ selectedGate.environment || '-' }}</dd>
         <dt>判决时间</dt><dd>{{ selectedGate.decided_at ?? selectedGate.created_at ?? '-' }}</dd>
       </dl>
+      <p
+        v-if="selectedGate.decision !== 'PASS'"
+        class="ry-tag ry-tag--warning"
+      >
+        {{ gateFailureExplanation(selectedGate.decision) }}
+      </p>
+      <div v-if="(selectedGate.reasons ?? []).length > 0">
+        <h4>判决原因</h4>
+        <ul>
+          <li
+            v-for="(item, index) in selectedGate.reasons ?? []"
+            :key="index"
+          >
+            {{ item }}
+          </li>
+        </ul>
+      </div>
       <button
         class="ry-btn"
         :disabled="!canApprove"
@@ -273,14 +356,57 @@ onMounted(() => { void refresh() })
       >
         创建 Release
       </button>
+
+      <h4>复核判决（Replay）</h4>
+      <p class="hint">
+        复核基于创建 Gate 时固化的历史证据快照重算判决，不读取当前 Policy / Registry；
+        只读操作，不会改变 Gate 判决。
+      </p>
+      <button
+        class="ry-btn"
+        :disabled="replayLoading"
+        @click="doReplay"
+      >
+        {{ replayLoading ? '复核中…' : '复核判决' }}
+      </button>
+      <div
+        v-if="replayResult"
+        class="kv-list"
+      >
+        <dl class="kv-list">
+          <dt>复核结论</dt>
+          <dd><span :class="replayVerdictTagClass(replayResult.verdict)">{{ replayResult.verdict ?? '-' }}</span></dd>
+          <dt>存储判决</dt><dd>{{ decisionLabel(replayResult.stored_decision) }}</dd>
+          <dt>复算判决</dt><dd>{{ decisionLabel(replayResult.replay_decision) }}</dd>
+        </dl>
+        <p>{{ replayVerdictExplanation(replayResult.verdict) }}</p>
+        <div v-if="(replayResult.replay_reasons ?? []).length > 0">
+          <p class="hint">
+            复算原因（后端逐条返回）：
+          </p>
+          <ul>
+            <li
+              v-for="(item, index) in replayResult.replay_reasons ?? []"
+              :key="index"
+            >
+              {{ item }}
+            </li>
+          </ul>
+        </div>
+      </div>
+
       <details class="json-details">
         <summary>技术详情（原始 JSON）</summary>
         <pre>{{ JSON.stringify(selectedGate, null, 2) }}</pre>
       </details>
       <h4>证据</h4>
+      <p class="hint">
+        「虚拟证据」（POLICY / DEPLOYMENT）依赖随 Gate 固化的历史快照才能复算；
+        缺快照的虚拟证据无法验证（不视为通过），只有普通证据可直接溯源源表。
+      </p>
       <table class="ry-table">
         <thead>
-          <tr><th>类型</th><th>表</th><th>引用</th><th>Hash</th></tr>
+          <tr><th>类型</th><th>表</th><th>引用</th><th>Hash</th><th>快照</th></tr>
         </thead>
         <tbody>
           <tr
@@ -288,9 +414,29 @@ onMounted(() => { void refresh() })
             :key="item.id"
           >
             <td>{{ item.evidence_type }}</td>
-            <td>{{ item.evidence_table }}</td>
+            <td>
+              {{ item.evidence_table }}
+              <span
+                v-if="isVirtualEvidence(item)"
+                class="ry-tag ry-tag--info"
+              >虚拟证据</span>
+            </td>
             <td>{{ short(item.evidence_id) }}</td>
             <td>{{ short(item.evidence_hash) }}</td>
+            <td>
+              <span
+                v-if="!isVirtualEvidence(item)"
+                class="hint"
+              >普通证据（直接溯源源表）</span>
+              <span
+                v-else-if="item.evidence_snapshot"
+                class="ry-tag ry-tag--success"
+              >含历史快照</span>
+              <span
+                v-else
+                class="ry-tag ry-tag--danger"
+              >缺快照 · 不可验证（LEGACY_UNVERIFIABLE）</span>
+            </td>
           </tr>
         </tbody>
       </table>
@@ -301,7 +447,7 @@ onMounted(() => { void refresh() })
         placeholder="审批理由"
       >
       <p class="hint">
-        {{ canApprove ? 'PASS Gate 可批准发布。' : 'V1 仅 PASS Gate 可发布；FAIL / 证据不足不可通过风险接受放行。' }}
+        {{ canApprove ? 'PASS Gate 可批准发布；审批人取服务端登录身份，不在此填写。' : 'V1 仅 PASS Gate 可发布；FAIL / 证据不足不可通过风险接受放行。' }}
       </p>
       <button
         class="ry-btn"
@@ -310,14 +456,38 @@ onMounted(() => { void refresh() })
       >
         批准发布
       </button>
-      <ul>
-        <li
-          v-for="item in approvals"
-          :key="item.id"
-        >
-          {{ item.state }} · {{ item.actor }} · {{ item.reason }}
-        </li>
-      </ul>
+      <p class="hint">
+        V1 规则：单管理员、允许自审、无撤销状态机；仅 APPROVED 状态构成有效发布凭据
+        （历史 ACCEPTED_WITH_RISK 仅作审计展示）。
+      </p>
+      <table
+        v-if="approvals.length > 0"
+        class="ry-table"
+      >
+        <thead>
+          <tr><th>状态</th><th>审批人</th><th>理由</th><th>证据 Hash</th><th>时间</th></tr>
+        </thead>
+        <tbody>
+          <tr
+            v-for="item in approvals"
+            :key="item.id"
+          >
+            <td>
+              <span :class="item.state === 'APPROVED' ? 'ry-tag ry-tag--success' : 'ry-tag'">{{ item.state }}</span>
+            </td>
+            <td>{{ item.actor }}</td>
+            <td>{{ item.reason || '-' }}</td>
+            <td>{{ short(item.evidence_hash ?? '', 8) }}</td>
+            <td>{{ item.created_at ? item.created_at.slice(0, 19) : '-' }}</td>
+          </tr>
+        </tbody>
+      </table>
+      <p
+        v-else
+        class="hint"
+      >
+        暂无审批记录。
+      </p>
     </div>
 
     <h3>环境对比</h3>

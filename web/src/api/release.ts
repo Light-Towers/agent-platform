@@ -12,6 +12,13 @@ export interface Release {
   status_reason?: string
   deployment_id?: string
   created_at?: string
+  /* 详情端点（GET /releases/{id}）额外返回的字段（与后端 RELEASE_FIELDS 对齐）。 */
+  artifact_id?: string
+  gate_fingerprint?: string
+  requested_by?: string
+  authorized_by?: string
+  authorized_at?: string | null
+  finished_at?: string | null
 }
 
 export interface ReleaseAuditEvent {
@@ -20,6 +27,8 @@ export interface ReleaseAuditEvent {
   actor?: string
   payload_hash?: string
   created_at?: string
+  /* 审计载荷原文（JSON 字符串）；deployment_id 等部署身份从这里取。 */
+  payload?: string
 }
 
 function headers(token: string): Headers {
@@ -28,8 +37,8 @@ function headers(token: string): Headers {
   return h
 }
 
-async function request(path: string, token: string, init?: RequestInit): Promise<Record<string, unknown>> {
-  const doFetch = globalThis.fetch
+async function request(path: string, token: string, init?: RequestInit, fetchImpl?: typeof fetch): Promise<Record<string, unknown>> {
+  const doFetch = fetchImpl ?? globalThis.fetch
   const h = headers(token)
   if (init?.body) h.set('Content-Type', 'application/json')
   const resp = await doFetch(path, { ...init, headers: h, cache: 'no-store' })
@@ -53,6 +62,20 @@ function post(path: string, token: string, body: Record<string, unknown> = {}): 
 export async function listReleases(token: string): Promise<Release[]> {
   const data = await request('/releases', token)
   return (data.items ?? []) as Release[]
+}
+
+/* Release 详情（GET /releases/{release_id}）：供发布追踪详情视图使用。 */
+export async function getRelease(
+  token: string,
+  id: string,
+  fetchImpl?: typeof fetch,
+): Promise<Release> {
+  return await request(
+    `/releases/${encodeURIComponent(id)}`,
+    token,
+    undefined,
+    fetchImpl,
+  ) as unknown as Release
 }
 
 export async function createRelease(

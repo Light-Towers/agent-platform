@@ -81,7 +81,7 @@ function glyphOf(label: string): string {
 const showHealth = computed(() => true)
 
 const VIEW_LABELS: Record<string, string> = {
-  chat: '对话页', role: '角色页', kb: '知识库页', datasource: '数据源页', qualityWorkbench: '质量与发布工作台', evaluations: '评估记录', quality: '质量治理', releases: '发布管理', health: '平台健康',
+  chat: '对话页', role: '角色页', kb: '知识库页', datasource: '数据源页', qualityWorkbench: '质量与发布工作台', evaluations: '评估记录', quality: '质量治理', releases: '发布管理', releaseTrace: '发布追踪', health: '平台健康',
 }
 const viewLabel = computed(() => canChat.value ? (VIEW_LABELS[String(route.name ?? '')] ?? '对话页') : '登录面')
 

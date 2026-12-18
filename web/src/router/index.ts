@@ -16,6 +16,7 @@ import HealthView from '../components/HealthView.vue'
 import EvaluationView from '../components/EvaluationView.vue'
 import QualityWorkbench from '../components/QualityWorkbench.vue'
 import QualityView from '../components/QualityView.vue'
+import ReleaseTraceView from '../components/ReleaseTraceView.vue'
 import ReleaseView from '../components/ReleaseView.vue'
 import { useSessionStore } from '../stores/session.ts'
 
@@ -51,6 +52,10 @@ export const router = createRouter({
     {
       path: '/quality', name: 'quality', component: QualityView,
       meta: { feature: 'evaluation.view' },
+    },
+    {
+      path: '/releases/trace/:releaseId', name: 'releaseTrace', component: ReleaseTraceView,
+      meta: { feature: 'release.view' },
     },
     {
       path: '/releases', name: 'releases', component: ReleaseView,
