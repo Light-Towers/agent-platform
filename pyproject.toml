@@ -61,7 +61,7 @@ dev = [
 eval = [
     "flashrag-dev",
     "faiss-cpu",
-    "transformers>=5.20.2",  # Dependabot: transformers 多条 RCE/路径遍历（high×3+medium×1，first_patched 5.10.0；现下界已高于修复版），强制下界覆盖 flashrag-dev 传递边
+    "transformers>=5.25.0",  # Dependabot: transformers 多条 RCE/路径遍历（high×3+medium×1，first_patched 5.10.0；现下界已高于修复版），强制下界覆盖 flashrag-dev 传递边
 ]
 
 [build-system]

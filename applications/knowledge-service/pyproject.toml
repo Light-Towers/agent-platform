@@ -37,7 +37,7 @@ dependencies = [
     "torchaudio>=2.11.0",
     "torchvision>=0.28.0",
     "uvicorn>=0.52.4",
-    "transformers>=5.15.0",
+    "transformers>=5.25.0",
     "openai-agents>=0.21.1",
     "requests>=2.34.2",
     # agent-core 共享内核（monorepo sibling 包，editable 安装，import 名 agent_core）。
